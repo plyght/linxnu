@@ -11,6 +11,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 | Linux packages | The build adapts two Alpine ARM64 shells with musl and five Debian ARM64 programs with glibc. | [Alpine](tests/distro.py) and [Debian](tests/glibc.py) |
 | Linux processes | One BusyBox image supports shell child processes, command pipelines, scripts and shared Linux files. | [Process tests](tests/session.py) |
 | Persistence | A separate test writes an unlinked disposable file and reads it after shutdown and restart. | [Durability tests](tests/durability.py) |
+| Wayland | A packaged ARM64 Weston client connects over a private socket, negotiates xdg-shell and shares buffers with the window. | [Server](wayland/server.c) and [pixel tests](tests/wayland.py) |
 | Graphics client | A Linux drawing client responds to input and renders into shared memory. | [Client](graphics/canvas.c) and [frame comparison](tests/canvas.py) |
 | Mac shell | A separate ARM64 build of BusyBox ash runs as part of a native process. Its Linux file operations use LKL. | [Build adapter](tools/ash.py) and [shell regression](tests/native_shell.py) |
 | Read-only storage | Linux reads ext4 and Btrfs on demand, including a partition inside a GPT image. | [Block driver](linux/volume.c) and [read-only tests](tests/volumes.py) |
@@ -118,6 +119,10 @@ With the corresponding artifacts in `build`, `make mac-distro-storage` fetches t
 `make mac-session` tests the separate process runtime on Apple silicon with the Alpine index, kernel and storage assembly, and sample filesystems. To run a pipeline manually after that test, use `printf 'seq 1 50000 | grep 7 | wc -l\n' | build/session`. Expect `17195`. This program supports only the trusted BusyBox image, its applets and compatible shell scripts. It has no host filesystem path passthrough. The test checks shared file offsets, directory changes, child exit status, background wait and pipelines. See the [process implementation](macos/process.c) and [filesystem service](macos/vfs.c).
 
 `make mac-canvas` runs the graphics client in an ARM64 Mac process. The Linux client uses the CPU for drawing. On the Mac it writes directly into a shared IOSurface. The test checks the pixels against every Linux reference frame. It also checks Metal texture transfer when the runner provides a Metal device. `./build/canvas-window --canvas` opens the interactive version. Drag to draw, use 1 through 5 for colors, square brackets for brush size, Z to undo, C to clear and Esc to close. The test covers neither Linux GPU rendering nor a complete Wayland compositor.
+
+`make wayland` on Linux checks the private Wayland server, runs the original ARM64 Alpine `weston-simple-shm` with libwayland-client, libffi and musl, and records three frame hashes. With the matching kernel assembly, Wayland index and hashes, run `make mac-wayland` on Apple silicon to compare the adapted client against that reference. The Mac reads the IOSurface and checks a Metal copy if a device is available. Run `build/wayland-window` for fullscreen display. Press Q or Esc to close. This handles a single CPU-rendered xdg-shell client. Niri, Pond, multi-window input, accelerated Linux drawing and physical panel timing remain unverified.
+
+The Linux cross-check can also run locally after producing the kernel, storage and durability assembly, fixtures, package indexes and Wayland frame hashes. Use `make arm-programs` on an x86 Linux development host with the AArch64 cross compiler, static libc and qemu-user. CI uses an ARM Linux runner with `ARM_RUN= CC=gcc` to test without emulation. Its offline checks use `e2fsck` and `btrfs check` on the unlinked temporary files.
 
 ## Source layout
 

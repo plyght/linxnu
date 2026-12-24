@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
-      - run: make distro-index glibc-index canvas
+      - run: make distro-index glibc-index canvas wayland
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
@@ -35,6 +35,8 @@ jobs:
             build/glibc-index.json
             build/canvas.s
             build/canvas.sha256
+            build/wayland-index.json
+            build/wayland.sha256
           retention-days: 1
   ash:
     runs-on: ubuntu-24.04
@@ -173,3 +175,31 @@ jobs:
       - name: Test unlinked throwaway files across unmount and fresh launch
         if: success() || failure()
         run: make mac-durability
+      - name: Run Weston through the Wayland shared-memory protocol and compare its pixels
+        if: success() || failure()
+        run: make mac-wayland
+  arm-programs:
+    needs: [el1, storage, programs]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: darwin-assembly
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: storage-sample
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: program-data
+          path: build
+      - run: sudo apt-get update && sudo apt-get install -y gcc libc6-dev e2fsprogs btrfs-progs
+      - name: Repeat the hosted tests on ARM Linux and check the filesystems offline
+        run: |
+          test "$(uname -m)" = aarch64
+          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs ARM_RUN= CC=gcc

@@ -1,7 +1,7 @@
 .PHONY: format-check lint typecheck quality blood-quality
 
-QUALITY_FILES := Makefile linux/Kbuild $(wildcard tools/*.mk tools/*.sh tools/*.py tests/*.py .github/workflows/*.yml experiments/blood/*.blood experiments/blood/*.c)
-QUALITY_FILES += $(foreach dir,core graphics lab linux macos peer tests xnu,$(wildcard $(dir)/*.c $(dir)/*.h $(dir)/*.S $(dir)/*.m $(dir)/*.ld))
+QUALITY_FILES := Makefile linux/Kbuild $(wildcard wayland/*.sh tools/*.mk tools/*.sh tools/*.py tests/*.py wayland/*.py .github/workflows/*.yml experiments/blood/*.blood experiments/blood/*.c)
+QUALITY_FILES += $(foreach dir,core graphics lab linux macos peer tests xnu wayland,$(wildcard $(dir)/*.c $(dir)/*.h $(dir)/*.S $(dir)/*.m $(dir)/*.ld))
 
 format-check:
 	@LC_ALL=C awk '/[[:space:]]$$/ {print FILENAME ":" FNR ": trailing whitespace"; bad=1} END {exit bad}' $(QUALITY_FILES)
@@ -9,11 +9,11 @@ format-check:
 lint:
 	bash -n tools/build-linux.sh
 	bash -n tools/build-ash.sh
-	@set -e; for script in $(filter-out tools/build-linux.sh tools/build-ash.sh,$(wildcard tools/*.sh)); do sh -n "$$script"; done
-	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py
+	@set -e; for script in $(filter-out tools/build-linux.sh tools/build-ash.sh,$(wildcard tools/*.sh wayland/*.sh)); do sh -n "$$script"; done
+	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py wayland/*.py
 
 typecheck:
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c macos/address.c macos/process.c macos/vfs.c core/partition.c lab/btrfs.c
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c macos/address.c macos/process.c macos/vfs.c wayland/*.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c

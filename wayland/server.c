@@ -1,0 +1,495 @@
+#include "server.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+enum {
+    MAX_OBJECTS = 512, MAX_FDS = 16, MAX_CALLBACKS = 32, MAX_EDGE = 8192,
+    MAX_POOL = 128 << 20, MAX_REQUEST = 4096, MAX_EVENT = 64
+};
+
+enum kind {
+    FREE, DISPLAY, REGISTRY, CALLBACK, COMPOSITOR, SURFACE, REGION, SHM, POOL,
+    BUFFER, WM, ROLE, TOP, OUTPUT
+};
+
+static const struct {
+    enum kind kind;
+    const char *name;
+    uint32_t version;
+} globals[] = {
+    {COMPOSITOR, "wl_compositor", 4},
+    {SHM, "wl_shm", 1},
+    {WM, "xdg_wm_base", 1},
+    {OUTPUT, "wl_output", 3}
+};
+
+struct pool {
+    int fd;
+    uint32_t size, refs;
+};
+
+struct buffer {
+    struct pool *pool;
+    uint32_t offset, width, height, stride, format;
+};
+
+struct object {
+    enum kind kind;
+    uint32_t version;
+    union {
+        struct pool *pool;
+        struct buffer buffer;
+    };
+};
+
+struct session {
+    const struct lx_output *output;
+    int socket, passed[MAX_FDS];
+    unsigned fds;
+    struct object objects[MAX_OBJECTS];
+    struct pool pools[MAX_FDS];
+    uint32_t wm, surface, role, top, serial, configure, scale;
+    uint32_t callbacks[MAX_CALLBACKS], count;
+    uint32_t attached;
+    struct buffer pending;
+    int dirty, configured, mapped, closing, disconnected;
+    uint32_t *pixels;
+    size_t capacity;
+};
+
+static int accept_fds(struct session *s, struct msghdr *msg) {
+    int bad = msg->msg_flags & (MSG_TRUNC | MSG_CTRUNC);
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg,c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
+            bad = 1;
+            continue;
+        }
+        size_t len = c->cmsg_len - CMSG_LEN(0);
+        if (len % sizeof(int)) bad = 1;
+        for (size_t pos = 0; pos+sizeof(int) <= len; pos += sizeof(int)) {
+            int fd;
+            memcpy(&fd, (const unsigned char *)CMSG_DATA(c)+pos, sizeof fd);
+            if (bad || s->fds == MAX_FDS || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+                close(fd);
+                bad = 1;
+            } else s->passed[s->fds++] = fd;
+        }
+    }
+    return !bad;
+}
+
+static int receive(struct session *s, void *data, size_t size) {
+    size_t pos = 0;
+    while (pos < size) {
+        union {
+            struct cmsghdr align;
+            unsigned char bytes[CMSG_SPACE(MAX_FDS*sizeof(int))];
+        } control;
+        struct iovec iov = {.iov_base = (char *)data+pos, .iov_len = size-pos};
+        struct msghdr msg = {
+            .msg_iov = &iov, .msg_iovlen = 1,
+            .msg_control = control.bytes, .msg_controllen = sizeof control.bytes
+        };
+        int flags = 0;
+#ifdef MSG_CMSG_CLOEXEC
+        flags = MSG_CMSG_CLOEXEC;
+#endif
+        ssize_t n = recvmsg(s->socket, &msg, flags);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && s->closing && errno == ECONNRESET && !pos) return 0;
+        if (n <= 0) return n == 0 && !pos ? 0 : -1;
+        if (!accept_fds(s, &msg)) return -1;
+        pos += n;
+    }
+    return 1;
+}
+
+static int emit(struct session *s, uint32_t id, unsigned op, const uint32_t *data, size_t n) {
+    if (n > MAX_EVENT) return 0;
+    uint32_t message[MAX_EVENT+2] = {id, ((uint32_t)(2+n)<<18) | op};
+    if (n) memcpy(message+2, data, n*4);
+    size_t size = (n+2)*4, pos = 0;
+    while (pos < size) {
+        int flags = 0;
+#ifdef MSG_NOSIGNAL
+        flags = MSG_NOSIGNAL;
+#endif
+        ssize_t written = send(s->socket, (const char *)message+pos, size-pos, flags);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) {
+            if (s->closing && written < 0 && (errno == ECONNRESET || errno == EPIPE))
+                s->disconnected = 1;
+            return 0;
+        }
+        pos += written;
+    }
+    return 1;
+}
+
+static int value(struct session *s, uint32_t id, unsigned op, uint32_t v) {
+    return emit(s, id, op, &v, 1);
+}
+
+static unsigned string(uint32_t *out, const char *text) {
+    unsigned bytes = (unsigned)strlen(text)+1;
+    out[0] = bytes;
+    memcpy(out+1, text, bytes);
+    return 1+(bytes+3)/4;
+}
+
+static int valid_string(const uint32_t *data, unsigned n) {
+    if (!n || !data[0] || data[0] > 4*(n-1) || (data[0]+3)/4 != n-1) return 0;
+    return memchr(data+1, 0, data[0]) == (const char *)(data+1)+data[0]-1;
+}
+
+static int is(const struct session *s, uint32_t id, enum kind type) {
+    return id && id < MAX_OBJECTS && s->objects[id].kind == type;
+}
+
+static int create(struct session *s, uint32_t id, enum kind type, uint32_t version) {
+    if (!is(s,id,FREE)) return 0;
+    s->objects[id] = (struct object){.kind = type, .version = version};
+    return 1;
+}
+
+static void unref(struct pool *pool) {
+    if (pool && !--pool->refs) close(pool->fd);
+}
+
+static int destroy(struct session *s, uint32_t id) {
+    struct object *obj = &s->objects[id];
+    if (obj->kind == POOL) unref(obj->pool);
+    if (obj->kind == BUFFER) {
+        unref(obj->buffer.pool);
+        if (id == s->attached) s->attached = 0;
+    }
+    obj->kind = FREE;
+    return value(s,1,1,id);
+}
+
+static int callback(struct session *s, uint32_t id, uint32_t data) {
+    return value(s,id,0,data) && destroy(s,id);
+}
+
+static int announce(struct session *s, uint32_t id) {
+    for (unsigned i = 0; i < sizeof globals / sizeof globals[0]; ++i) {
+        uint32_t p[MAX_EVENT] = {i+1};
+        unsigned n = 1+string(p+1,globals[i].name);
+        p[n++] = globals[i].version;
+        if (!emit(s,id,0,p,n)) return 0;
+    }
+    return 1;
+}
+
+static int bind_global(struct session *s, uint32_t *p, unsigned n) {
+    if (n < 5 || !p[0] || p[0] > sizeof globals / sizeof globals[0] ||
+        !valid_string(p+1,n-3)) return 0;
+    unsigned i = p[0]-1;
+    uint32_t version = p[n-2], id = p[n-1];
+    if (strcmp((char *)(p+2),globals[i].name) || !version || version > globals[i].version ||
+        !create(s,id,globals[i].kind,version)) return 0;
+    if (globals[i].kind == SHM) return value(s,id,0,0) && value(s,id,0,1);
+    if (globals[i].kind == OUTPUT) {
+        uint32_t geom[MAX_EVENT] = {0};
+        unsigned words = 5;
+        words += string(geom+words,"linxnu");
+        words += string(geom+words,"window");
+        geom[words++] = 0;
+        uint32_t mode[] = {3, s->output->width, s->output->height, s->output->millihertz};
+        return emit(s,id,0,geom,words) && emit(s,id,1,mode,4) &&
+               (version < 2 || (value(s,id,3,1) && emit(s,id,2,NULL,0)));
+    }
+    return 1;
+}
+
+static int fits(int fd, uint32_t size) {
+    struct stat st;
+    return size && size <= MAX_POOL && fstat(fd,&st) == 0 && S_ISREG(st.st_mode) &&
+           st.st_nlink == 0 && st.st_uid == geteuid() && st.st_size >= size &&
+           st.st_size <= MAX_POOL;
+}
+
+static int add_pool(struct session *s, uint32_t id, uint32_t size) {
+    if (!s->fds || !fits(s->passed[0],size) ||
+        !s->output->allowed(s->output->context,s->passed[0])) return 0;
+    for (unsigned i = 0; i < MAX_FDS; ++i) {
+        if (s->pools[i].refs) continue;
+        if (!create(s,id,POOL,1)) return 0;
+        s->pools[i] = (struct pool){s->passed[0],size,1};
+        s->objects[id].pool = s->pools+i;
+        memmove(s->passed, s->passed+1, --s->fds*sizeof(int));
+        return 1;
+    }
+    return 0;
+}
+
+static int buffer_request(struct session *s, uint32_t id, unsigned op, uint32_t *p, unsigned n) {
+    struct pool *pool = s->objects[id].pool;
+    if (op == 1 && !n) return destroy(s,id);
+    if (op == 2 && n == 1 && p[0] > pool->size && fits(pool->fd,p[0])) {
+        pool->size = p[0];
+        return 1;
+    }
+    if (op || n != 6) return 0;
+    uint32_t offset = p[1], w = p[2], h = p[3], stride = p[4], format = p[5];
+    if (!w || !h || w > MAX_EDGE || h > MAX_EDGE || format > 1 || offset % 4 || stride % 4 ||
+        stride < 4*w || stride > pool->size || offset > pool->size ||
+        h > (pool->size-offset)/stride || !create(s,p[0],BUFFER,1)) return 0;
+    ++pool->refs;
+    s->objects[p[0]].buffer = (struct buffer){pool, offset, w, h, stride, format};
+    return 1;
+}
+
+static int copy_pixels(struct session *s, const struct buffer *b) {
+    size_t size = (size_t)b->width * b->height * 4;
+    if (!fits(b->pool->fd,b->pool->size) || size > MAX_POOL) return 0;
+    if (size > s->capacity) {
+        uint32_t *pixels = realloc(s->pixels,size);
+        if (!pixels) return 0;
+        s->capacity = size;
+        s->pixels = pixels;
+    }
+    size_t bytes = b->stride == b->width*4 ? size : b->width*4;
+    for (size_t row = 0; row*bytes < size; ++row) {
+        size_t pos = 0;
+        while (pos < bytes) {
+            ssize_t n = pread(b->pool->fd,(char *)s->pixels+row*bytes+pos,bytes-pos,
+                              b->offset+row*b->stride+pos);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return 0;
+            pos += n;
+        }
+    }
+    return 1;
+}
+
+static int commit(struct session *s) {
+    if (!s->top) return 0;
+    if (!s->configured) {
+        if (s->pending.pool || s->configure) return 0;
+        uint32_t cfg[3] = {0};
+        s->configure = ++s->serial;
+        s->dirty = 0;
+        return emit(s,s->top,0,cfg,3) && value(s,s->role,0,s->configure);
+    }
+    if (s->dirty) {
+        s->dirty = 0;
+        struct buffer *b = &s->pending;
+        if (!b->pool) {
+            s->configured = s->mapped = 0;
+            return 1;
+        }
+        if (b->width % s->scale || b->height % s->scale || !copy_pixels(s,b)) return 0;
+        struct lx_frame frame = {s->pixels,b->width,b->height,b->format,s->scale};
+        int result = s->closing ? 0 : s->output->present(s->output->context,&frame);
+        if (result < 0) return 0;
+        if (s->attached && !emit(s,s->attached,0,NULL,0)) return 0;
+        unref(b->pool);
+        b->pool = NULL;
+        s->attached = 0;
+        s->mapped = 1;
+        if (result > 0) {
+            if (!emit(s,s->top,1,NULL,0)) return 0;
+            s->closing = 1;
+        }
+    }
+    if (s->mapped && !s->closing) {
+        uint32_t ms;
+        if (s->output->timestamp) ms = s->output->timestamp(s->output->context);
+        else {
+            struct timespec t;
+            if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+            ms = (uint32_t)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000);
+        }
+        for (uint32_t i = 0; i < s->count; ++i)
+            if (!callback(s,s->callbacks[i],ms)) return 0;
+        s->count = 0;
+    }
+    return 1;
+}
+
+static int surface_request(struct session *s, unsigned op, uint32_t *p, unsigned n) {
+    uint32_t id = s->surface, ver = s->objects[id].version;
+    if (!op && !n && !s->role) {
+        for (uint32_t i = 0; i < s->count; ++i)
+            if (!destroy(s,s->callbacks[i])) return 0;
+        s->count = s->surface = s->attached = s->dirty = 0;
+        unref(s->pending.pool);
+        s->pending.pool = NULL;
+        return destroy(s,id);
+    }
+    if (op == 1 && n == 3 && !p[1] && !p[2]) {
+        if (p[0] && (!s->configured || !is(s,p[0],BUFFER))) return 0;
+        unref(s->pending.pool);
+        s->pending.pool = NULL;
+        s->attached = p[0];
+        s->dirty = 1;
+        if (p[0]) {
+            s->pending = s->objects[p[0]].buffer;
+            ++s->pending.pool->refs;
+        }
+        return 1;
+    }
+    if ((op == 2 || (op == 9 && ver >= 4)) && n == 4) return 1;
+    if (op == 3 && n == 1 && s->count < MAX_CALLBACKS && create(s,p[0],CALLBACK,1)) {
+        s->callbacks[s->count++] = p[0];
+        return 1;
+    }
+    if ((op == 4 || op == 5) && n == 1) return !p[0] || is(s,p[0],REGION);
+    if (op == 6 && !n) return commit(s);
+    if (op == 7 && ver >= 2 && n == 1 && !p[0]) return 1;
+    if (op == 8 && ver >= 3 && n == 1 && p[0] && p[0] <= 8) {
+        s->scale = p[0];
+        return 1;
+    }
+    return 0;
+}
+
+static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p, unsigned n) {
+    if (is(s,id,WM)) {
+        if (!op && !n && s->wm != id) return destroy(s,id);
+        if (op == 2 && n == 2 && !s->role && is(s,p[1],SURFACE) && create(s,p[0],ROLE,1)) {
+            s->wm = id;
+            s->role = p[0];
+            return 1;
+        }
+    } else if (is(s,id,ROLE)) {
+        if (!op && !n && !s->top) {
+            s->wm = s->role = 0;
+            return destroy(s,id);
+        }
+        if (op == 1 && n == 1 && !s->top && create(s,p[0],TOP,1)) {
+            s->top = p[0];
+            return 1;
+        }
+        if (op == 3 && n == 4 && s->top && (int32_t)p[2] > 0 && (int32_t)p[3] > 0) return 1;
+        if (op == 4 && n == 1 && s->configure && s->configure == p[0]) {
+            s->configure = 0;
+            s->configured = 1;
+            return 1;
+        }
+    } else if (is(s,id,TOP)) {
+        if (!op && !n) {
+            s->mapped = s->configured = 0;
+            s->configure = s->top = s->attached = 0;
+            unref(s->pending.pool);
+            s->pending.pool = NULL;
+            return destroy(s,id);
+        }
+        if (op == 1 && n == 1 && !p[0]) return 1;
+        if ((op == 2 || op == 3) && valid_string(p,n)) return 1;
+        if ((op == 7 || op == 8) && n == 2 && (int32_t)p[0] >= 0 && (int32_t)p[1] >= 0) return 1;
+        if ((op == 9 || op == 10 || op == 12 || op == 13) && !n) return 1;
+        if (op == 11 && n == 1 && (!p[0] || is(s,p[0],OUTPUT))) return 1;
+    }
+    return 0;
+}
+
+static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, unsigned n) {
+    if (!id || id >= MAX_OBJECTS) return 0;
+    struct object *o = &s->objects[id];
+    switch (o->kind) {
+    case DISPLAY:
+        if (!op && n == 1 && create(s,p[0],CALLBACK,1)) return callback(s,p[0],++s->serial);
+        if (op == 1 && n == 1 && create(s,p[0],REGISTRY,1)) return announce(s,p[0]);
+        break;
+    case REGISTRY:
+        if (!op) return bind_global(s,p,n);
+        break;
+    case COMPOSITOR:
+        if (!op && n == 1 && !s->surface && create(s,p[0],SURFACE,o->version)) {
+            s->surface = p[0];
+            s->scale = 1;
+            return 1;
+        }
+        if (op == 1 && n == 1) return create(s,p[0],REGION,1);
+        break;
+    case REGION:
+        if (!op && !n) return destroy(s,id);
+        if ((op == 1 || op == 2) && n == 4) return 1;
+        break;
+    case SHM:
+        if (!op && n == 2) return add_pool(s,p[0],p[1]);
+        break;
+    case POOL:
+        return buffer_request(s,id,op,p,n);
+    case BUFFER:
+        if (!op && !n) return destroy(s,id);
+        break;
+    case SURFACE:
+        return surface_request(s,op,p,n);
+    case WM: case ROLE: case TOP:
+        return xdg_request(s,id,op,p,n);
+    case OUTPUT:
+        if (!op && !n && o->version >= 3) return destroy(s,id);
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static int session(struct session *s) {
+    if (!create(s,1,DISPLAY,1)) return -1;
+    for (;;) {
+        uint32_t header[2], data[MAX_REQUEST/4];
+        int ok = receive(s,header,sizeof header);
+        if (!ok && !s->fds) return 0;
+        if (ok != 1) break;
+        unsigned size = header[1]>>16;
+        if (size < 8 || size % 4 || size > MAX_REQUEST || receive(s,data,size-8) != 1 ||
+            !request(s,header[0],header[1]&65535,data,size/4-2)) break;
+    }
+    if (s->disconnected) return 0;
+    uint32_t error[MAX_EVENT] = {1,1};
+    unsigned count = 2+string(error+2,"Invalid or unsupported Wayland request");
+    emit(s,1,0,error,count);
+    return -1;
+}
+
+static int unnamed(const struct sockaddr_un *addr, socklen_t len) {
+    if (addr->sun_family != AF_UNIX) return 0;
+#ifdef __APPLE__
+    static const char empty[sizeof(struct sockaddr)-offsetof(struct sockaddr_un,sun_path)];
+    if (len == sizeof(struct sockaddr)) return !memcmp(addr->sun_path,empty,sizeof empty);
+#endif
+    return len == offsetof(struct sockaddr_un,sun_path);
+}
+
+static int anonymous_pair(int fd) {
+    struct sockaddr_un addr;
+    socklen_t len = sizeof addr;
+    if (getpeername(fd,(struct sockaddr *)&addr,&len) || !unnamed(&addr,len)) return 0;
+    len = sizeof addr;
+    return !getsockname(fd,(struct sockaddr *)&addr,&len) && unnamed(&addr,len);
+}
+
+int lx_serve(int fd, const struct lx_output *output) {
+    int type;
+    socklen_t size = sizeof type;
+    if (!output || !output->present || !output->allowed || !output->width || !output->height ||
+        output->width > MAX_EDGE || output->height > MAX_EDGE || output->millihertz > 240000 ||
+        !anonymous_pair(fd) || getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) || type != SOCK_STREAM) return -1;
+#ifdef SO_NOSIGPIPE
+    int on = 1;
+    if (setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)) return -1;
+#endif
+    struct session *s = calloc(1,sizeof *s);
+    if (!s) return -1;
+    s->socket = fd;
+    s->output = output;
+    int result = session(s);
+    for (unsigned i = 0; i < s->fds; ++i) close(s->passed[i]);
+    for (unsigned i = 0; i < MAX_FDS; ++i) if (s->pools[i].refs) close(s->pools[i].fd);
+    free(s->pixels);
+    free(s);
+    return result;
+}

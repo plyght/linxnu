@@ -212,3 +212,19 @@ mac-session: build/busybox.s
 	python3 -B tests/session.py build/session
 	$(MAC_CC) $(MAC_SESSION) $(MAC_VOLUME) build/storage.s -o build/volume-session
 	python3 -B tests/session.py --volume build/volume-session
+
+.PHONY: wayland mac-wayland
+build/wayland-check: wayland/server.c wayland/check.c wayland/server.h | build
+	$(HOSTCC) -O2 -std=gnu11 -Wall -Wextra -Werror wayland/server.c wayland/check.c -o $@
+wayland: build/wayland-check
+	sh wayland/fetch.sh
+	python3 -B wayland/load.py --index build/wayland-index.json
+	python3 -B tests/wayland.py wire build/wayland-check
+	python3 -B tests/wayland.py linux build/wayland-check build/wayland.sha256
+mac-wayland:
+	sh wayland/fetch.sh
+	python3 -B wayland/load.py build/wayland.s
+	$(MAC_CC) -fobjc-arc wayland/host.c wayland/server.c wayland/window.m macos/address.c macos/ash_entry.S build/wayland.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/wayland-window
+	python3 -B tests/wayland.py native build/wayland.sha256 build/wayland-window --check
+
+include tools/arm-tests.mk
