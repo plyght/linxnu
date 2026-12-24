@@ -3,7 +3,7 @@
 
 struct lx_frame {
     const uint32_t *pixels;
-    uint32_t width, height, format, scale;
+    uint32_t width, height, format, scale, image;
 };
 
 struct lx_output {
@@ -15,6 +15,7 @@ struct lx_output {
     uint32_t (*key)(void *);
     void (*fullscreen)(void *, int);
     int keymap;
+    struct lx_target *targets;
 };
 
 int lx_serve(int, const struct lx_output *);

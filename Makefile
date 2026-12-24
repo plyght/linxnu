@@ -214,7 +214,7 @@ mac-session: build/busybox.s
 	python3 -B tests/session.py --volume build/volume-session
 
 .PHONY: wayland mac-wayland
-build/wayland-check: wayland/server.c wayland/check.c wayland/server.h wayland/keys.h | build
+build/wayland-check: wayland/server.c wayland/check.c wayland/server.h wayland/keys.h wayland/slots.h | build
 	$(HOSTCC) -O2 -std=gnu11 -Wall -Wextra -Werror wayland/server.c wayland/check.c -o $@
 wayland: build/wayland-check
 	sh wayland/fetch.sh
@@ -349,5 +349,5 @@ mac-egl: build/egl-index.json
 	sh wayland/fetch.sh egl
 	python3 -B gpu/angle.py
 	python3 -B wayland/render.py build/egl.s
-	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMON) gpu/metal.m wayland/window.m build/egl.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/egl-window
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMON) gpu/metal.m gpu/bridge.m wayland/window.m build/egl.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/egl-window
 	python3 -B tests/wayland_egl.py native build/egl-reference.bin build/egl-window

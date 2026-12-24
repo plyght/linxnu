@@ -1,4 +1,5 @@
 #include "server.h"
+#include "slots.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -17,7 +18,7 @@ enum {
 
 enum kind {
     FREE, DISPLAY, REGISTRY, CALLBACK, COMPOSITOR, SURFACE, REGION, SHM, POOL,
-    BUFFER, WM, ROLE, TOP, OUTPUT, CURSOR, SEAT, KEYBOARD
+    BUFFER, WM, ROLE, TOP, OUTPUT, CURSOR, SEAT, KEYBOARD, FACTORY
 };
 
 static const struct {
@@ -29,12 +30,14 @@ static const struct {
     {SHM, "wl_shm", 1},
     {WM, "xdg_wm_base", 1},
     {OUTPUT, "wl_output", 3},
-    {SEAT, "wl_seat", 1}
+    {SEAT, "wl_seat", 1},
+    {FACTORY, LX_FACTORY, 1}
 };
 
 struct pool {
     int fd;
     uint32_t size, refs;
+    struct lx_target *target;
 };
 
 struct buffer {
@@ -184,7 +187,9 @@ static int create(struct session *s, uint32_t id, enum kind type, uint32_t versi
 }
 
 static void unref(struct pool *pool) {
-    if (pool && !--pool->refs) close(pool->fd);
+    if (!pool || --pool->refs) return;
+    if (pool->target) atomic_store(&pool->target->stage,LX_RETIRED);
+    else close(pool->fd);
 }
 
 static int destroy(struct session *s, uint32_t id) {
@@ -205,6 +210,7 @@ static int callback(struct session *s, uint32_t id, uint32_t data) {
 static int announce(struct session *s, uint32_t id) {
     for (unsigned i = 0; i < sizeof globals / sizeof globals[0]; ++i) {
         if (globals[i].kind == SEAT && !s->output->key) continue;
+        if (globals[i].kind == FACTORY && !s->output->targets) continue;
         uint32_t p[MAX_EVENT] = {i+1};
         unsigned n = 1+string(p+1,globals[i].name);
         p[n++] = globals[i].version;
@@ -220,6 +226,7 @@ static int bind_global(struct session *s, uint32_t *p, unsigned n) {
     uint32_t version = p[n-2], id = p[n-1];
     if (strcmp((char *)(p+2),globals[i].name) || !version || version > globals[i].version ||
         !create(s,id,globals[i].kind,version)) return 0;
+    if (globals[i].kind == FACTORY) return !!s->output->targets;
     if (globals[i].kind == SEAT) return s->output->key && value(s,id,0,2);
     if (globals[i].kind == SHM) return value(s,id,0,0) && value(s,id,0,1);
     if (globals[i].kind == OUTPUT) {
@@ -248,12 +255,27 @@ static int add_pool(struct session *s, uint32_t id, uint32_t size) {
     for (unsigned i = 0; i < MAX_FDS; ++i) {
         if (s->pools[i].refs) continue;
         if (!create(s,id,POOL,1)) return 0;
-        s->pools[i] = (struct pool){s->passed[0],size,1};
+        s->pools[i] = (struct pool){s->passed[0],size,1,NULL};
         s->objects[id].pool = s->pools+i;
         memmove(s->passed, s->passed+1, --s->fds*sizeof(int));
         return 1;
     }
     return 0;
+}
+
+static int register_image(struct session *s, uint32_t id, uint32_t slot) {
+    if (!s->output->targets || !slot || slot > LX_SLOTS || !is(s,id,FREE)) return 0;
+    unsigned i = 0;
+    while (i < MAX_FDS && s->pools[i].refs) ++i;
+    if (i == MAX_FDS) return 0;
+    struct lx_target *target = &s->output->targets[slot-1];
+    if (atomic_load(&target->stage) != LX_OFFERED || target->token != slot ||
+        !target->width || target->width > MAX_EDGE || !target->height || target->height > MAX_EDGE ||
+        target->width*target->height > MAX_POOL/4 ||
+        !lx_move(target,LX_OFFERED,LX_RENDER) || !create(s,id,BUFFER,1)) return 0;
+    s->pools[i] = (struct pool){-1,0,1,target};
+    s->objects[id].buffer = (struct buffer){s->pools+i,0,target->width,target->height,4*target->width,0};
+    return 1;
 }
 
 static int buffer_request(struct session *s, uint32_t id, unsigned op, uint32_t *p, unsigned n) {
@@ -344,10 +366,15 @@ static int commit(struct session *s) {
             s->configured = s->mapped = 0;
             return 1;
         }
-        if (b->width % s->scale || b->height % s->scale || !copy_pixels(s,b)) return 0;
-        struct lx_frame frame = {s->pixels,b->width,b->height,b->format,s->scale};
+        if (b->width % s->scale || b->height % s->scale) return 0;
+        struct lx_target *target = b->pool->target;
+        if (target) {
+            if (!s->attached || !lx_move(target,LX_SUBMITTED,LX_READING)) return 0;
+        } else if (!copy_pixels(s,b)) return 0;
+        struct lx_frame frame = {target ? NULL : s->pixels,b->width,b->height,b->format,s->scale,
+                                 target ? target->token : 0};
         int result = s->closing ? 0 : s->output->present(s->output->context,&frame);
-        if (result < 0) return 0;
+        if (result < 0 || (target && !lx_move(target,LX_READING,LX_RELEASED))) return 0;
         if (s->attached && !emit(s,s->attached,0,NULL,0)) return 0;
         unref(b->pool);
         b->pool = NULL;
@@ -498,13 +525,20 @@ static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, uns
         if (!op && !n) return destroy(s,id);
         if ((op == 1 || op == 2) && n == 4) return 1;
         break;
+    case FACTORY:
+        if (!op && !n) return destroy(s,id);
+        if (op == 1 && n == 2) return register_image(s,p[0],p[1]);
+        break;
     case SHM:
         if (!op && n == 2) return add_pool(s,p[0],p[1]);
         break;
     case POOL:
         return buffer_request(s,id,op,p,n);
     case BUFFER:
-        if (!op && !n) return destroy(s,id);
+        if (!op && !n) {
+            if (o->buffer.pool->target && s->attached == id) return 0;
+            return destroy(s,id);
+        }
         break;
     case SURFACE:
         return surface_request(s,op,p,n);
@@ -575,7 +609,12 @@ int lx_serve(int fd, const struct lx_output *output) {
     s->output = output;
     int result = session(s);
     for (unsigned i = 0; i < s->fds; ++i) close(s->passed[i]);
-    for (unsigned i = 0; i < MAX_FDS; ++i) if (s->pools[i].refs) close(s->pools[i].fd);
+    for (unsigned i = 0; i < MAX_FDS; ++i) {
+        struct pool *pool = s->pools+i;
+        if (!pool->refs) continue;
+        if (pool->target) atomic_store(&pool->target->stage,LX_RETIRED);
+        else close(pool->fd);
+    }
     free(s->pixels);
     free(s);
     return result;

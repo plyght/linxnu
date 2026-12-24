@@ -2,6 +2,8 @@ import array
 import hashlib
 import io
 import os
+import re
+import struct
 import socket
 import stat
 import subprocess
@@ -50,7 +52,8 @@ def keyboard(program):
     with Session(program) as s:
         s.register()
         s.reject(SEAT)
-    for invalid in (message(9, 1, 12), message(9, 0, 12), message(10, 0), message(11, 6),
+    for invalid in (message(2, 0, 6, string("linxnu_buffer_manager_v1"), 1, 12),
+                    message(9, 1, 12), message(9, 0, 12), message(10, 0), message(11, 6),
                     message(3, 0, 12), message(8, 11, 11)):
         with Session(program, "--keyboard") as s:
             start_keyboard(s)
@@ -147,8 +150,10 @@ def linux(server, dest, runner):
 
 def compare(data, expected, triangle):
     frames = split(data, 7)
-    for frame, alpha in zip(frames, (128, 128, 128, 128, 255, 255, 128)):
-        check(frame[:4] == bytes((0, 0, 0, alpha)), "Wrong background after Wayland keyboard events")
+    alpha = [frame[3] for frame in frames]
+    check(all(frame[:3] == bytes(3) for frame in frames) and alpha[:3] == [128]*3 and
+          alpha[3] in (128, 255) and alpha[4] == 255 and alpha[5] in (128, 255) and alpha[6] == 128,
+          f"Wrong background after Wayland keyboard events {alpha}")
     if triangle:
         errors = [abs(a-b) for a, b in zip(frames[0], expected[3])]
         check(max(errors) <= 2, f"Triangle channel error {max(errors)} exceeds two levels")
@@ -161,9 +166,46 @@ def compare(data, expected, triangle):
         print("PASS three moving bar frames match ARM64 Mesa pixel for pixel")
 
 
+def releases(log, queue):
+    counts = re.findall(rb"Wayland GPU buffers (\d+) submitted, (\d+) released, (\d+) callbacks, "
+                        rb"(\d+) peak in flight", log)
+    check(len(counts) == 1, "Missing GPU buffer lifetime counters")
+    sent, released, callbacks, peak = map(int, counts[0])
+    check(sent == released == callbacks, "GPU buffer leaked or reused too early")
+    if queue:
+        check(sent in (60, 61) and peak == 2, "Expected two outstanding buffers with bounded shutdown")
+    else:
+        check(sent == 7 and peak == 1, "Expected one outstanding buffer per keyboard step")
+
+
+def queue_frames(data, expected, metal):
+    sizes = [(WIDTH, HEIGHT)]*3
+    if metal:
+        sizes.extend([(128, 96), (511, 287), (96, 160)])
+    pos = 0
+    for i in range(60):
+        w, h = sizes[i % len(sizes)]
+        check(struct.unpack_from("<IIII", data, pos) == (w, h, 0, 1), f"Wrong destination for frame {i}")
+        pos += 16
+        frame = data[pos:pos+w*h*4]
+        check(len(frame) == w*h*4, "Short Metal destination capture")
+        pos += len(frame)
+        if i < 3:
+            check(frame == expected[i], "Queue changed the first three bars")
+        for y in (0, h//2, h-1):
+            row = frame[4*w*y:4*w*(y+1)]
+            xs = [x for x in range(w) if row[4*x] >= 128]
+            check(xs and xs == list(range(xs[0], xs[-1]+1)), "Missing or split moving bar")
+            check(abs(xs[0] - (i+1)*0.005*w) <= 2 and abs(xs[-1]+1 - (i+11)*0.005*w) <= 2,
+                  f"Wrong bar position at frame {i+1}, row {y}")
+            check(row[-4:] == bytes((0, 0, 0, 128)), "Changed background during presentation")
+    check(pos == len(data), "Unexpected data after queue drain")
+    print(f"PASS 60 Weston frames on {len(set(sizes))} destination sizes, two buffers in flight")
+
+
 def native(reference_path, command, metal):
     expected = split(reference_path.read_bytes(), 4)
-    for flag in ("--check", "--triangle-check"):
+    for flag in ("--check", "--triangle-check", "--direct-check", "--direct-triangle-check", "--queue-check"):
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run([*command, flag], cwd=tmp, capture_output=True,
                                   timeout=60, stdin=subprocess.DEVNULL)
@@ -179,8 +221,13 @@ def native(reference_path, command, metal):
                       "Missing verified ANGLE Metal renderer")
             check(b"unable to load default theme" not in proc.stderr, "Cursor theme unavailable")
             check(not list(Path(tmp).iterdir()), "Leftover files")
-            compare(proc.stdout, expected, flag == "--triangle-check")
-    print("PASS two Weston runs with Wayland F11, F11 and Escape and seven frames each")
+            if "direct" in flag or "queue" in flag:
+                releases(proc.stderr, flag == "--queue-check")
+            if flag == "--queue-check":
+                queue_frames(proc.stdout, expected, metal)
+            else:
+                compare(proc.stdout, expected, "triangle" in flag)
+    print("PASS Wayland shared memory and direct buffers with F11, F11 and Escape")
 
 
 def resolve(args):

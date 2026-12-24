@@ -29,7 +29,7 @@ static int allowed(void *context, int fd) {
 
 struct state {
     unsigned frames, toggles;
-    int keyboard;
+    int keyboard, queue;
 };
 
 static int present(void *context, const struct lx_frame *frame) {
@@ -37,10 +37,14 @@ static int present(void *context, const struct lx_frame *frame) {
     if (state->keyboard && state->frames >= LX_CHECK_FRAMES) return -1;
     uint32_t header[] = {frame->width,frame->height,frame->format,frame->scale};
     size_t pixels = (size_t)frame->width*frame->height;
-    if (fwrite(header,sizeof header,1,stdout) != 1 || fwrite(frame->pixels,4,pixels,stdout) != pixels ||
+    const uint32_t *data = frame->pixels;
+#ifdef WAYLAND_EGL
+    if (frame->image) data = lx_egl_capture(frame->image);
+#endif
+    if (!data || fwrite(header,sizeof header,1,stdout) != 1 || fwrite(data,4,pixels,stdout) != pixels ||
         fflush(stdout)) return -1;
     ++state->frames;
-    return !state->keyboard && state->frames == 3;
+    return !state->keyboard && state->frames == (state->queue ? 60u : 3u);
 }
 
 static uint32_t timestamp(void *context) {
@@ -61,13 +65,17 @@ static void fullscreen(void *context, int enabled) {
 
 int main(int argc, char **argv) {
     struct state state = {0};
-    struct lx_output output = {800,600,60000,&state,NULL,present,timestamp,NULL,NULL,-1};
+    struct lx_output output = {800,600,60000,&state,NULL,present,timestamp,NULL,NULL,-1,NULL};
 #ifdef WAYLAND_EGL
-    if (argc != 2 || (strcmp(argv[1],"--check") && strcmp(argv[1],"--triangle-check"))) return 2;
+    if (argc != 2) return 2;
+    int direct = !strcmp(argv[1],"--direct-check") || !strcmp(argv[1],"--direct-triangle-check");
+    state.queue = !strcmp(argv[1],"--queue-check");
+    if (!direct && !state.queue && strcmp(argv[1],"--check") && strcmp(argv[1],"--triangle-check")) return 2;
     struct lx_library lib = {dlopen("libEGL.so.1",RTLD_NOW|RTLD_LOCAL),
                              dlopen("libGLESv2.so.2",RTLD_NOW|RTLD_LOCAL)};
     if (!lx_egl_init(lib,NULL,NULL)) return 1;
-    state.keyboard = 1;
+    state.keyboard = !state.queue;
+    if (direct || state.queue) output.targets = lx_egl_targets(state.queue);
 #else
     if (argc == 2 && !strcmp(argv[1],"--keyboard")) state.keyboard = 1;
     else if (argc != 1 && (argc != 2 || strcmp(argv[1],"--reference"))) return 2;
@@ -79,7 +87,7 @@ int main(int argc, char **argv) {
         output.fullscreen = fullscreen;
     }
 #ifdef HOSTED_WAYLAND
-    int result = lx_run(&output,argc == 2 && !strcmp(argv[1],"--check") ? "-v" : NULL);
+    int result = lx_run(&output,argc == 2 && !strstr(argv[1],"triangle") ? "-v" : NULL);
 #ifdef WAYLAND_EGL
     if (!lx_egl_ok()) return 1;
 #endif

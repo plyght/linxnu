@@ -22,12 +22,32 @@ extern void *marshal(void *,uint32_t,const void *,uint32_t,uint32_t,union arg *)
 extern int add_listener(void *,const void *,void *) __asm__("_wl_proxy_add_listener");
 extern uint32_t version(void *) __asm__("_wl_proxy_get_version");
 extern void *get_display(void *) __asm__("_wl_proxy_get_display");
+extern int dispatch(void *) __asm__("_wl_display_dispatch");
+extern int flush(void *) __asm__("_wl_display_flush");
+extern const char callback_interface[] __asm__("_wl_callback_interface");
 extern int roundtrip(void *) __asm__("_wl_display_roundtrip");
 extern void drop(void *) __asm__("_wl_proxy_destroy");
 extern const char registry_interface[] __asm__("_wl_registry_interface");
 extern const char shm_interface[] __asm__("_wl_shm_interface");
 extern const char pool_interface[] __asm__("_wl_shm_pool_interface");
 extern const char buffer_interface[] __asm__("_wl_buffer_interface");
+
+struct method {
+    const char *name, *signature;
+    const void *const *types;
+};
+struct interface {
+    const char *name;
+    int version, method_count;
+    const struct method *methods;
+    int event_count;
+    const struct method *events;
+};
+static const void *const buffer_types[] = {buffer_interface,NULL};
+static const struct method factory_methods[] = {
+    {"destroy","",NULL},{"create_buffer","nu",buffer_types}
+};
+static const struct interface factory = {LX_FACTORY,1,2,factory_methods,0,NULL};
 
 static struct connection {
     void *display, *shm, *buffer;
@@ -50,9 +70,196 @@ static PFNGLGETERRORPROC gl_error;
 static PFNGLGETSTRINGPROC gl_string;
 static PFNGLFINISHPROC finish;
 
+static struct {
+    struct lx_target targets[LX_SLOTS];
+    struct lx_image {
+        EGLSurface surface;
+        void *buffer, *callback;
+        unsigned sequence;
+        int busy;
+    } images[LX_SLOTS];
+    void *manager;
+    unsigned current, released, done, pending, peak, limit;
+#ifndef __APPLE__
+    EGLContext reader;
+#endif
+} direct;
+
+static PFNEGLMAKECURRENTPROC make_current;
+static PFNEGLGETCURRENTCONTEXTPROC get_context;
+#ifndef __APPLE__
+static PFNEGLCREATECONTEXTPROC create_context;
+static PFNEGLDESTROYCONTEXTPROC destroy_context;
+static PFNEGLRELEASETHREADPROC release_thread;
+#endif
+
+struct lx_target *lx_egl_targets(int pipelined) {
+    direct.limit = pipelined ? LX_SLOTS : 1;
+    return direct.targets;
+}
+
+static void image_released(void *ctx, void *buffer) {
+    struct lx_image *image = ctx;
+    struct lx_target *target = direct.targets+(image-direct.images);
+    if (buffer != image->buffer || !image->busy || !direct.pending ||
+        image->sequence != direct.released+1 || !lx_move(target,LX_RELEASED,LX_RENDER)) {
+        w.failed = 1;
+        return;
+    }
+    --direct.pending;
+    ++direct.released;
+    image->busy = 0;
+}
+
+static void frame_done(void *ctx, void *callback, uint32_t time) {
+    (void)time;
+    struct lx_image *image = ctx;
+    if (callback != image->callback || image->sequence != direct.done+1) {
+        w.failed = 1;
+        return;
+    }
+    image->callback = NULL;
+    ++direct.done;
+    drop(callback);
+}
+
+static int native_images(EGLDisplay dpy, EGLConfig config, const EGLint *bounds) {
+#ifndef __APPLE__
+    const EGLint attributes[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
+    direct.reader = create_context(dpy,config,EGL_NO_CONTEXT,attributes);
+    if (!direct.reader) return 0;
+    size_t bytes = (size_t)w.width*w.height*4;
+    w.rgba = malloc(bytes);
+    w.pixels = malloc(bytes);
+    if (!w.rgba || !w.pixels) return 0;
+#endif
+    for (unsigned i=0; i<LX_SLOTS; ++i) {
+        struct lx_image *image = direct.images+i;
+        struct lx_target *target = direct.targets+i;
+        image->surface = native_surface(dpy,config,bounds);
+        if (!image->surface) return 0;
+        target->width = w.width;
+        target->height = w.height;
+        target->token = i+1;
+        if (!lx_move(target,LX_EMPTY,LX_OFFERED)) return 0;
+        union arg request[] = {{.obj=NULL},{.u=target->token}};
+        image->buffer = marshal(direct.manager,1,buffer_interface,1,0,request);
+        static void (*const listener[])(void *,void *) = {image_released};
+        if (!image->buffer || add_listener(image->buffer,listener,image)) return 0;
+    }
+    if (roundtrip(w.display) < 0) return 0;
+    for (unsigned i=0; i<LX_SLOTS; ++i)
+        if (atomic_load(&direct.targets[i].stage) != LX_RENDER) return 0;
+    w.surface = direct.images[0].surface;
+    return 1;
+}
+
+static int present_image(void) {
+    struct lx_image *image = direct.images+direct.current;
+    struct lx_target *target = direct.targets+direct.current;
+    if (image->busy || image->callback || direct.pending >= direct.limit) return 0;
+    EGLContext context = get_context();
+#ifdef __APPLE__
+    int sync = lx_metal_fence(w.native,target->token);
+    if (sync < 0) return 0;
+    if (!sync) finish();
+    if (!w.frames) fprintf(stderr,"Wayland producer sync %s\n",sync ? "Metal shared event" : "glFinish");
+#else
+    finish();
+#endif
+    if (!context || gl_error() != GL_NO_ERROR ||
+        !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) ||
+        !lx_move(target,LX_RENDER,LX_SUBMITTED)) return 0;
+    void *proxy = w.window->surface;
+    uint32_t v = version(proxy);
+    union arg args[] = {{.obj=NULL}};
+    image->callback = marshal(proxy,3,callback_interface,1,0,args);
+    static void (*const listener[])(void *,void *,uint32_t) = {frame_done};
+    if (!image->callback || add_listener(image->callback,listener,image)) return 0;
+    union arg attach[] = {{.obj=image->buffer},{.i=0},{.i=0}};
+    union arg damage[] = {{.i=0},{.i=0},{.i=w.width},{.i=w.height}};
+    image->busy = 1;
+    image->sequence = ++w.frames;
+    if (++direct.pending > direct.peak) direct.peak = direct.pending;
+    marshal(proxy,1,NULL,v,0,attach);
+    marshal(proxy,v >= 4 ? 9 : 2,NULL,v,0,damage);
+    marshal(proxy,6,NULL,v,0,NULL);
+    if (flush(w.display) < 0) return 0;
+    direct.current = (direct.current+1)%LX_SLOTS;
+    struct lx_image *next = direct.images+direct.current;
+    while (!w.failed && (next->busy || next->callback ||
+                          (direct.limit == 1 && (image->busy || image->callback)))) {
+        if (dispatch(w.display) < 0) return 0;
+    }
+    if (w.failed || atomic_load(&direct.targets[direct.current].stage) != LX_RENDER ||
+        !make_current(w.native,next->surface,next->surface,context)) return 0;
+    w.window->attached_width = w.width;
+    w.window->attached_height = w.height;
+    return 1;
+}
+
+static EGLBoolean destroy_images(void) {
+    if (roundtrip(w.display) < 0 || w.failed || direct.pending || direct.done != w.frames ||
+        direct.released != w.frames) return EGL_FALSE;
+    for (unsigned i=0; i<LX_SLOTS; ++i) {
+        struct lx_image *image = direct.images+i;
+        if (image->busy || image->callback || atomic_load(&direct.targets[i].stage) != LX_RENDER)
+            return EGL_FALSE;
+        marshal(image->buffer,0,NULL,1,1,NULL);
+    }
+    marshal(direct.manager,0,NULL,1,1,NULL);
+    if (roundtrip(w.display) < 0) return EGL_FALSE;
+    for (unsigned i=0; i<LX_SLOTS; ++i) {
+        if (atomic_load(&direct.targets[i].stage) != LX_RETIRED ||
+            !native_destroy(w.native,direct.images[i].surface)) return EGL_FALSE;
+    }
+#ifndef __APPLE__
+    if (!destroy_context(w.native,direct.reader)) return EGL_FALSE;
+    free(w.rgba);
+    free(w.pixels);
+#endif
+    w.window = NULL;
+    w.surface = EGL_NO_SURFACE;
+    fprintf(stderr,"Wayland GPU buffers %u submitted, %u released, %u callbacks, %u peak in flight\n",
+            w.frames,direct.released,direct.done,direct.peak);
+    return EGL_TRUE;
+}
+
+#ifndef __APPLE__
+static void convert(void) {
+    unsigned char *target = w.pixels;
+    for (int y=0; y<w.height; ++y) {
+        const unsigned char *src = w.rgba+(w.height-1-y)*w.width*4;
+        for (int x=0; x<w.width; ++x) {
+            target[0]=src[2];
+            target[1]=src[1];
+            target[2]=src[0];
+            target[3]=src[3];
+            target+=4;
+            src+=4;
+        }
+    }
+}
+
+const uint32_t *lx_egl_capture(uint32_t slot) {
+    if (!slot || slot > LX_SLOTS || atomic_load(&direct.targets[slot-1].stage) != LX_READING) return NULL;
+    EGLSurface surface = direct.images[slot-1].surface;
+    if (!make_current(w.native,surface,surface,direct.reader)) return NULL;
+    read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
+    finish();
+    if (gl_error() != GL_NO_ERROR ||
+        !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) || !release_thread()) return NULL;
+    convert();
+    return w.pixels;
+}
+#endif
+
 static void global(void *ctx, void *registry, uint32_t id, const char *name, uint32_t generation) {
     (void)ctx;
-    if (!w.shm && generation && !strcmp(name,"wl_shm")) {
+    if (direct.limit && !direct.manager && generation && !strcmp(name,LX_FACTORY)) {
+        union arg args[] = {{.u=id},{.str=name},{.u=1},{.obj=NULL}};
+        direct.manager = marshal(registry,0,&factory,1,0,args);
+    } else if (!direct.limit && !w.shm && generation && !strcmp(name,"wl_shm")) {
         union arg args[] = {{.u=id},{.str=name},{.u=1},{.obj=NULL}};
         w.shm = marshal(registry,0,shm_interface,1,0,args);
     }
@@ -79,7 +286,7 @@ static int setup(void) {
     void *registry = marshal(w.display,1,registry_interface,version(w.display),0,args);
     if (!registry || add_listener(registry,&listener,NULL) || roundtrip(w.display)<0) return 0;
     drop(registry);
-    return w.shm != NULL;
+    return direct.limit ? direct.manager != NULL : w.shm != NULL;
 }
 
 static int make_buffer(void) {
@@ -156,9 +363,14 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
     w.window = window;
     w.width = window->width;
     w.height = window->height;
-    if ((size_t)w.width*w.height*4 > (128u<<20) || !setup() || !make_buffer()) return EGL_NO_SURFACE;
+    if ((size_t)w.width*w.height*4 > (128u<<20) || !setup()) return EGL_NO_SURFACE;
     const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
-    w.surface = native_surface(dpy,config,settings);
+    if (direct.limit) {
+        if (!native_images(dpy,config,settings)) return EGL_NO_SURFACE;
+    } else {
+        if (!make_buffer()) return EGL_NO_SURFACE;
+        w.surface = native_surface(dpy,config,settings);
+    }
     return w.surface;
 }
 
@@ -181,6 +393,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 #endif
         fprintf(stderr,"Weston GLES renderer %s\n",renderer);
     }
+    if (direct.limit) return present_image() ? EGL_TRUE : fail_frame();
 #ifdef __APPLE__
     if (!w.frames) read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
     finish();
@@ -190,18 +403,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
     finish();
     if (gl_error() != GL_NO_ERROR) return fail_frame();
-    unsigned char *target = w.pixels;
-    for (int y=0; y<w.height; ++y) {
-        const unsigned char *src = w.rgba+(w.height-1-y)*w.width*4;
-        for (int x=0; x<w.width; ++x) {
-            target[0]=src[2];
-            target[1]=src[1];
-            target[2]=src[0];
-            target[3]=src[3];
-            target+=4;
-            src+=4;
-        }
-    }
+    convert();
 #endif
     void *proxy = w.window->surface;
     uint32_t v = version(proxy);
@@ -220,6 +422,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 
 static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
+    if (direct.limit) return destroy_images();
     if (w.buffer) marshal(w.buffer,0,NULL,version(w.buffer),1,NULL);
     if (w.shm) drop(w.shm);
     if (lx_release_pool(w.fd)) w.failed=1;
@@ -245,6 +448,15 @@ int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
     gl_string = dlsym(lib.gles,"glGetString");
     gl_error = dlsym(lib.gles,"glGetError");
     finish = dlsym(lib.gles,"glFinish");
+    make_current = dlsym(lib.egl,"eglMakeCurrent");
+    get_context = dlsym(lib.egl,"eglGetCurrentContext");
+    if (!make_current || !get_context) return 0;
+#ifndef __APPLE__
+    create_context = dlsym(lib.egl,"eglCreateContext");
+    destroy_context = dlsym(lib.egl,"eglDestroyContext");
+    release_thread = dlsym(lib.egl,"eglReleaseThread");
+    if (!create_context || !destroy_context || !release_thread) return 0;
+#endif
     const char *name=names;
     for (uint32_t i=0; i<count; ++i) {
         if (!strcmp(name,"eglQueryString")) imports[i] = query;

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="linxnu_buffer">
+  <interface name="linxnu_buffer_manager_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="create_buffer">
+      <arg name="id" type="new_id" interface="wl_buffer"/>
+      <arg name="slot" type="uint"/>
+    </request>
+  </interface>
+</protocol>

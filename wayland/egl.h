@@ -1,5 +1,7 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
+#include "slots.h"
 #include "../gpu/bind.h"
 
 void lx_drop_connection(void);
@@ -7,9 +9,14 @@ int lx_frame_pool(size_t, void **);
 int lx_release_pool(int);
 int lx_egl_init(struct lx_library, void *, void *);
 int lx_egl_ok(void);
+struct lx_target *lx_egl_targets(int);
+#ifndef __APPLE__
+const uint32_t *lx_egl_capture(uint32_t);
+#endif
 
 #ifdef __APPLE__
 int lx_metal_start(void);
+int lx_metal_fence(void *, uint32_t);
 int lx_metal_finish(void);
 int lx_metal_transfer(void *, const unsigned char *, size_t, size_t);
 #endif

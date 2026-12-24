@@ -17,7 +17,7 @@ INDEX = "da326425cfaca1f08044d0e29ccb469400ce24828f09e47761636f75700d88a8"
 WL = set("""
 wl_proxy_add_listener wl_proxy_marshal_array_flags wl_proxy_get_version wl_proxy_destroy
 wl_display_roundtrip wl_registry_interface wl_shm_interface wl_shm_pool_interface
-wl_buffer_interface wl_proxy_get_display
+wl_buffer_interface wl_proxy_get_display wl_display_dispatch wl_display_flush wl_callback_interface
 """.split())
 GL = set("""
 eglBindAPI eglChooseConfig eglCreateContext eglCreateWindowSurface eglDestroySurface

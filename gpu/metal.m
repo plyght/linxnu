@@ -10,7 +10,7 @@
 #include <string.h>
 #include "bind.h"
 #ifdef WAYLAND_EGL
-#include "../wayland/egl.h"
+#include "bridge.h"
 #else
 #include "draw.h"
 #endif
@@ -24,6 +24,17 @@ static PFNEGLCREATEPBUFFERFROMCLIENTBUFFERPROC create_buffer;
 static PFNEGLGETERRORPROC egl_error;
 static IOSurfaceRef output;
 static int selected;
+#ifdef WAYLAND_EGL
+static unsigned populated;
+static IOSurfaceRef sources[LX_SLOTS];
+static id<MTLTexture> textures[LX_SLOTS];
+static id<MTLSharedEvent> events[LX_SLOTS];
+static id<MTLDevice> renderer_device;
+static uint64_t signals[LX_SLOTS];
+static PFNEGLCREATESYNCPROC create_sync;
+static PFNEGLDESTROYSYNCPROC destroy_sync;
+static PFNGLFLUSHPROC flush_gl;
+#endif
 
 static int extension(const char *list, const char *key) {
     if (!list) return 0;
@@ -47,14 +58,25 @@ static int metal_device(EGLDisplay display) {
         !device_attribute((EGLDeviceEXT)device,EGL_METAL_DEVICE_ANGLE,&native) || !native)
         return 0;
     id<MTLDevice> renderer = (__bridge id<MTLDevice>)(void *)native;
-    for (id<MTLDevice> gpu in MTLCopyAllDevices())
-        if (renderer.registryID == gpu.registryID) return 1;
+    for (id<MTLDevice> gpu in MTLCopyAllDevices()) {
+        if (renderer.registryID != gpu.registryID) continue;
+#ifdef WAYLAND_EGL
+        if (renderer_device && renderer_device.registryID != renderer.registryID) return 0;
+        renderer_device = renderer;
+#endif
+        return 1;
+    }
     return 0;
 }
 
 static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLint *bounds) {
     EGLint target = 0;
-    if (output || !bounds || bounds[0] != EGL_WIDTH || bounds[1] <= 0 || bounds[1] > 8192 ||
+#ifdef WAYLAND_EGL
+    if (populated >= LX_SLOTS) return EGL_NO_SURFACE;
+#else
+    if (output) return EGL_NO_SURFACE;
+#endif
+    if (!bounds || bounds[0] != EGL_WIDTH || bounds[1] <= 0 || bounds[1] > 8192 ||
         bounds[2] != EGL_HEIGHT || bounds[3] <= 0 || bounds[3] > 8192 || bounds[4] != EGL_NONE ||
         (size_t)bounds[1]*bounds[3]*4 > (128u<<20) ||
         !extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_iosurface_client_buffer") ||
@@ -63,15 +85,29 @@ static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLi
     selected = 1;
     NSDictionary *spec = @{(id)kIOSurfaceWidth:@(bounds[1]), (id)kIOSurfaceHeight:@(bounds[3]),
         (id)kIOSurfaceBytesPerElement:@4, (id)kIOSurfacePixelFormat:@((uint32_t)'BGRA')};
-    output = IOSurfaceCreate((__bridge CFDictionaryRef)spec);
-    if (!output) return EGL_NO_SURFACE;
+    IOSurfaceRef source = IOSurfaceCreate((__bridge CFDictionaryRef)spec);
+    if (!source) return EGL_NO_SURFACE;
+    if (!output) output = source;
+#ifdef WAYLAND_EGL
+    unsigned slot = populated++;
+    sources[slot] = source;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:bounds[1] height:bounds[3] mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead;
+    textures[slot] = [renderer_device newTextureWithDescriptor:desc iosurface:source plane:0];
+    if (!textures[slot]) return EGL_NO_SURFACE;
+    if (create_sync && destroy_sync && flush_gl &&
+        extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_metal_shared_event_sync"))
+        events[slot] = [renderer_device newSharedEvent];
+#endif
     const EGLint settings[] = {
         EGL_WIDTH, bounds[1], EGL_HEIGHT, bounds[3], EGL_IOSURFACE_PLANE_ANGLE, 0,
         EGL_TEXTURE_TARGET, target, EGL_TEXTURE_FORMAT, EGL_TEXTURE_RGBA,
         EGL_TEXTURE_INTERNAL_FORMAT_ANGLE, GL_BGRA_EXT, EGL_TEXTURE_TYPE_ANGLE, GL_UNSIGNED_BYTE,
         EGL_NONE
     };
-    return create_buffer(display,EGL_IOSURFACE_ANGLE,(EGLClientBuffer)output,config,settings);
+    return create_buffer(display,EGL_IOSURFACE_ANGLE,(EGLClientBuffer)source,config,settings);
 }
 
 static int matches(const unsigned char *src, const unsigned char *expected, size_t stride,
@@ -86,6 +122,37 @@ static int matches(const unsigned char *src, const unsigned char *expected, size
 }
 
 #ifdef WAYLAND_EGL
+id<MTLTexture> lx_metal_texture(uint32_t token) {
+    return token && token <= LX_SLOTS ? textures[token-1] : nil;
+}
+
+int lx_metal_fence(void *display, uint32_t token) {
+    if (!token || token > LX_SLOTS) return -1;
+    unsigned slot = token-1;
+    if (!events[slot]) return 0;
+    uint64_t value = ++signals[slot];
+    const EGLAttrib attrs[] = {
+        EGL_SYNC_METAL_SHARED_EVENT_OBJECT_ANGLE, (EGLAttrib)(__bridge void *)events[slot],
+        EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_LO_ANGLE, (EGLAttrib)(uint32_t)value,
+        EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_HI_ANGLE, (EGLAttrib)(value>>32),
+        EGL_NONE
+    };
+    EGLSync fence = create_sync(display,EGL_SYNC_METAL_SHARED_EVENT_ANGLE,attrs);
+    if (!fence) return -1;
+    flush_gl();
+    return destroy_sync(display,fence) ? 1 : -1;
+}
+
+int lx_metal_wait(id<MTLCommandBuffer> command, uint32_t token) {
+    if (!command || !token || token > LX_SLOTS) return 0;
+    unsigned slot = token-1;
+    if (events[slot]) {
+        if (!signals[slot]) return 0;
+        [command encodeWaitForEvent:events[slot] value:signals[slot]];
+    }
+    return 1;
+}
+
 int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, size_t height) {
     if (!selected || !output || !width || !height || IOSurfaceGetWidth(output) != width ||
         IOSurfaceGetHeight(output) != height || IOSurfaceGetPixelFormat(output) != 'BGRA') return 0;
@@ -121,6 +188,9 @@ static int load(void) {
                              dlopen("@executable_path/angle/libGLESv2.dylib",RTLD_NOW|RTLD_LOCAL)};
 #ifdef WAYLAND_EGL
     if (!lx_egl_init(lib,metal_display,shared_buffer)) return 0;
+    create_sync = dlsym(lib.egl,"eglCreateSync");
+    destroy_sync = dlsym(lib.egl,"eglDestroySync");
+    flush_gl = dlsym(lib.gles,"glFlush");
 #else
     if (!lx_bind(lib,metal_display,shared_buffer)) return 0;
 #endif
@@ -158,7 +228,14 @@ int lx_metal_start(void) {
 int lx_metal_finish(void) {
     int ok = selected && output && lx_egl_ok();
     if (!ok) fprintf(stderr,"Metal Wayland render failed (EGL %#x)\n",egl_error());
-    if (output) CFRelease(output);
+    for (unsigned i=0; i<populated; ++i) {
+        textures[i] = nil;
+        events[i] = nil;
+        CFRelease(sources[i]);
+        sources[i] = NULL;
+    }
+    renderer_device = nil;
+    populated = 0;
     output = NULL;
     return ok;
 }
