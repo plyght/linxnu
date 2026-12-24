@@ -40,6 +40,20 @@ def interactive(command, cwd):
         os.close(slave)
 
 
+def console(command, cwd):
+    script = b'echo hello > note\nread -r msg < note\necho "$msg $((6*7))"\nexit 17\n'
+    result = subprocess.run([*command, "--console"], cwd=cwd, input=script,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+    if (result.returncode != 17 or b"hello 42\n" not in result.stdout or
+            result.stdout.count(b"linxnu> ") < 4 or any(cwd.iterdir())):
+        raise SystemExit(f"Console session failed: {result.returncode} {result.stdout!r}")
+    for args in (["--unknown"], ["--console", "disk"]):
+        bad = subprocess.run([*command, *args], cwd=cwd, input=script, capture_output=True, timeout=10)
+        if bad.returncode != 64 or bad.stdout or not bad.stderr.startswith(b"Usage:"):
+            raise SystemExit("Unexpected shell argument accepted")
+    print("PASS window prompt, RAM file round trip, exit status and argument rejection")
+
+
 def test(command):
     first = b"""echo "ash ready"
 read -r entered || exit 9
@@ -66,6 +80,7 @@ exit 21
               b"ash ready\ninput=hello Aurora\nsquare=4\nsquare=9\nsquare=16\nsaved=alpha beta\nanswer=51\nstdout restored\n", 0)
         check(command, cwd, second, b"fresh ramfs\n", 21)
         interactive(command, cwd)
+        console(command, cwd)
     print("PASS native shell, ramfs redirection, scripts, path rejection, EOF and exit status")
 
 

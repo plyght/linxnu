@@ -19,6 +19,7 @@ long ash_syscall(const word *) __asm__("_ash_syscall");
 static unsigned char *pool, *stack;
 static unsigned char mapped[COUNT];
 static service_fn dispatch;
+static int interactive;
 static int exit_status = 125;
 
 static int inside(word p, word n, word base, word length) {
@@ -112,7 +113,6 @@ static int execute(linux_uname_fn identity, service_fn service) {
     (void)identity;
     dispatch = service;
     unsigned char *top = stack + STACK;
-    int interactive = isatty(STDIN_FILENO);
     const char *strings[] = {"/bin/sh", interactive ? "-i" : "-s", "HOME=/", "PATH=/bin", "PS1=linxnu> "};
     word address[5];
     unsigned char *cursor = top - 16;
@@ -153,7 +153,12 @@ static void log_message(const char *p, int n) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {
+        fputs("Usage: native-shell [--console]\n", stderr);
+        return 64;
+    }
+    interactive = argc == 2 || isatty(STDIN_FILENO);
     size_t size = 96ul << 20;
     void *arena = calloc(1, size);
     size_t total = POOL + STACK + 3 * PAGE;

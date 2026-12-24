@@ -15,7 +15,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 | ARM64 EL1 lab | A freestanding test host and Linux 6.18 LKL at EL1. A static ARM64 ELF at EL0 calls Linux, checks errors and creates, writes, reads and removes a file in Linux ramfs. | [Boot test](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964529) |
 | Apple silicon macOS | The same Linux core in a normal arm64 process at EL0, using a native Mach-O build. A build of the ARM64 test program calls into Linux directly, including file operations in ramfs. | [Native call adapter](macos/hosted.S) and [byte comparison](tests/hosted.py) |
 | XNU interface | A small call gate compiles for arm64e. A source adapter is tested with substitute thread and register types. No XNU kernel is modified or built. | [Native tests](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964835) |
-| Display | AppKit fullscreen window, display link, BGRA IOSurface import and Metal blit. Shows a Mac-rendered transcript of the native Linux kernel test. | Built and linked in CI. No on-panel test or Linux graphics acceleration yet. |
+| Display | AppKit fullscreen window, display link, BGRA IOSurface import and Metal blit. Shows a boot transcript or an interactive BusyBox console. | CI checks the shell connection without a screen. On-panel behavior and Linux graphics acceleration remain unverified. |
 
 The Mac path lets XNU schedule normal threads. A separate lab in this repository tests equal authority over transferable resources. Neither uses a custom hypervisor.
 
@@ -73,9 +73,22 @@ make mac-shell
 
 Wait for the `linxnu>` prompt. Run the shell example above, ending with `exit`. Piped input runs without a prompt. It has its own empty RAM filesystem on each launch. Only enter trusted commands. The [Mac shell design](docs/hosted.md) uses a purpose-built BusyBox test executable. It cannot run an installed distribution or arbitrary external programs.
 
-The smoke test exits after Linux shuts down. The console window remains open for inspection. Press Q or Esc to close. The display requires a Metal device. The Linux message about an unavailable initial console is expected because LKL has no real tty here. This trusted test build has no Linux kernel memory protection. Do not load untrusted code, run with sudo, supply a partition or use the lab image as a boot kernel.
+With both assembly files in place, run `make try-mac` for the fullscreen shell. It builds the two native executables, tests the shell and its connection to the window, then opens the window. Wait for `linxnu>`. Enter one line at a time.
+
+```sh
+echo hello > note
+read -r msg < note
+echo "$msg $((6*7))"
+exit
+```
+
+Expect `hello 42`. Press Esc to close. To run again without rebuilding, use `./build/display --shell`. A fresh shell has no `note` file. The window runs a separate copy of the same native shell with pipes for input and output. AppKit draws the text and Metal presents it. This does not test a Linux compositor, GPU rendering by Linux or sustained refresh rate.
+
+The smoke test exits after Linux shuts down. The transcript window opened by `./build/display` remains open for inspection. Press Q or Esc to close. The display requires a Metal device. The Linux message about an unavailable initial console is expected because LKL has no real tty here. This trusted test build has no Linux kernel memory protection. Do not load untrusted code, run with sudo, supply a partition or use the lab image as a boot kernel.
 
 `sh tools/inventory.sh` optionally prints local version, page size and platform information on macOS, or basic filesystem and session information on Linux. It makes no disk changes and sends no data.
+
+For a separate optional check on macOS, run `python3 tools/storage.py`. It asks `diskutil list` for internal physical disks and prints counts of recognized Linux partition types. It omits disk names, identifiers, labels and sizes. The partition type is a hint. It cannot tell us whether Aurora uses ext4, Btrfs or encryption. The check never mounts a volume or reads files from it.
 
 ## Source layout
 

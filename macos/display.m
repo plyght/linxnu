@@ -6,6 +6,13 @@
 #import <IOSurface/IOSurface.h>
 
 #include "port.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 
 static unsigned long long now(void) {
     struct timespec t;
@@ -18,6 +25,110 @@ static void logLine(const char *s, int n) {
         [transcript appendBytes:s length:n];
 }
 
+@interface Shell : NSObject
+@property(nonatomic,strong) NSTask *task;
+@property(nonatomic,strong) NSFileHandle *input;
+@property(nonatomic,strong) NSMutableString *history;
+@property(nonatomic,copy) void (^changed)(void);
+@property(nonatomic) BOOL finished;
+- (BOOL)start;
+- (BOOL)submit:(NSString *)line;
+- (void)stop;
+@end
+
+@implementation Shell
+- (void)append:(NSString *)text {
+    [self.history appendString:text];
+    if (self.history.length>16384)
+        [self.history deleteCharactersInRange:NSMakeRange(0,self.history.length-16384)];
+    if (self.changed) self.changed();
+}
+- (BOOL)start {
+    self.history=[NSMutableString string];
+    NSURL *dir=NSBundle.mainBundle.executableURL.URLByDeletingLastPathComponent;
+    NSPipe *commands=[NSPipe pipe], *output=[NSPipe pipe];
+    self.input=commands.fileHandleForWriting;
+    int fd=self.input.fileDescriptor;
+    int flags=fcntl(fd,F_GETFL);
+    if (!dir || flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0) {
+        self.finished=YES;
+        [self append:@"Could not initialize console input."];
+        return NO;
+    }
+    self.task=[NSTask new];
+    self.task.executableURL=[dir URLByAppendingPathComponent:@"native-shell"];
+    self.task.arguments=@[@"--console"];
+    self.task.standardInput=commands;
+    self.task.standardOutput=output;
+    self.task.standardError=output;
+    NSError *error=nil;
+    if (![self.task launchAndReturnError:&error]) {
+        self.finished=YES;
+        [self append:[NSString stringWithFormat:@"Unable to launch native-shell. %@",error.localizedDescription]];
+        return NO;
+    }
+    signal(SIGPIPE,SIG_IGN);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        int reader=output.fileHandleForReading.fileDescriptor;
+        for (;;) {
+            @autoreleasepool {
+                char bytes[4096];
+                ssize_t n=read(reader,bytes,sizeof bytes);
+                if (n<0 && errno==EINTR) continue;
+                if (n<0) [self.task terminate];
+                if (n<=0) break;
+                for (ssize_t i=0;i<n;i++)
+                    if (bytes[i]!='\n' && (bytes[i]<32 || bytes[i]>126)) bytes[i]=' ';
+                NSString *text=[[NSString alloc] initWithBytes:bytes length:(NSUInteger)n
+                                                      encoding:NSASCIIStringEncoding];
+                dispatch_sync(dispatch_get_main_queue(), ^{ [self append:text]; });
+            }
+        }
+        [self.task waitUntilExit];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.finished=YES;
+            [self append:[NSString stringWithFormat:@"\nShell closed (status %d). RAM files discarded.",
+                          self.task.terminationStatus]];
+        });
+    });
+    return YES;
+}
+- (BOOL)submit:(NSString *)line {
+    if (self.finished || line.length>511) return NO;
+    NSString *command=[line stringByAppendingString:@"\n"];
+    NSData *data=[command dataUsingEncoding:NSASCIIStringEncoding];
+    if (!data || write(self.input.fileDescriptor,data.bytes,data.length)!=(ssize_t)data.length)
+        return NO;
+    [self append:command];
+    return YES;
+}
+- (void)stop {
+    if (self.task.running) [self.task terminate];
+}
+@end
+
+static int checkShell(void) {
+    Shell *shell=[Shell new];
+    if (![shell start] || ![shell submit:@"echo $((6*7)) > note"] ||
+        ![shell submit:@"read -r value < note"] || ![shell submit:@"echo result=$value"] ||
+        ![shell submit:@"exit 0"]) {
+        [shell stop];
+        fprintf(stderr,"Failed to start console test: %s\n",shell.history.UTF8String);
+        return 1;
+    }
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:45];
+    while (!shell.finished && deadline.timeIntervalSinceNow>0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    [shell stop];
+    if (!shell.finished || shell.task.terminationStatus!=0 ||
+        ![shell.history containsString:@"linxnu> "] || ![shell.history containsString:@"result=42\n"]) {
+        fprintf(stderr,"Console test failed: %s\n",shell.history.UTF8String);
+        return 1;
+    }
+    puts("PASS display shell transport, prompt, RAM file and exit");
+    return 0;
+}
+
 // Main-thread only. One pending frame. Metal retains submitted textures
 // until completion. The current producer sends immutable one-shot surfaces.
 @interface Scanout : NSView
@@ -25,16 +136,83 @@ static void logLine(const char *s, int n) {
 @property(nonatomic,strong) id<MTLTexture> pending;
 @property(nonatomic,strong) CADisplayLink *link;
 @property(nonatomic,copy) NSString *report;
+@property(nonatomic,strong) Shell *shell;
+@property(nonatomic,strong) NSMutableString *line;
+@property(nonatomic) BOOL dirty;
+@property(nonatomic) NSUInteger presented;
 @end
 
 @implementation Scanout
 - (BOOL)acceptsFirstResponder { return YES; }
-- (void)keyDown:(NSEvent *)event {
-    if (event.keyCode==53 || [event.charactersIgnoringModifiers isEqual:@"q"]) {
-        [NSApp terminate:nil];
-    } else {
-        [super keyDown:event];
+- (void)refresh {
+    self.dirty=YES;
+    self.link.paused=NO;
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.shell && (event.modifierFlags & NSEventModifierFlagCommand)) {
+        NSString *key=event.charactersIgnoringModifiers.lowercaseString;
+        if ([key isEqual:@"v"] || [key isEqual:@"q"]) {
+            [self keyDown:event];
+            return YES;
+        }
     }
+    return [super performKeyEquivalent:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *key=event.charactersIgnoringModifiers.lowercaseString;
+    BOOL command=(event.modifierFlags & NSEventModifierFlagCommand)!=0;
+    if (event.keyCode==53 || ([key isEqual:@"q"] && (!self.shell || command))) {
+        [NSApp terminate:nil];
+        return;
+    }
+    if (!self.shell || self.shell.finished) { [super keyDown:event]; return; }
+    if (event.keyCode==36 || event.keyCode==76) {
+        if (![self.shell submit:self.line]) { NSBeep(); return; }
+        [self.line setString:@""];
+    } else if (event.keyCode==51) {
+        if (command) [self.line setString:@""];
+        else if (self.line.length) [self.line deleteCharactersInRange:NSMakeRange(self.line.length-1,1)];
+    } else {
+        NSString *text=event.characters;
+        if (command) {
+            if (![key isEqual:@"v"]) { [super keyDown:event]; return; }
+            text=[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        }
+        if (!text.length || text.length>511-self.line.length) { NSBeep(); return; }
+        for (NSUInteger i=0;i<text.length;i++) {
+            unichar c=[text characterAtIndex:i];
+            if (c<32 || c>126) { NSBeep(); return; }
+        }
+        [self.line appendString:text];
+    }
+    [self refresh];
+}
+- (void)drawShell {
+    CGFloat width=self.bounds.size.width-72;
+    if (width<100) return;
+    NSColor *accent=[NSColor colorWithSRGBRed:0.45 green:0.9 blue:0.8 alpha:1];
+    NSDictionary *label=@{NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+                          NSForegroundColorAttributeName:accent};
+    [@"linxnu    /    BusyBox ash    /    Linux RAM" drawAtPoint:NSMakePoint(36,24) withAttributes:label];
+    [@"Return  Run      ⌘V  Paste one line      Esc  Close" drawAtPoint:NSMakePoint(36,self.bounds.size.height-44)
+        withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13],
+                         NSForegroundColorAttributeName:NSColor.lightGrayColor}];
+    NSFont *font=[NSFont monospacedSystemFontOfSize:16 weight:NSFontWeightRegular];
+    NSDictionary *style=@{NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor,
+                          NSLigatureAttributeName:@0};
+    NSUInteger columns=MAX(1,floor(width/[@"M" sizeWithAttributes:style].width));
+    NSString *text=self.shell.history;
+    if (!self.shell.finished) text=[text stringByAppendingFormat:@"%@▏",self.line];
+    NSMutableArray<NSString *> *rows=[NSMutableArray array];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        if (!line.length) [rows addObject:@""];
+        for (NSUInteger i=0;i<line.length;i+=columns)
+            [rows addObject:[line substringWithRange:NSMakeRange(i,MIN(columns,line.length-i))]];
+    }
+    NSUInteger visible=MAX(1,floor((self.bounds.size.height-124)/22));
+    NSUInteger start=rows.count>visible ? rows.count-visible : 0;
+    for (NSUInteger i=start;i<rows.count;i++)
+        [rows[i] drawAtPoint:NSMakePoint(36,60+22*(i-start)) withAttributes:style];
 }
 - (BOOL)enqueueSurface:(IOSurfaceRef)surface {
     if (!surface || IOSurfaceGetPixelFormat(surface)!='BGRA' ||
@@ -54,6 +232,7 @@ static void logLine(const char *s, int n) {
     return YES;
 }
 - (void)present:(CADisplayLink *)link {
+    if (self.dirty) { self.dirty=NO; [self redraw]; }
     if (!self.pending) { link.paused=YES; return; }
     CAMetalLayer *layer=(CAMetalLayer *)self.layer;
     id<CAMetalDrawable> drawable=[layer nextDrawable];
@@ -67,6 +246,10 @@ static void logLine(const char *s, int n) {
     id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
     [blit copyFromTexture:self.pending toTexture:drawable.texture];
     [blit endEncoding];
+    [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+        if (frame.presentedTime>0)
+            dispatch_async(dispatch_get_main_queue(), ^{ self.presented++; });
+    }];
     [cmd presentDrawable:drawable];
     [cmd commit];
     self.pending=nil;
@@ -101,7 +284,8 @@ static void logLine(const char *s, int n) {
         [NSGraphicsContext setCurrentContext:
             [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES]];
         NSRect inset=NSInsetRect(self.bounds,36,48);
-        [self.report drawInRect:inset withAttributes:@{
+        if (self.shell) [self drawShell];
+        else [self.report drawInRect:inset withAttributes:@{
             NSFontAttributeName:[NSFont monospacedSystemFontOfSize:14 weight:NSFontWeightRegular],
             NSForegroundColorAttributeName:NSColor.whiteColor
         }];
@@ -118,6 +302,7 @@ static void logLine(const char *s, int n) {
 @end
 
 @interface Controller : NSObject <NSApplicationDelegate,NSWindowDelegate>
+@property(nonatomic) BOOL interactive;
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,strong) Scanout *view;
 @end
@@ -131,7 +316,8 @@ static void logLine(const char *s, int n) {
         backing:NSBackingStoreBuffered defer:NO];
     self.window.releasedWhenClosed=NO;
     self.window.delegate=self;
-    self.window.title=@"linxnu • Linux kernel console test";
+    self.window.contentMinSize=NSMakeSize(440,240);
+    self.window.title=self.interactive ? @"linxnu • BusyBox ash" : @"linxnu • Linux kernel console test";
     self.window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary;
     self.view=[[Scanout alloc] initWithFrame:self.window.contentView.bounds];
     self.view.queue=[device newCommandQueue];
@@ -145,12 +331,20 @@ static void logLine(const char *s, int n) {
     self.view.link=[self.view displayLinkWithTarget:self.view selector:@selector(present:)];
     [self.view.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     self.view.report=@"linxnu  /  Starting unprivileged Linux kernel test…";
+    if (self.interactive) {
+        self.view.shell=[Shell new];
+        self.view.line=[NSMutableString string];
+        __weak Scanout *view=self.view;
+        self.view.shell.changed=^{ [view refresh]; };
+        [self.view.shell start];
+    }
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self.view];
     [NSApp activate];
     [self.window toggleFullScreen:nil];
     [self.view redraw];
+    if (self.interactive) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         transcript=[NSMutableData data];
         size_t size=96ul<<20;
@@ -168,14 +362,25 @@ static void logLine(const char *s, int n) {
 }
 - (void)windowDidChangeScreen:(NSNotification *)note { [self.view redraw]; }
 - (void)windowWillClose:(NSNotification *)note { [NSApp terminate:nil]; }
-- (void)applicationWillTerminate:(NSNotification *)note { [self.view.link invalidate]; }
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [self.view.shell stop];
+    [self.view.link invalidate];
+    fprintf(stderr,"Metal frames presented: %lu, screen maximum: %ld Hz\n",
+            (unsigned long)self.view.presented,(long)self.window.screen.maximumFramesPerSecond);
+}
 @end
 
-int main(void) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc==2 && !strcmp(argv[1],"--shell-check")) return checkShell();
+        if (argc!=1 && (argc!=2 || strcmp(argv[1],"--shell"))) {
+            fprintf(stderr,"Usage: display [--shell | --shell-check]\n");
+            return 2;
+        }
         NSApplication *app=NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) Controller *controller=[Controller new];
+        controller.interactive=argc==2;
         app.delegate=controller;
         [app run];
         (void)controller;

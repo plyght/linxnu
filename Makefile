@@ -22,6 +22,7 @@ build/%.o: %.S | build
 build/lab.elf: $(OBJS) $(LKL)/lkl.o lab/layout.ld
 	$(LD) -T lab/layout.ld -Map=build/lab.map -o $@ $(OBJS) $(LKL)/lkl.o
 check: build/test-image | build
+	python3 -B tests/storage.py
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/gate.c core/gate.c -o build/test-gate
 	./build/test-gate
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/ramfs.c core/ramfs.c core/gate.c -o build/test-ramfs
@@ -113,3 +114,9 @@ mac-shell: | build
 	python3 tests/native_shell.py build/native-shell
 
 include tools/quality.mk
+
+.PHONY: mac-console try-mac
+mac-console: mac-display mac-shell
+	python3 -c "import subprocess; subprocess.run(['build/display', '--shell-check'], check=True, timeout=45)"
+try-mac: mac-console
+	./build/display --shell
