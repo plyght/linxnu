@@ -335,12 +335,13 @@ def emit_images(objects, out):
     print(".globl _ash_data_end\n_ash_data_end:\n.globl _distro_context\n_distro_context:\nLtls:\n.quad 0\nLshadow:\n.quad 0", file=out)
 
 
-def emit(name, linux, out):
-    data = Path("build/distro-index.json").read_bytes()
-    digest(data, INDEX, "x18 index")
+def emit(name, linux, out, programs=PROGRAMS, folder="distro",
+         path=Path("build/distro-index.json"), checksum=INDEX):
+    data = path.read_bytes()
+    digest(data, checksum, "x18 index")
     index = json.loads(data)
-    app = Image(name, linux, index[name])
-    loader = Image("musl", linux, index["musl"])
+    app = Image(name, linux, index[name], programs, folder)
+    loader = Image("musl", linux, index["musl"], programs, folder)
     code = app.sections[".text"]
     app.labels.setdefault(code[3], []).extend([".globl _app_code_begin", "_app_code_begin:"])
     app.labels.setdefault(code[3] + code[5], []).extend([".globl _app_code_end", "_app_code_end:"])

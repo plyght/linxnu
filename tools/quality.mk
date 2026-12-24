@@ -17,11 +17,13 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DDISTRO -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/storage.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_DURABILITY -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
 quality: format-check lint typecheck check
 else
+	$(CC) $(CFLAGS) -DLINXNU_ROOT -Wformat=2 -Wstrict-prototypes -fsyntax-only lab/root.c lab/volume.c
 	$(CC) $(CFLAGS) -Wformat=2 -Wstrict-prototypes -fsyntax-only core/*.c graphics/*.c lab/*.c peer/*.c macos/payload.c macos/fixture.c
 quality: format-check lint typecheck test peers build/kernel.s
 endif

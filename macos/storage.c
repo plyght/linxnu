@@ -85,6 +85,10 @@ static enum volume_format detect(struct file *file) {
     unsigned char primary[BTRFS_SUPER_SIZE], mirror[BTRFS_SUPER_SIZE];
     if (read_at(file, 0, primary, sizeof primary)) return VOLUME_UNKNOWN;
     if (!memcmp(primary, "LUKS\xba\xbe", 6)) return VOLUME_UNKNOWN;
+#ifdef LINXNU_ROOT
+    static const unsigned char boot[1024];
+    if (file->size != ROOT_IMAGE_BYTES || memcmp(primary, boot, sizeof boot)) return VOLUME_UNKNOWN;
+#endif
     int ext4 = ext4_clean(primary + 1024, file->size);
 #ifdef LINXNU_DURABILITY
     static const unsigned char uuid[] = {

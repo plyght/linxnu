@@ -10,6 +10,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 | --- | --- | --- |
 | Linux packages | The build adapts two Alpine ARM64 shells with musl and five Debian ARM64 programs with glibc. | [Alpine](tests/distro.py) and [Debian](tests/glibc.py) |
 | Linux processes | One BusyBox image supports shell child processes, command pipelines, scripts and shared Linux files. | [Process tests](tests/session.py) |
+| Linux root | The Alpine ARM64 release supplies the shell, interpreter, commands and files on a read-only ext4 or Btrfs test image. | [Root discovery](lab/root.c) and [end-to-end tests](tests/root.py) |
 | Persistence | A separate test writes an unlinked disposable file and reads it after shutdown and restart. | [Durability tests](tests/durability.py) |
 | Wayland | A packaged ARM64 Weston client connects over a private socket, negotiates xdg-shell and shares buffers with the window. | [Server](wayland/server.c) and [pixel tests](tests/wayland.py) |
 | Graphics client | A Linux drawing client responds to input and renders into shared memory. | [Client](graphics/canvas.c) and [frame comparison](tests/canvas.py) |

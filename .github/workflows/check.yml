@@ -88,10 +88,7 @@ jobs:
       - run: make linux-storage
       - name: Build and check the ext4 and Btrfs fixtures
         run: |
-          curl -q -fsSL --proto '=https' --retry 3 --max-time 120 https://deb.debian.org/debian/pool/main/b/btrfs-progs/btrfs-progs_6.14-1_amd64.deb -o "$RUNNER_TEMP/btrfs.deb"
-          echo "ae3ab86d467b8b765ea1ea3e264c11a07a6f8a73e6b3df665c787d45b9b3491f  $RUNNER_TEMP/btrfs.deb" | sha256sum -c -
-          dpkg-deb -x "$RUNNER_TEMP/btrfs.deb" "$RUNNER_TEMP/btrfs"
-          export PATH="$RUNNER_TEMP/btrfs/usr/bin:$RUNNER_TEMP/btrfs/usr/sbin:$PATH"
+          . tools/fixtures.sh
           make build/storage.s build/sample.ext4 build/sample.btrfs
           python3 -B tests/btrfs.py
           aarch64-linux-gnu-nm -u vendor/linux-storage/lkl.o > build/storage-symbols
@@ -111,6 +108,62 @@ jobs:
             build/sample.ext4
             build/sample.btrfs
           retention-days: 1
+  linux-root:
+    runs-on: ubuntu-24.04
+    env:
+      KBUILD_BUILD_USER: linxnu
+      KBUILD_BUILD_HOST: ci
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu e2fsprogs liblzo2-2 flex bison bc libelf-dev libssl-dev
+      - name: Check 4 KiB and 16 KiB filesystems with the Alpine release
+        run: |
+          . tools/fixtures.sh
+          make root-index root-images
+      - name: Build the read-only Linux library with 16 KiB pages
+        run: |
+          make linux-root
+          make build/root.s
+          aarch64-linux-gnu-nm -u vendor/linux-root/lkl.o > build/root-symbols
+          grep linxnu_volume_read build/root-symbols
+          if grep -E 'linxnu_volume_(write|sync|writable)$' build/root-symbols; then exit 1; fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: root-data
+          path: |
+            build/root.s
+            build/root-index.json
+            build/roots/*.json
+          retention-days: 1
+  root:
+    needs: [linux-root]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: root-data
+          path: build
+      - name: Resolve and use a single Alpine root on Apple silicon
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          make mac-root
+      - name: Repeat the root tests on ARM Linux
+        if: runner.os == 'Linux'
+        run: |
+          test "$(uname -m)" = aarch64
+          make -o build/root.s arm-root ARM_RUN= CC=gcc
   darwin-smoke:
     needs: [el1, ash, storage]
     runs-on: macos-15

@@ -109,8 +109,15 @@ int linux_partition(const struct volume_source *source, unsigned int sector, con
 
 int ext4_clean(const byte *sb, word length) {
     if (!sb || length < (1ul << 20) || length % 4096 ||
-        le32(sb + 0x38) != 0x0001ef53u || le32(sb + 0x18) != 2 ||
-        le32(sb + 0x1c) != 2 || le32(sb + 0x14)) return 0;
+        le32(sb + 0x38) != 0x0001ef53u) return 0;
+    unsigned int shift = le32(sb + 0x18);
+#ifdef LINXNU_ROOT
+    if (length != ROOT_IMAGE_BYTES || shift > 4) return 0;
+#else
+    if (shift != 2) return 0;
+#endif
+    word block_size = 1024ul << shift;
+    if (length % block_size || le32(sb + 0x1c) != shift || le32(sb + 0x14) != (shift == 0)) return 0;
     unsigned int compat = le32(sb + 0x5c), incompat = le32(sb + 0x60);
     unsigned int ro = le32(sb + 0x64);
     if (!(compat & 4) || (compat & ~0x103cu) || (incompat & ~0x22c2u) ||
@@ -118,6 +125,6 @@ int ext4_clean(const byte *sb, word length) {
         le32(sb + 0xe4) || le32(sb + 0xe8) || sb[0x175] != 1 || zero(sb + 0x68, 16))
         return 0;
     word blocks = le32(sb+4) | (word)le32(sb+0x150) << 32;
-    return blocks == length / 4096 && ((incompat & 0x80) || !le32(sb+0x150)) &&
+    return blocks == length / block_size && ((incompat & 0x80) || !le32(sb+0x150)) &&
            crc(sb, 1020, 0x82f63b78u) == le32(sb + 1020);
 }

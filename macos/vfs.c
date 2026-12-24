@@ -87,6 +87,7 @@ static long open_linux(long dir, const char *p, long flags, long mode) {
     return call(56, dir, (long)p, flags, mode, 0);
 }
 
+#ifndef LINXNU_ROOT
 static int prepare(void) {
     const char *dirs[] = {"/bin", "/tmp", "/home", "/etc", "/usr", "/dev"};
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
@@ -116,6 +117,8 @@ static int prepare(void) {
     if (null && null != -17) return -1;
     return 0;
 }
+
+#endif
 
 static void discard(struct peer *s) {
     if (s->channel >= 0) close(s->channel);
@@ -173,9 +176,8 @@ static long replace_directory(struct peer *s, long fd) {
     return rc;
 }
 
-static long executable(const char *path) {
-    long rc = call(48, CWD, (long)path, 1, 0, 0);
-    if (rc) return rc;
+static long match_file(const char *path, const unsigned char *expected, long length) {
+    long rc;
     long fd = open_linux(CWD, path, 04000, 0);
     if (fd < 0) return fd;
     unsigned char stat[128] = {0};
@@ -184,16 +186,28 @@ static long executable(const char *path) {
     long size;
     memcpy(&mode, stat + 16, sizeof mode);
     memcpy(&size, stat + 48, sizeof size);
-    if (!rc && (mode & 0170000) != 0100000) rc = -13;
-    if (!rc && size != (long)end - (long)elf) rc = -8;
+    if (!rc && ((mode & 0170000) != 0100000 || !(mode & 0111))) rc = -13;
+    if (!rc && size != length) rc = -8;
     static unsigned char part[SESSION_IO];
     for (long pos = 0; !rc && pos < size;) {
         long n = size - pos < SESSION_IO ? size - pos : SESSION_IO;
-        if (call(63, fd, (long)part, n, 0, 0) != n || memcmp(part, elf + pos, n)) rc = -8;
+        if (call(63, fd, (long)part, n, 0, 0) != n || memcmp(part, expected + pos, n)) rc = -8;
         pos += n;
     }
     close_linux(fd);
     return rc;
+}
+
+static long executable(const char *path) {
+#ifndef LINXNU_ROOT
+    long rc = call(48, CWD, (long)path, 1, 0, 0);
+    if (rc) return rc;
+#endif
+    long result = match_file(path, elf, (long)end - (long)elf);
+#ifdef LINXNU_ROOT
+    if (result == -8) return -13;
+#endif
+    return result;
 }
 
 static long translate_flags(slot flags) {
@@ -319,9 +333,7 @@ static void serve(struct peer *s) {
         transfer(s->channel, packet.bytes, reply.size, 1)) discard(s);
 }
 
-int session_server(syscall_fn service, int (*child)(int)) {
-    kernel = service;
-    if (prepare()) return -1;
+static int serve_processes(int (*child)(int)) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return -1;
     for (int i = 0; i < SESSION_PEERS; ++i) peers[i].channel = peers[i].cwd = -1;
@@ -359,4 +371,25 @@ int session_server(syscall_fn service, int (*child)(int)) {
     do done = waitpid(pid, &status, 0); while (done < 0 && errno == EINTR);
     if (done != pid || !WIFEXITED(status)) return -1;
     return WEXITSTATUS(status);
+}
+
+int session_server(syscall_fn service, int (*child)(int)) {
+    kernel = service;
+#ifdef LINXNU_ROOT
+    extern const unsigned char loader[] __asm__("_session_loader");
+    extern const unsigned char loader_end[] __asm__("_session_loader_end");
+    long saved = open_linux(CWD, "/", DIRECTORY, 0);
+    if (saved < 0) return -1;
+    int result = -1;
+    if (!single(51, (long)".")) {
+        if (!single(49, (long)"/") && !executable("/bin/sh") &&
+            !match_file("/lib/ld-musl-aarch64.so.1", loader, (long)loader_end - (long)loader))
+            result = serve_processes(child);
+        if (single(50, saved) || single(51, (long)".") || single(49, (long)"/")) result = -1;
+    }
+    if (close_linux(saved)) result = -1;
+    return result;
+#else
+    return prepare() ? -1 : serve_processes(child);
+#endif
 }

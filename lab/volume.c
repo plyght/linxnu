@@ -9,6 +9,15 @@ enum {
     NO_DEV = 4, NO_EXEC = 8, NO_ATIME = 1024, READ_ONLY_ERROR = -30
 };
 
+#ifdef LINXNU_ROOT
+enum { MAX_READ = 16384 };
+static const char shell_directory[] = "/sample";
+#else
+enum { MAX_READ = 4096 };
+static const char shell_directory[] = "/sample/etc";
+static unsigned char buffer[32768];
+#endif
+
 static const struct volume_source *backing;
 static int io_failed;
 
@@ -17,7 +26,7 @@ word linxnu_volume_bytes(void) {
 }
 
 int linxnu_volume_read(word pos, void *dst, word n) {
-    if (!backing || io_failed || !dst || !n || n > 4096 || pos > backing->length ||
+    if (!backing || io_failed || !dst || !n || n > MAX_READ || pos > backing->length ||
         n > backing->length - pos || backing->read(backing->context, pos, dst, n)) {
         io_failed = 1;
         return -1;
@@ -52,7 +61,6 @@ int linxnu_volume_sync(void) {
 
 static void (*log_fn)(const char *, int);
 static unsigned long long (*now_fn)(void);
-static unsigned char buffer[32768];
 
 void console(const char *s, int n) { log_fn(s, n); }
 unsigned long long clock_ns(void) { return now_fn(); }
@@ -94,6 +102,7 @@ static int prepare_device(void) {
     return rc ? error("mount point", rc) : 0;
 }
 
+#ifndef LINXNU_ROOT
 static unsigned char marker_byte(word pos) {
     return (unsigned char)(pos * 37 + pos / 4096 + 11);
 }
@@ -132,18 +141,21 @@ static int verify_file(const char *path, const char *expected, word size) {
     return rc ? error("close file", rc) : status;
 }
 
+#endif
+
 static long identity(char *dst) {
     return call(160, (long)dst, 0, 0, 0, 0);
 }
 
 static int visit_shell(exercise_fn run_shell) {
-    long rc = call(CHDIR, (long)"/sample/etc", 0, 0, 0, 0);
+    long rc = call(CHDIR, (long)shell_directory, 0, 0, 0, 0);
     if (rc) return error("enter volume directory", rc);
     int status = run_shell(identity, shell_call, lkl_syscall) ? error("shell failed", -1) : 0;
     rc = call(CHDIR, (long)"/", 0, 0, 0, 0);
     return rc ? error("leave volume directory", rc) : status;
 }
 
+#ifndef LINXNU_ROOT
 static int mount_volume(enum volume_format format, int readonly) {
     static char ext4_options[4096] = "noload";
     static char btrfs_options[4096] = "rescue=nologreplay,subvol=@";
@@ -161,6 +173,8 @@ static int mount_volume(enum volume_format format, int readonly) {
                    readonly | NO_SUID | NO_DEV | NO_EXEC | NO_ATIME, (long)options);
     return rc ? error(type, rc) : 0;
 }
+
+#endif
 
 static int unmount_volume(void) {
     long rc = call(UMOUNT, (long)"/sample", 0, 0, 0, 0);
@@ -237,6 +251,10 @@ static int write_volume(enum volume_format format, exercise_fn run_shell) {
 #endif
 
 static int exercise(enum volume_format format, exercise_fn run_shell) {
+#ifdef LINXNU_ROOT
+    if (prepare_device() || mount_linux_root(format)) return error("mount Linux root", -1);
+    int status = io_failed;
+#else
     if (prepare_device() || mount_volume(format, READ_ONLY)) return -1;
     static const char release[] = "ID=linxnu-test\n";
     int status = verify_file("/sample/etc/os-release", release, sizeof release - 1) ||
@@ -251,6 +269,7 @@ static int exercise(enum volume_format format, exercise_fn run_shell) {
         return write_volume(format, run_shell);
     }
     if (!status) status = check_written();
+#endif
 #endif
     if (!status) status = visit_shell(run_shell);
     return unmount_volume() ? -1 : status;

@@ -7,7 +7,7 @@ enum {
     COMPAT = 172, COMPAT_RO = 180, INCOMPAT = 188, CSUM_TYPE = 196, LOG_LEVEL = 200,
     DEVICE_ID = 201, DEVICE_SIZE = 209, DEVICE_USED = 217, DEVICE_SECTOR = 233,
     DEVICE_TYPE = 237, DEVICE_UUID = 267, DEVICE_FSID = 283,
-    WRITTEN = 1, FREE_SPACE_TREE = 3, BASE_FEATURES = 0x361, ZSTD = 1 << 4
+    WRITTEN = 1, FREE_SPACE_TREE = 3, BASE_FEATURES = 0x361, DEFAULT_SUBVOL = 2, ZSTD = 1 << 4
 };
 
 static unsigned long le(const unsigned char *p, unsigned n) {
@@ -46,6 +46,15 @@ int btrfs_sample(const unsigned char *primary, const unsigned char *mirror, unsi
     if (le(primary + CSUM_TYPE, 2) || !checksum(primary) || !checksum(mirror)) return 0;
     static const unsigned char zero[16];
     unsigned long features = le(primary + INCOMPAT, 8);
+    unsigned long sector = le(primary + SECTOR, 4);
+    unsigned long optional = ZSTD;
+#ifdef LINXNU_ROOT
+    if ((sector != 4096 && sector != 16384) ||
+        le(primary + ROOT, 8) % sector || le(primary + CHUNK_ROOT, 8) % sector) return 0;
+    optional |= DEFAULT_SUBVOL;
+#else
+    if (sector != 4096) return 0;
+#endif
     return equal(primary + MAGIC, (const unsigned char *)"_BHRfS_M", 8) &&
            le(primary + FLAGS, 8) == WRITTEN && le(primary + GENERATION, 8) &&
            le(primary + ROOT, 8) != le(primary + CHUNK_ROOT, 8) &&
@@ -57,8 +66,8 @@ int btrfs_sample(const unsigned char *primary, const unsigned char *mirror, unsi
            !le(primary + DEVICE_TYPE, 8) && !equal(primary + FSID, zero, 16) &&
            !equal(primary + DEVICE_UUID, zero, 16) &&
            equal(primary + FSID, primary + DEVICE_FSID, 16) &&
-           le(primary + SECTOR, 4) == 4096 && le(primary + DEVICE_SECTOR, 4) == 4096 &&
-           le(primary + NODE, 4) == 16384 && le(primary + STRIPE, 4) == 4096 &&
+           le(primary + DEVICE_SECTOR, 4) == sector &&
+           le(primary + NODE, 4) == 16384 && le(primary + STRIPE, 4) == sector &&
            !le(primary + COMPAT, 8) && le(primary + COMPAT_RO, 8) == FREE_SPACE_TREE &&
-           (features & ~(unsigned long)ZSTD) == BASE_FEATURES;
+           (features & ~optional) == BASE_FEATURES;
 }

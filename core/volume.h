@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(LINXNU_ROOT) && defined(LINXNU_DURABILITY)
+#error Incompatible volume modes
+#endif
+
 typedef unsigned long volume_word;
 typedef int (*volume_read_fn)(void *, volume_word, void *, volume_word);
 
@@ -22,6 +26,8 @@ enum volume_format {
     VOLUME_UNKNOWN,
 #ifdef LINXNU_DURABILITY
     VOLUME_EXT4 = 3,
+#elif defined(LINXNU_ROOT)
+    VOLUME_EXT4 = 5,
 #else
     VOLUME_EXT4,
 #endif
@@ -31,3 +37,8 @@ enum volume_format {
 int linux_partition(const struct volume_source *, unsigned int, const unsigned char *,
                     struct volume_range *);
 int ext4_clean(const unsigned char *, volume_word);
+
+#ifdef LINXNU_ROOT
+enum { ROOT_IMAGE_BYTES = 128 << 20 };
+int mount_linux_root(enum volume_format);
+#endif

@@ -458,6 +458,10 @@ int session_begin(int fd, int console, range_fn check) {
         files[i] = (struct handle){copy, 1, 0};
     }
     return pack("/bin/sh", 0) || pack(console ? "-i" : "-s", 0) ||
-           pack("HOME=/home", 1) || pack("PATH=/bin", 1) || pack("PS1=linxnu> ", 1) ||
-           pack("LANG=C", 1);
+#ifdef LINXNU_ROOT
+           pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||
+#else
+           pack("HOME=/home", 1) || pack("PATH=/bin", 1) ||
+#endif
+           pack("PS1=linxnu> ", 1) || pack("LANG=C", 1);
 }

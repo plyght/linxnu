@@ -228,3 +228,37 @@ mac-wayland:
 	python3 -B tests/wayland.py native build/wayland.sha256 build/wayland-window --check
 
 include tools/arm-tests.mk
+
+ROOT_LKL ?= $(CURDIR)/vendor/linux-root
+.PHONY: root-images root-index mac-root arm-root linux-root
+linux-root:
+	bash tools/build-linux.sh "$(ROOT_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" root
+build/root-host.o: core/host.c core/host.h $(ROOT_LKL)/lkl.o | build
+	$(CC) -I$(ROOT_LKL)/arch/lkl/include/uapi $(CFLAGS) -c $< -o $@
+root-images: | build
+	sh tools/roots.sh
+	python3 -B tools/roots.py --images
+root-index: | build
+	sh tools/roots.sh
+	python3 -B tools/roots.py --index
+build/root.o: lab/root.c core/volume.h core/host.h | build
+	$(CC) $(CFLAGS) -DLINXNU_ROOT -c $< -o $@
+build/root-volume.o: lab/volume.c core/volume.h core/host.h macos/port.h | build
+	$(CC) $(CFLAGS) -DLINXNU_ROOT -c $< -o $@
+build/root.elf: build/root-host.o build/switch.o build/stream.o build/root-volume.o build/root.o $(ROOT_LKL)/lkl.o macos/payload.ld
+	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
+build/root.s: build/root.elf tools/macho.py
+	python3 tools/macho.py $< $@ --volume
+build/roots/program.s: build/root-index.json tools/roots.py tools/distro.py
+	sh tools/roots.sh
+	python3 -B tools/roots.py $@
+mac-root: build/roots/program.s
+	python3 -B tools/roots.py --materialize
+	$(MAC_CC) -DLINXNU_ROOT $(ARM_SESSION) $(MAC_VOLUME) build/roots/program.s build/root.s -o build/root-shell
+	python3 -B tests/root.py build/root-shell
+arm-root: build/ref-root.o build/root-index.json
+	sh tools/roots.sh
+	python3 -B tools/roots.py --materialize
+	python3 -B tools/roots.py build/roots/ref.s --linux
+	$(ARM_CC) -DLINXNU_ROOT $(ARM_SESSION) $(MAC_VOLUME) build/roots/ref.s build/ref-root.o $(ARM_DELTAS) -o build/ref-root
+	python3 -B tests/root.py $(ARM_RUN) build/ref-root

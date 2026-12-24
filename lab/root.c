@@ -1,0 +1,253 @@
+#include "host.h"
+#include "volume.h"
+
+#ifdef LINXNU_ROOT
+enum {
+    IOCTL = 29, UMOUNT = 39, MOUNT = 40, OPENAT = 56, CLOSE = 57, PREAD = 67,
+    STATX = 291, OPENAT2 = 437, CWD = -100, NONBLOCK = 04000, DIRECTORY = 0200000,
+    EMPTY_PATH = 0x1000, STAT_BASIC = 0x7ff, REGULAR = 0100000,
+    NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, BENEATH = 8, IN_ROOT = 16,
+    READ_ONLY = 1, NO_SUID = 2, NO_DEV = 4, NO_EXEC = 8, NO_ATIME = 1024,
+    SUBVOL_INFO = 0x81f8943c, ROOT_REFS = 0xd000943d, LOOKUP_USER = 0xd000943e,
+    TOP_LEVEL = 5, ROOT_LIMIT = 64, ELF_LIMIT = 16 << 20, PATH_LIMIT = 4096
+};
+
+struct root {
+    long fd;
+    word id;
+};
+
+struct references {
+    word first;
+    struct { word tree, directory; } child[255];
+    unsigned char count, padding[7];
+};
+
+struct lookup {
+    word directory, tree;
+    char name[256], path[3824];
+};
+
+_Static_assert(sizeof(struct references) == 4096, "BTRFS_IOC_GET_SUBVOL_ROOTREF");
+_Static_assert(sizeof(struct lookup) == 4096, "BTRFS_IOC_INO_LOOKUP_USER");
+
+static long call(long nr, long a, long b, long c, long d, long e) {
+    long args[] = {a, b, c, d, e, 0};
+    return lkl_syscall(nr, args);
+}
+
+static long close_file(long fd) {
+    return call(CLOSE, fd, 0, 0, 0, 0);
+}
+
+static long open_inside(long root, const char *name, int directory) {
+    word how[] = {
+        NONBLOCK | (directory ? DIRECTORY : 0), 0,
+        NO_XDEV | (directory ? BENEATH | NO_SYMLINKS : IN_ROOT | NO_MAGICLINKS)
+    };
+    return call(OPENAT2, root, (long)name, (long)how, sizeof how, 0);
+}
+
+static word little(const unsigned char *p, unsigned n) {
+    word value = 0;
+    while (n) value = value * 256 + p[--n];
+    return value;
+}
+
+static word file_size(long fd, int executable) {
+    unsigned char info[256];
+    if (call(STATX, fd, (long)"", EMPTY_PATH, STAT_BASIC, (long)info)) return 0;
+    word mode = little(info + 28, 2);
+    if ((mode & 0170000) != REGULAR || (executable && !(mode & 0111))) return 0;
+    return little(info + 40, 8);
+}
+
+static int read_file(long fd, void *dst, word n, word offset) {
+    return call(PREAD, fd, (long)dst, n, offset, 0) == (long)n;
+}
+
+static int release_file(long fd) {
+    static unsigned char data[16384];
+    word size = file_size(fd, 0);
+    if (!size || size > sizeof data || !read_file(fd, data, size, 0)) return 0;
+    int found = 0;
+    for (word start = 0; start < size;) {
+        word end = start;
+        while (end < size && data[end] != '\n') {
+            if (!data[end]) return 0;
+            ++end;
+        }
+        if (end - start >= 3 && data[start] == 'I' && data[start + 1] == 'D' &&
+            data[start + 2] == '=') {
+            word first = start + 3, last = end;
+            if (first < last && (data[first] == '"' || data[first] == '\'')) {
+                if (data[first++] != data[--last]) return 0;
+            }
+            if (found || first >= last) return 0;
+            for (word j = first; j < last; ++j) {
+                unsigned char c = data[j];
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                      c == '-' || c == '_' || c == '.')) return 0;
+            }
+            found = 1;
+        }
+        start = end + 1;
+    }
+    return found;
+}
+
+static int arm64_elf(long fd, char *interp) {
+    unsigned char header[64], segment[56];
+    word size = file_size(fd, 1);
+    if (size < sizeof header || size > ELF_LIMIT || !read_file(fd, header, sizeof header, 0))
+        return 0;
+    const unsigned char magic[] = {127, 'E', 'L', 'F', 2, 1, 1};
+    for (unsigned i = 0; i < sizeof magic; ++i)
+        if (header[i] != magic[i]) return 0;
+    word type = little(header + 16, 2), pc = little(header + 24, 8);
+    word off = little(header + 32, 8), count = little(header + 56, 2);
+    if ((type != 2 && type != 3) || (pc & 3) || little(header + 18, 2) != 183 ||
+        little(header + 20, 4) != 1 || little(header + 52, 2) != sizeof header ||
+        little(header + 54, 2) != sizeof segment || off < sizeof header || off > size ||
+        !count || count > 128 || count * sizeof segment > size - off) return 0;
+    int entry = 0;
+    for (word i = 0; i < count; ++i) {
+        if (!read_file(fd, segment, sizeof segment, off + i * sizeof segment)) return 0;
+        word kind = little(segment, 4), pos = little(segment + 8, 8);
+        word address = little(segment + 16, 8), n = little(segment + 32, 8);
+        if (pos > size || n > size - pos) return 0;
+        if (kind == 1) {
+            if (n > little(segment + 40, 8)) return 0;
+            if ((segment[4] & 1) && pc >= address && pc - address < n) entry = 1;
+        } else if (kind == 3) {
+            if (!interp || *interp || n < 2 || n > PATH_LIMIT ||
+                !read_file(fd, interp, n, pos) || interp[0] != '/' || interp[n - 1]) return 0;
+            for (word j = 0; j + 1 < n; ++j)
+                if (!interp[j]) return 0;
+        }
+    }
+    return entry;
+}
+
+static int identify(long root) {
+    long fd = open_inside(root, "/etc/os-release", 0);
+    if (fd == -2) fd = open_inside(root, "/usr/lib/os-release", 0);
+    if (fd == -2) return 0;
+    if (fd < 0) return -1;
+    int valid = release_file(fd);
+    if (close_file(fd) || !valid) return -1;
+    static char interpreter[PATH_LIMIT];
+    interpreter[0] = 0;
+    fd = open_inside(root, "/bin/sh", 0);
+    if (fd < 0) return -1;
+    valid = arm64_elf(fd, interpreter);
+    if (close_file(fd) || !valid) return -1;
+    if (*interpreter) {
+        fd = open_inside(root, interpreter, 0);
+        if (fd < 0) return -1;
+        valid = arm64_elf(fd, 0);
+        if (close_file(fd) || !valid) return -1;
+    }
+    return 1;
+}
+
+static int tree_id(long fd, word expected) {
+    word info[63] = {0};
+    return call(IOCTL, fd, SUBVOL_INFO, (long)info, 0, 0) >= 0 && info[0] == expected;
+}
+
+static int children(struct root *roots, unsigned index, unsigned *used) {
+    static struct references refs;
+    static struct lookup item;
+    static char path[PATH_LIMIT];
+    long fd = roots[index].fd;
+    refs.first = 0;
+    if (!tree_id(fd, roots[index].id) || call(IOCTL, fd, ROOT_REFS, (long)&refs, 0, 0) ||
+        refs.count > ROOT_LIMIT - *used) return -1;
+    for (unsigned i = 0; i < refs.count; ++i) {
+        item.directory = refs.child[i].directory;
+        item.tree = refs.child[i].tree;
+        if (item.tree < 256) return -1;
+        item.path[0] = item.name[0] = 0;
+        for (unsigned j = 0; j < *used; ++j)
+            if (roots[j].id == item.tree) return -1;
+        if (call(IOCTL, fd, LOOKUP_USER, (long)&item, 0, 0)) return -1;
+        word m = 0, n = 0;
+        while (m < sizeof item.path && item.path[m]) {
+            path[m] = item.path[m];
+            ++m;
+        }
+        while (n < sizeof item.name && item.name[n]) {
+            if (item.name[n] == '/') return -1;
+            path[m + n] = item.name[n];
+            ++n;
+        }
+        if (!n || m == sizeof item.path || n == sizeof item.name || (m && path[m - 1] != '/'))
+            return -1;
+        path[m + n] = 0;
+        long child = open_inside(fd, path, 1);
+        if (child < 0) return -1;
+        roots[(*used)++] = (struct root){child, item.tree};
+    }
+    return 0;
+}
+
+static int discover(word top, word *selected) {
+    struct root roots[ROOT_LIMIT];
+    long fd = call(OPENAT, CWD, (long)"/sample", DIRECTORY, 0, 0);
+    if (fd < 0) return -1;
+    roots[0] = (struct root){fd, top};
+    unsigned used = 1, matches = 0;
+    int status = 0;
+    for (unsigned i = 0; i < used; ++i) {
+        if (top && children(roots, i, &used)) {
+            status = -1;
+            break;
+        }
+        int match = identify(roots[i].fd);
+        if (match < 0 || (match && matches)) {
+            status = -1;
+            break;
+        }
+        if (match) {
+            *selected = roots[i].id;
+            ++matches;
+        }
+    }
+    for (unsigned i = 0; i < used; ++i)
+        if (close_file(roots[i].fd)) status = -1;
+    return matches == 1 ? status : -1;
+}
+
+static long mount_id(word id) {
+    static char options[16384] = "rescue=nologreplay,subvolid=";
+    static char ext4[16384] = "noload";
+    if (id) {
+        char digits[20];
+        unsigned n = 0;
+        for (word x = id; x; x /= 10) digits[n++] = (char)('0' + x % 10);
+        unsigned pos = sizeof "rescue=nologreplay,subvolid=" - 1;
+        while (n) options[pos++] = digits[--n];
+        options[pos] = 0;
+    }
+    return call(MOUNT, (long)"/volume", (long)"/sample", (long)(id ? "btrfs" : "ext4"),
+                READ_ONLY | NO_SUID | NO_DEV | NO_EXEC | NO_ATIME, (long)(id ? options : ext4));
+}
+
+int mount_linux_root(enum volume_format format) {
+    word top = format == VOLUME_BTRFS ? TOP_LEVEL : 0;
+    word selected = 0;
+    if (mount_id(top)) return -1;
+    int status = discover(top, &selected);
+    if (!status && top == selected) return 0;
+    if (call(UMOUNT, (long)"/sample", 0, 0, 0, 0) || status || !selected ||
+        mount_id(selected)) return -1;
+    long fd = call(OPENAT, CWD, (long)"/sample", DIRECTORY, 0, 0);
+    if (fd >= 0) {
+        int valid = tree_id(fd, selected) && identify(fd) == 1;
+        if (!close_file(fd) && valid) return 0;
+    }
+    call(UMOUNT, (long)"/sample", 0, 0, 0, 0);
+    return -1;
+}
+#endif
