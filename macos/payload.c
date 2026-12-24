@@ -8,6 +8,7 @@ static unsigned long long (*now_fn)(void);
 void console(const char *s,int n) { log_fn(s,n); }
 unsigned long long clock_ns(void) { return now_fn(); }
 void fail(const char *s) { puts_host(s); __builtin_trap(); }
+extern int check_fixture(void);
 static char uts[390];
 static int copy_out(const void *s,word dst,word n) {
     if (dst!=(word)uts || n!=sizeof uts) return -1;
@@ -29,7 +30,8 @@ long linxnu_run(void *arena,word bytes,void (*output)(const char *,int),
     puts_host("LKL uname: ");
     console(uts,5);
     puts_host("\n");
-    int error=exercise ? exercise(linux_uname) : 0;
+    int error=check_fixture();
+    if (!error && exercise) error=exercise(linux_uname);
     linux_stop();
     if (error || pid!=1 || rc || uts[0]!='L' || uts[1]!='i' || uts[2]!='n' ||
         uts[3]!='u' || uts[4]!='x') return -1;

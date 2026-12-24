@@ -6,7 +6,7 @@ LD = $(CROSS_COMPILE)ld
 HOSTCC ?= cc
 TARGETFLAGS = -mgeneral-regs-only -mno-outline-atomics -mstrict-align -ffixed-x18 -fno-stack-protector
 CFLAGS = -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin $(TARGETFLAGS) -Icore -I$(LKL)/arch/lkl/include/uapi
-OBJS = build/start.o build/elf.o build/main.o build/host.o build/switch.o build/gate.o
+OBJS = build/start.o build/elf.o build/main.o build/host.o build/switch.o build/gate.o build/ramfs.o
 .PHONY: all linux check test clean
 all: build/lab.elf
 linux:
@@ -24,6 +24,8 @@ build/lab.elf: $(OBJS) $(LKL)/lkl.o lab/layout.ld
 check: | build
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/gate.c core/gate.c -o build/test-gate
 	./build/test-gate
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/ramfs.c core/ramfs.c core/gate.c -o build/test-ramfs
+	./build/test-ramfs
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/svc.c core/gate.c -o build/test-svc
 	./build/test-svc
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/elf.c lab/elf.c -o build/test-elf
@@ -41,9 +43,13 @@ build/start.o: build/probe.elf
 build/main.o build/elf.o: lab/elf.h
 
 vpath %.c macos
-build/payload.elf: build/host.o build/switch.o build/gate.o build/payload.o $(LKL)/lkl.o macos/payload.ld
+build/payload.elf: build/host.o build/switch.o build/gate.o build/ramfs.o build/hosted.o build/fixture.o build/payload.o $(LKL)/lkl.o macos/payload.ld
 	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
-build/kernel.s: build/payload.elf tools/macho.py
+build/hosted.o: lab/probe.S
+build/kernel.s: build/payload.elf tools/macho.py build/probe.elf tests/hosted.py
+	$(CROSS_COMPILE)objcopy -O binary -j .text build/probe.elf build/linux-probe.bin
+	$(CROSS_COMPILE)objcopy -O binary -j .text build/hosted.o build/hosted-probe.bin
+	python3 tests/hosted.py
 	python3 tools/macho.py $< $@
 
 .PHONY: mac-check mac-display
@@ -55,7 +61,7 @@ mac-display: mac-check
 
 # Three emulated cores, two independently linked kernels. No host disk.
 PEER_OBJS = build/entry.o build/board.o build/peer.o build/host.o build/switch.o
-vpath %.S peer
+vpath %.S peer macos
 vpath %.c peer
 build/board.o build/peer.o: core/peer.h
 build/a.elf: BASE=0x40000000

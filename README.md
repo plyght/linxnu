@@ -4,16 +4,18 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 **This cannot boot an installed Linux desktop.** The tests leave physical partitions and macOS boot policy untouched.
 
-**[Peer transfer protocol and test guide](docs/peers.md)** · [Stock XNU constraints](docs/xnu-peer.md) · [Aurora on M5 Pro](docs/aurora-peer.md)
+**[How Linux calls work on macOS](docs/hosted.md)** · **[Peer transfer protocol and test guide](docs/peers.md)** · [Stock XNU constraints](docs/xnu-peer.md) · [Aurora on M5 Pro](docs/aurora-peer.md)
 
 | Experiment | What runs | Evidence |
 | --- | --- | --- |
 | Peer CPU and page handoff | Two EL1 images with separate Linux instances exchange an emulated ARM CPU and one 16 KiB page. Both can refuse. The two injected stalls leave the resources unavailable. | [Board tests](tests/peers.py) |
 | Native peer protocol | Two Mac processes negotiate use of a shared scratch page while XNU retains scheduling control. | [Mac test](macos/peers.c) |
 | ARM64 EL1 lab | A freestanding test host and Linux 6.18 LKL at EL1. A static ARM64 ELF at EL0 calls Linux, checks errors and creates, writes, reads and removes a file in Linux ramfs. | [Boot test](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964529) |
-| Apple silicon macOS | The same Linux core in a normal arm64 process at EL0, using a native Mach-O build. It starts, handles getpid and uname, and halts. | [Native test and display link step](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159114352250) |
+| Apple silicon macOS | The same Linux core in a normal arm64 process at EL0, using a native Mach-O build. A build of the ARM64 test program calls into Linux directly, including file operations in ramfs. | [Native call adapter](macos/hosted.S) and [byte comparison](tests/hosted.py) |
 | XNU interface | A small call gate compiles for arm64e. A source adapter is tested with substitute thread and register types. No XNU kernel is modified or built. | [Native tests](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964835) |
 | Display | AppKit fullscreen window, display link, BGRA IOSurface import and Metal blit. Shows a Mac-rendered transcript of the native Linux kernel test. | Built and linked in CI. No on-panel test or Linux graphics acceleration yet. |
+
+The Mac path lets XNU schedule normal threads. A separate lab in this repository tests equal authority over transferable resources. Neither uses a custom hypervisor.
 
 The lab uses QEMU **only as an ARM board simulator** on x86, with software CPU emulation and EL2 disabled. In the peer test each image installs its own exception vectors and translation tables. The macOS test uses neither QEMU nor a VM. A supported XNU-to-Linux CPU handoff remains unresolved. There is no general Linux SMP support, process loader, desktop session, physical root, GPU command bridge or load-based resource allocation. No benchmark here estimates M5 performance.
 

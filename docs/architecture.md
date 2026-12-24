@@ -1,6 +1,6 @@
 # Can Linux run beside XNU at EL1?
 
-This document covers the original hosted design. The [peer transfer work](peers.md) tests a different allocation model in the same project.
+The [stock macOS test](hosted.md) keeps Linux in a normal process. This document covers the original EL1 design. The [peer transfer work](peers.md) tests a different allocation model in the same project.
 
 **Working hypothesis.** Keep XNU in charge of the machine. Port Linux to a host interface that uses XNU threads, memory mappings and device services. A native Linux process runs at EL0. XNU owns the exception vectors and forwards calls for specifically enrolled Linux threads. The Linux core and XNU would then both execute at EL1, with no guest hypervisor. Sharing that privilege level means a Linux kernel bug could corrupt XNU and the real filesystem. This is research on a trusted kernel, with no isolation guarantee.
 
@@ -15,10 +15,10 @@ The [M5 Pro board is T6050](https://github.com/aurora-silicon/hardware-validatio
 | Candidate | Deciding constraint |
 | --- | --- |
 | Launch an unmodified Aurora kernel | The [arm64 boot contract](https://docs.kernel.org/arch/arm64/booting.html) assumes control over initialization, mappings and CPUs. A live Mac cannot give a second kernel independent ownership of the same devices. |
-| XNU as host with a cooperative Linux machine port | Selected research path. Host-mediated pmap, faults, scheduling and devices avoid a second hardware owner. Needs deep XNU integration and a different Linux execution model. |
+| XNU as host with a cooperative Linux machine port | Long-term candidate. Host-mediated pmap, faults, scheduling and devices avoid a second hardware owner. Needs deep XNU integration and a different Linux execution model. |
 | Linux Kernel Library as a bootstrap | Real Linux subsystems and a host interface. Upstream [thread setup](https://github.com/lkl/linux/blob/276e63de237518350ec16a2773e138a2d1dd3ff2/arch/lkl/kernel/threads.c) starts kernel threads. Its [configuration](https://github.com/lkl/linux/blob/276e63de237518350ec16a2773e138a2d1dd3ff2/arch/lkl/Kconfig) excludes SMP. Our NOMMU configuration has no process address spaces. These are substantial limits. The lab host loads the fixed ELF itself. |
 | Translate Linux calls to Darwin | Would have to reproduce Linux process and device semantics. Does not boot the installed kernel. |
-| Hardware virtualization | Apple's [Virtualization framework](https://developer.apple.com/documentation/virtualization) provides virtual devices. [Virgl and Venus](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md) illustrate GPU translation. Ruled out by the hypervisor-free requirement. No VM backend in linxnu. |
+| Hardware virtualization | Apple's [Virtualization framework](https://developer.apple.com/documentation/virtualization) provides virtual devices. [Virgl and Venus](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md) illustrate GPU translation. For comparison only. Reuse an existing implementation as a baseline before considering any custom hypervisor. No VM backend in linxnu. |
 
 ## Evidence and missing work
 

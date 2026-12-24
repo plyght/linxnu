@@ -72,43 +72,6 @@ static int copy_in(void *dst, word src, word n) {
     return 0;
 }
 static const struct gate gate={lkl_syscall,copy_out};
-// Lab-only file experiment. Never expose arbitrary paths or host descriptors.
-static long vfs_call(word *r) {
-    static long fd=-1;
-    char path[]="linxnu.probe", buf[128];
-    long a[6]={0};
-    long n;
-    if (r[8]==56 || r[8]==35) {
-        if (fd!=-1 || r[0]!=(word)-100 || copy_in(buf,r[1],sizeof path)) return -14;
-        for (unsigned i=0;i<sizeof path;i++) if (buf[i]!=path[i]) return -13;
-        a[0]=-100; a[1]=(long)path;
-        if (r[8]==35 && !r[2]) return lkl_syscall(35,a);
-        if (r[8]!=56 || r[2]!=194 || r[3]!=384) return -22;
-        a[2]=194; a[3]=384;
-        n=lkl_syscall(56,a);
-        if (n>=0) fd=n;
-        return n;
-    }
-    if (fd<0 || r[0]!=(word)fd) return -9;
-    a[0]=fd;
-    switch (r[8]) {
-    case 57:
-        fd=-1;
-        return lkl_syscall(57,a);
-    case 62:
-        if (r[1] || r[2]) return -22;
-        return lkl_syscall(62,a);
-    case 63: case 64:
-        if (r[2]>sizeof buf) return -22;
-        a[1]=(long)buf; a[2]=r[2];
-        if (r[8]==64 && copy_in(buf,r[1],r[2])) return -14;
-        n=lkl_syscall(r[8],a);
-        if (n>a[2]) fail("invalid VFS length");
-        if (n>0 && r[8]==63 && copy_out(buf,r[1],n)) return -14;
-        return n;
-    default: return -38;
-    }
-}
 void trap(word *r, word esr) {
     if ((esr>>26)!=0x15 || (esr&0xffff)) fail("not Linux svc 0");
     if (r[8]==93) {
@@ -120,10 +83,7 @@ void trap(word *r, word esr) {
         for (;;) __asm__ volatile("wfe");
     }
     ++calls;
-    if (r[8]==160 || r[8]==172 || r[8]==221)
-        r[0]=dispatch(&gate,r[8],r[0]);
-    else
-        r[0]=vfs_call(r);
+    r[0]=probe_request(&gate,copy_in,r);
     puts_host("EL0 SVC x8=0x"); hex(r[8]); puts_host(" result=0x"); hex(r[0]);
     puts_host("\n");
 }
