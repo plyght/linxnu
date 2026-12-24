@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import mmap
 import os
 import subprocess
 import sys
@@ -93,15 +94,47 @@ def make_image(kind, files, path, subvolume="systems/alpine"):
         image.replace(path)
 
 
-def chunks(files):
+def inline_elf(image, files):
+    inline = []
+    with image.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        for path, (_, data) in files.items():
+            if not data or len(data) >= 16384 or not data.startswith(b"\x7fELF"):
+                continue
+            pos = raw.find(data)
+            if pos < 0 or not pos % BLOCK:
+                continue
+            require(raw.find(data, pos + 1) < 0, "ambiguous inline ELF")
+            end = pos + len(data)
+            prefix = raw[pos - pos % BLOCK:pos]
+            suffix = raw[end:end + (-end % BLOCK)]
+            inline.append([path.as_posix(), prefix.hex(), suffix.hex()])
+    return inline
+
+
+def chunks(files, inline=()):
     for _, data in files.values():
         if data:
             for i in range(0, len(data), BLOCK):
                 yield data[i:i + BLOCK].ljust(BLOCK, b"\0")
+    seen = set()
+    for name, before, after in inline:
+        path = PurePosixPath(name)
+        require(path in files and path not in seen, "unexpected inline file")
+        seen.add(path)
+        data = files[path][1]
+        require(data and data.startswith(b"\x7fELF") and len(data) < 16384, "invalid inline ELF")
+        prefix, suffix = bytes.fromhex(before), bytes.fromhex(after)
+        require(0 < len(prefix) < BLOCK and len(suffix) < BLOCK and b"\x7fELF" not in prefix + suffix,
+                "invalid inline metadata")
+        extent = prefix + data + suffix
+        require(len(extent) % BLOCK == 0, "misaligned inline extent")
+        for pos in range(0, len(extent), BLOCK):
+            yield extent[pos:pos + BLOCK]
 
 
-def describe(image, files):
-    dictionary = {data: index for index, data in enumerate(chunks(files))}
+def describe(image, files, allow_inline=False):
+    inline = inline_elf(image, files) if allow_inline else []
+    dictionary = {data: index for index, data in enumerate(chunks(files, inline))}
     zero = bytes(BLOCK)
     blocks = []
     checksum = hashlib.sha256()
@@ -119,12 +152,16 @@ def describe(image, files):
                 blocks.append([pos, block.rstrip(b"\0").hex()])
     require(sum(isinstance(item[1], int) for item in blocks) > 1500, "missing root payload")
     spec = {"blocks": blocks, "sha256": checksum.hexdigest()}
+    if inline:
+        spec["inline"] = inline
     image.with_suffix(".json").write_text(json.dumps(spec, separators=(",", ":")))
 
 
-def materialize(image, files):
+def materialize(image, files, allow_inline=False):
     spec = json.loads(image.with_suffix(".json").read_bytes())
-    dictionary = list(chunks(files))
+    inline = spec.get("inline", [])
+    require(not inline or allow_inline, "unexpected inline recipe")
+    dictionary = list(chunks(files, inline))
     previous = -1
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         path = Path(tmp) / "test.img"

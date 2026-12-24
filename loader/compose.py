@@ -41,6 +41,22 @@ def python_files():
     return files
 
 
+def include_elf(files, path, data):
+    if path in files:
+        require(files[path][1] == data, "conflicting release file " + str(path))
+        return
+    member = tarfile.TarInfo(path.as_posix())
+    member.mode = 0o755
+    files[path] = member, data
+
+
+def niri_objects():
+    import desktop
+    names = {p.name: p for p in desktop.ELFS}
+    require(len(names) == len(desktop.ELFS), "ambiguous desktop object")
+    return [(names[elf.name], elf) for elf in desktop.graph("niri")]
+
+
 def arch_files():
     files = {}
     raw = (CACHE / Path(FILESYSTEM).name).read_bytes()
@@ -59,10 +75,7 @@ def arch_files():
             files[path] = member, archive.extractfile(member).read() if member.isfile() else None
     require({p.as_posix() for p in files} == names, "missing Arch base file")
     for path, digest in ELFS.items():
-        data = load(ROOT / path, digest).data
-        member = tarfile.TarInfo(path.as_posix())
-        member.mode = 0o755
-        files[path] = member, data
+        include_elf(files, path, load(ROOT / path, digest).data)
     raw = (CACHE / Path(SHELL).name).read_bytes()
     checked(raw, PACKAGES[SHELL][0], SHELL)
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as archive:
@@ -73,33 +86,55 @@ def arch_files():
     return files
 
 
-def roots(create):
+def roots(create, niri=False):
     BASE.mkdir(parents=True, exist_ok=True)
-    FOLDER.mkdir(parents=True, exist_ok=True)
+    folder = Path("build/niri-roots") if niri else FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
     files = arch_files()
+    if niri:
+        for path, elf in niri_objects():
+            include_elf(files, path, elf.data)
     for kind in ("ext4", "btrfs-16"):
-        image = FOLDER / (kind + ".img")
+        image = folder / (kind + ".img")
+        allow_inline = niri and kind == "btrfs-16"
         if create:
             make_image(kind, files, image, "@")
-            describe(image, files)
-        materialize(image, files)
+            describe(image, files, allow_inline)
+        materialize(image, files, allow_inline)
         print("Verified signed Arch files for", kind)
 
 
-def generate(path, linux):
+def generate(path, linux, niri=False):
     require(len(NAMES) == len(ELFS), "duplicate catalog name")
     index = INDEX_PATH.read_bytes()
     distro.digest(index, INDEX, "Arch operand index")
     annotations = json.loads(index)
+    sources = {p.name: (ROOT, p) for p in ELFS}
+    if niri:
+        import desktop
+        encoded = desktop.INDEX_PATH.read_bytes()
+        distro.digest(encoded, desktop.INDEX, "desktop operand index")
+        positions = json.loads(encoded)
+        extra = niri_objects()
+        for name, elf in extra:
+            if elf.name in sources:
+                require(sources[elf.name][1] == name and ELFS[name] == desktop.ELFS[name] and
+                        annotations[elf.name] == positions[elf.name], "conflicting desktop object")
+            else:
+                sources[elf.name] = desktop.ROOT, name
+                annotations[elf.name] = positions[elf.name]
+        folder = Path("build/objects-niri-root")
+        folder.mkdir(exist_ok=True)
     objects = []
     ids = {}
     programs = []
-    for program in PROGRAM_ORDER:
-        graph = closure(program)
+    for program in PROGRAM_ORDER + (("niri",) if niri else ()):
+        graph = [elf for _, elf in extra] if program == "niri" else closure(program)
         for elf in graph:
             if elf.name not in ids:
                 ids[elf.name] = len(objects)
-                objects.append(ThreadImage(elf, len(objects), linux, annotations[elf.name]))
+                args = elf, len(objects), linux, annotations[elf.name]
+                objects.append(desktop.DesktopImage(*args, folder) if niri else ThreadImage(*args))
         layout = [ids[elf.name] for elf in graph]
         require(layout[1] == 1 and len(objects) <= MAX_IMAGES, "unexpected interpreter or image count")
         app = graph[0]
@@ -109,7 +144,7 @@ def generate(path, linux):
                          *([0] * (MAX_IMAGES - len(layout)))])
     modules = [(p, data) for p, (_, data) in python_files().items() if data]
     with path.open("w") as target:
-        emit(objects, linux, target)
+        emit(objects, linux, target, adjacent=niri)
         print(".p2align 3\n.globl _bundle_count\n_bundle_count:\n.quad", len(programs), file=target)
         print(".globl _bundle_programs\n_bundle_programs:", file=target)
         for record in programs:
@@ -117,7 +152,7 @@ def generate(path, linux):
         print(".globl _bundle_files\n_bundle_files:", file=target)
         offset = 0
         for obj in objects:
-            name = "/" + NAMES[obj.elf.name].as_posix()
+            name = "/" + sources[obj.elf.name][1].as_posix()
             require(len(name) < 80, "path too long")
             print(f'.quad {offset},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
             offset += len(obj.elf.data)
@@ -131,7 +166,8 @@ def generate(path, linux):
             offset += len(data)
         print(".globl _bundle_blob\n_bundle_blob:", file=target)
         for obj in objects:
-            print(f'.incbin "{ROOT / NAMES[obj.elf.name]}"', file=target)
+            root, relative = sources[obj.elf.name]
+            print(f'.incbin "{root / relative}"', file=target)
         for _, data in modules:
             print(*distro.raw(data, 0, len(data)), sep="\n", file=target)
     print(f"{len(programs)} executables, {len(objects)} distinct objects, {offset} bytes verified")
@@ -140,9 +176,13 @@ def generate(path, linux):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--images"], ["--materialize"]):
-        roots(sys.argv[1] == "--images")
-    elif len(sys.argv) in (2, 3) and sys.argv[2:] in ([], ["--linux"]):
-        generate(Path(sys.argv[1]), "--linux" in sys.argv[2:])
+    args = sys.argv[1:]
+    niri = args[:1] == ["--niri"]
+    if niri:
+        args.pop(0)
+    if args in (["--images"], ["--materialize"]):
+        roots(args[0] == "--images", niri)
+    elif len(args) in (1, 2) and args[1:] in ([], ["--linux"]):
+        generate(Path(args[0]), "--linux" in args[1:], niri)
     else:
-        raise SystemExit("Use --images, --materialize or output.s [--linux]")
+        raise SystemExit("Use [--niri] --images, --materialize or output.s [--linux]")

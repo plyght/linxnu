@@ -1,0 +1,1133 @@
+{
+  "core/audit-4.2.2-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libaudit.so.1": [
+        "usr/lib/libaudit.so.1.0.0",
+        198672,
+        "a1d687011efb14c5c9d877f41ddbe3fe8b661899f7927a2f8427ad3abadbb2de"
+      ]
+    },
+    "sha256": "d8b3c57e4fd47b12d9a768543adcc4bb6f88a49ffb1d56a986115649534cc3d2",
+    "signature_sha256": "dffd85d6316d52f8a5d25f545546adc30185ddf7f00f2c900b8c269f5edd350f",
+    "size": 392060
+  },
+  "core/brotli-1.2.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libbrotlicommon.so.1": [
+        "usr/lib/libbrotlicommon.so.1.2.1",
+        198640,
+        "7a796021e81eaf6eee3b37ebb0b4998da8ed1a11c39f5efb179777322a893f2e"
+      ],
+      "usr/lib/libbrotlidec.so.1": [
+        "usr/lib/libbrotlidec.so.1.2.1",
+        67496,
+        "d8fa3162c795856876b9170aba0f09dbae808a26ed288811ebff3097c08a9c74"
+      ],
+      "usr/lib/libbrotlienc.so.1": [
+        "usr/lib/libbrotlienc.so.1.2.1",
+        854448,
+        "0c49ed017dd1bf400c9fcf822bff1fd6375d27c6a8387862214396c085a28c4c"
+      ]
+    },
+    "sha256": "4ecc05235d5625e9adade827fbf775d28176679048aec072ee70d10f113db693",
+    "signature_sha256": "8ada4e3c78d9a577188382350fc597da3b925ce955e72582f9a8d215ad0a5251",
+    "size": 397120
+  },
+  "core/bzip2-1.0.8-6-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libbz2.so.1.0": [
+        "usr/lib/libbz2.so.1.0.8",
+        70504,
+        "973f0f527699d7eda3dc15cbc8b236d0c1d877492c4e471b94b15cb51190684a"
+      ]
+    },
+    "sha256": "b11f21c0bc3d1193dd02040644cd604d49cc89184db1b7bc76a623532fcb0dcb",
+    "signature_sha256": "9c158bb7e6a276bdb7754a372c6e81363f191db912b653dca55f0c74b39125eb",
+    "size": 56252
+  },
+  "core/curl-8.24.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libcurl.so.4": [
+        "usr/lib/libcurl.so.4.8.0",
+        1250760,
+        "53ccba5432816f14f4f316fd3cb199df95c5b52869760299ae3e0facd6c26bac"
+      ]
+    },
+    "sha256": "540dff248f2fe8dede77082ef040b4dae685593fcd8f119799b9cba6e9ff72cd",
+    "signature_sha256": "98a4a57f68259891e87b718ad38e1013cf5896e2f698134f5a0fcaf68b002923",
+    "size": 1307332
+  },
+  "core/dbus-1.16.6-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libdbus-1.so.3": [
+        "usr/lib/libdbus-1.so.3.38.5",
+        395472,
+        "79e919c123d8fac5d72f5edd691ace02130c16c459a96440432aa6859e21d79d"
+      ]
+    },
+    "sha256": "38fb93feb8c06418521a7013f3cd875957adcd04efd33e1ff8986e292fa3c989",
+    "signature_sha256": "0fdbff313c27f0e6d00c49e2c74ca3ad50440bf71d006977dc039f5a8b84e7ca",
+    "size": 298868
+  },
+  "core/e2fsprogs-1.47.4-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libcom_err.so.2": [
+        "usr/lib/libcom_err.so.2.1",
+        67576,
+        "e00d7e9f917da09261087bda0b421f1749c8f1536e9ee13f6f0361177243e788"
+      ]
+    },
+    "sha256": "153046071f8abf1caf546a0352c7d268fb07a5b0ba0abd996de382adc8692842",
+    "signature_sha256": "018eba506dfd3743fbba1bc40ce290bacc01a8e5d8977e7df174f911a3d1fc52",
+    "size": 1195448
+  },
+  "core/expat-2.11.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libexpat.so.1": [
+        "usr/lib/libexpat.so.1.14.0",
+        198640,
+        "3d34235a04f852c6a99e03cadb91f7ef7000284783251fe9c55df6eb48c95126"
+      ]
+    },
+    "sha256": "c0f2cf2be877f4b8860a94ee48cca78065b03cebd919d716be6950545121c0e8",
+    "signature_sha256": "5018c2fb0f06341d65e139112f985caca255f78b28c3763955c705c94a13a5a4",
+    "size": 127008
+  },
+  "core/glib2-2.90.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgio-2.0.so.0": [
+        "usr/lib/libgio-2.0.so.0.9000.3",
+        2428456,
+        "45ab1ef889bfbd1cb591a5b542ba43f28eb6ede30328d6578c9b8145d285c9fd"
+      ],
+      "usr/lib/libglib-2.0.so.0": [
+        "usr/lib/libglib-2.0.so.0.9000.3",
+        1576552,
+        "87c25bcc257e4b14bdc021c5e4707b4916c4b214335003c4ca10b7eff8d3ddcc"
+      ],
+      "usr/lib/libgmodule-2.0.so.0": [
+        "usr/lib/libgmodule-2.0.so.0.9000.3",
+        67536,
+        "30e43ef780528e777bc413b36a380b46f36c77dbfe45da9897dc3b93550897df"
+      ],
+      "usr/lib/libgobject-2.0.so.0": [
+        "usr/lib/libgobject-2.0.so.0.9000.3",
+        462680,
+        "5825f383b8d0520e6c5d3bcf213b97dadf1ffdf225947f8dabcd823c626faee2"
+      ]
+    },
+    "sha256": "255762560652515bc23f257fbfe90349f45e4ebdfab51cbb66afe6af6ab44ed5",
+    "signature_sha256": "8480fbed10ecebccb69a6c910297756cc462cbd9ee5ed26f545a6296e280bd3b",
+    "size": 4966184
+  },
+  "core/glibc-2.43+r22+g8362e8ce10b2-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/ld-linux-aarch64.so.1": [
+        "usr/lib/ld-linux-aarch64.so.1",
+        201832,
+        "b1f2738bdb51e6419d7062f96c8a44bd68853698dc5ac624fa6ca9f9b03d456d"
+      ],
+      "usr/lib/libc.so.6": [
+        "usr/lib/libc.so.6",
+        1853736,
+        "6ab264fb4e8df9942b0fb75b48fcd5c30b2f081d8dfaa6c25d7be1d3fce5b2ab"
+      ],
+      "usr/lib/libm.so.6": [
+        "usr/lib/libm.so.6",
+        788960,
+        "71ed8de709c40acd4fd0177258fc71251a5acdb1d075122409ad42529d6c7a4e"
+      ],
+      "usr/lib/libresolv.so.2": [
+        "usr/lib/libresolv.so.2",
+        67952,
+        "40f2f2f1049378e1757c1f09813a8bea3a404dfcca73c9a4bbba4a28a713e68e"
+      ]
+    },
+    "sha256": "8fac217e98c6e4342326726b2640ac254e8c82032f06f30bfa13ebbcc4fcb25b",
+    "signature_sha256": "82501115482ffeb93cce58cbc36372d917159f9dd60e3b98fd465e94e16c2103",
+    "size": 9676568
+  },
+  "core/icu-78.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libicudata.so.78": [
+        "usr/lib/libicudata.so.78.3",
+        33162960,
+        "2f624d6c2d92113a45906f245e0d50f4d28572cfe973ede09b25e8422460ba09"
+      ],
+      "usr/lib/libicui18n.so.78": [
+        "usr/lib/libicui18n.so.78.3",
+        4131368,
+        "ca18aeafedc4349242d593b908fac7e67182014db945af2a39fb612f082f73d0"
+      ],
+      "usr/lib/libicuuc.so.78": [
+        "usr/lib/libicuuc.so.78.3",
+        2427016,
+        "76217efb5cf1c42284a1572e6b8f1b13147523b0072d3cc819458be5f657fe40"
+      ]
+    },
+    "sha256": "314cb2fecde9fd2a64ca9b6652c4c0e517bec0dceeafaf7e6a0cd578c607357f",
+    "signature_sha256": "bf9b97d0633e5640e7e235686300853be2cef5d0eaf87762fda46ab618845221",
+    "size": 10800876
+  },
+  "core/keyutils-1.6.3-4-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libkeyutils.so.1": [
+        "usr/lib/libkeyutils.so.1.10",
+        67576,
+        "e6a891119ae81f300411e51e41f450d89e518d572aaeef5f8c6de6bb45166d11"
+      ]
+    },
+    "sha256": "7ee05c67895771b838dc035219290095e79866c61ce63bd726b002df7dfbfdd5",
+    "signature_sha256": "7b1ba95d717c7b683b80053e0ae399239a0e36ff4d8eabe7863b34f4f5ddde87",
+    "size": 102664
+  },
+  "core/krb5-1.22.5-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgssapi_krb5.so.2": [
+        "usr/lib/libgssapi_krb5.so.2.2",
+        397584,
+        "679ebe6776f57a68489e0b0acfdb826d56ae7c164864bae100412d7e8da83394"
+      ],
+      "usr/lib/libk5crypto.so.3": [
+        "usr/lib/libk5crypto.so.3.1",
+        198840,
+        "47639a505e412978bf76a92e2cc24e3bc6518f905d97724035b511ae4f123ed4"
+      ],
+      "usr/lib/libkrb5.so.3": [
+        "usr/lib/libkrb5.so.3.3",
+        1054752,
+        "3d6f99d94372a664d1929022f197971d0355d23c41a54c17977791f5442310b3"
+      ],
+      "usr/lib/libkrb5support.so.0": [
+        "usr/lib/libkrb5support.so.0.1",
+        67824,
+        "ac902347ed455e9a3e8bb360e348970e6f9e3db73b073feec696fa85f4e9bd20"
+      ]
+    },
+    "sha256": "17b7bad07a275563ccccc1be6cf20197e86ea6db93f741280ad58932f36db073",
+    "signature_sha256": "02008669ce2f596af11d51c52a64d48bd72c2b9a67215e5421f216647e35474e",
+    "size": 1258580
+  },
+  "core/libcap-ng-1.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libcap-ng.so.0": [
+        "usr/lib/libcap-ng.so.0.0.0",
+        67704,
+        "012137f6e1e7fa7d2e87ec3f5290fe0304992aa4a5f4eb5db4a75c36f5d97bb4"
+      ]
+    },
+    "sha256": "cae8b7e6c7e967cd2191f5201aab98b85bea3668fc99f98828b9e0560662dbde",
+    "signature_sha256": "6ababfdda7a86a2d24d1eae1c5f38c8b307b3338d68e33bcaf392e1162008a75",
+    "size": 74344
+  },
+  "core/libffi-3.8.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libffi.so.8": [
+        "usr/lib/libffi.so.8.5.3",
+        67792,
+        "2964c9c910ecca7087090b00ebb28f8888242759ed3c5b369b0425164fc9d135"
+      ]
+    },
+    "sha256": "51f67b7909ddabd2daf2a0016d7fe2f23e573d8797818098fedd9b75b34acf20",
+    "signature_sha256": "e7b802c173d66e52caae31954908a7db87f498ffab9bdbcb46bb85cb615e5775",
+    "size": 54400
+  },
+  "core/libgcc-16.1.1+r12+g301eb08fa2c5-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgcc_s.so.1": [
+        "usr/lib/libgcc_s.so.1",
+        133352,
+        "ac598673a4bf67c0295b6609e46b1fafd0d4adf3f80a513d61ac49ecff772e48"
+      ]
+    },
+    "sha256": "0f98bdf94a6e2f6758b9ffe98cbc9391a109326ed23bd264cabe0a81a04d7ae4",
+    "signature_sha256": "2e0a80f6d65b5820520c126aa0508f5c9159e2df8c45c5559745d07019e08f44",
+    "size": 55204
+  },
+  "core/libgomp-16.1.1+r12+g301eb08fa2c5-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgomp.so.1": [
+        "usr/lib/libgomp.so.1.0.0",
+        396264,
+        "13fbb3dda6232b9de70651d0c19d76bf320a59c06b1c4121b2f2192b39d6947e"
+      ]
+    },
+    "sha256": "117e58e103b45888561d7e39b69b5632ee16ac0b2e6e36c6f91f51f70ff85183",
+    "signature_sha256": "f0cd7e4db80d96dc236a3be1f5b1a723b13e0cdfcdc8ff482f81dbbee8560b18",
+    "size": 212292
+  },
+  "core/libidn2-2.3.8-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libidn2.so.0": [
+        "usr/lib/libidn2.so.0.4.0",
+        198680,
+        "5dee65d8352d02fccc0513e25ebf30219ebe762fc94a3a25df8bcf36280a7109"
+      ]
+    },
+    "sha256": "43224d721d0afb6bc99af5c7a546dd0c7cff44b597224fc5f5f8d6c5a7c14d89",
+    "signature_sha256": "441136335459adb7c9c821b252592d4975eca93c4e628514c269c666b9f01a04",
+    "size": 146036
+  },
+  "core/libnghttp2-1.72.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libnghttp2.so.14": [
+        "usr/lib/libnghttp2.so.14.31.0",
+        198752,
+        "8fa0974f4559a48033e8e521cd17b5035fab4833f87635e3bcdcb2cd81472b8c"
+      ]
+    },
+    "sha256": "1631fbc7ceb7e37f798d6596273104df756a18bb0370c8c4ca80cdd291e5b98c",
+    "signature_sha256": "cacb8222a1a0ba7ff9cc84bf30e7a3db5783cc44e269bc91d1dce4194fcc7da2",
+    "size": 98380
+  },
+  "core/libnghttp3-1.20.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libnghttp3.so.9": [
+        "usr/lib/libnghttp3.so.9.10.0",
+        205856,
+        "e9f9b796d61373087b2c5fe9421563d535b407e49d781889dee50b5b387323fe"
+      ]
+    },
+    "sha256": "2e6a09e5e4965458c7ee4a49aff46ff33618c90188282f2b693c7170890ecc75",
+    "signature_sha256": "527fae6658624c3ec9c2a9ede19bb232c867f8550c3b430be90057f487fdff36",
+    "size": 83564
+  },
+  "core/libngtcp2-1.27.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libngtcp2.so.16": [
+        "usr/lib/libngtcp2.so.16.13.0",
+        395280,
+        "2325ac5264340b97181a1e1161edd7425fa2bf03d10de51600fe622ece360bfb"
+      ],
+      "usr/lib/libngtcp2_crypto_ossl.so.0": [
+        "usr/lib/libngtcp2_crypto_ossl.so.0.3.3",
+        67568,
+        "fc4ce41d1a39781d6b3ba615f960a57295c14bae0fa4531aa935cfd3ef247128"
+      ]
+    },
+    "sha256": "95be3a83fb3bb2577b030f3cbfc634a94646f5d00ebd4f59e7422060b11343a7",
+    "signature_sha256": "a55c9c8145ad501c927a23f7999f3da26893003578134095521e074d58e6aca9",
+    "size": 190328
+  },
+  "core/libpsl-0.21.5-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpsl.so.5": [
+        "usr/lib/libpsl.so.5.3.5",
+        132912,
+        "8898566abb931fde7d4814a18d2d4ee1048208c3749fd0dfb00181eb6158e892"
+      ]
+    },
+    "sha256": "8b565fcb0128be8c4c16ab82b3f9379348db6aeeffc3c639937eeedbe00fa500",
+    "signature_sha256": "366a16f00c231acbdb3f162d08b6e29d94e9a1b0641d49664bf1003cb853a753",
+    "size": 84892
+  },
+  "core/libssh2-1.11.1-8-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libssh2.so.1": [
+        "usr/lib/libssh2.so.1.0.1",
+        330264,
+        "c77959240937dc0d376e62823fcec19801d53243c59be886ebef9fac031eb680"
+      ]
+    },
+    "sha256": "2d5ace5c2b3115377582acc46ff65d81dbbafd05e9b266f5d40b68c0cff9e345",
+    "signature_sha256": "37162c41da7bbe247c95d5f5e8a4df987cdd24b22ad183696a6afc40d7a533d0",
+    "size": 242316
+  },
+  "core/libstdc++-16.1.1+r12+g301eb08fa2c5-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libstdc++.so.6": [
+        "usr/lib/libstdc++.so.6.0.35",
+        3017768,
+        "abdf011833740a6f0ca1654876f18d9a5911a9ad08806a38d015e60e3e516ab8"
+      ]
+    },
+    "sha256": "19832a38b2c4820695d28289f1c4f371955586d39fb893d8cbc0d8dbb09a4383",
+    "signature_sha256": "c6b2fff6cfab7404c071f3a2478626ff81d4fb24c55f424d52a978958928747f",
+    "size": 694148
+  },
+  "core/libunistring-1.5-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libunistring.so.5": [
+        "usr/lib/libunistring.so.5.2.2",
+        2099264,
+        "3a50ff68e814b617266fcf75ac52e20bc58513840dd85f79d2a3e15a188e9c65"
+      ]
+    },
+    "sha256": "f92160077b8d81e841459f14a055eefa508dab3cec6cdfba98fd655b8dfcc25c",
+    "signature_sha256": "41d9d07f4661aa45d421d4c15e760ea6ef063b823d4209a8660f83cedaf273be",
+    "size": 588484
+  },
+  "core/openssl-4.1.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libcrypto.so.4": [
+        "usr/lib/libcrypto.so.4",
+        6625616,
+        "be8a8818af8b499aa2e3120cbce5a9fde362d6e56e2546aad5b5b63952fe3250"
+      ],
+      "usr/lib/libssl.so.4": [
+        "usr/lib/libssl.so.4",
+        1392760,
+        "05d8a6a26fca5d36cc2000dd30b276ba493bfc05141348f925f8d0e89e8e6818"
+      ]
+    },
+    "sha256": "2f201469046a709735bab331dffee38f0b60577a8cbd013e5c23311a1682dad6",
+    "signature_sha256": "1de406512f66e4f83cfb6ac832243f359ea01cddfe9f4690c8003ac59c238334",
+    "size": 6030884
+  },
+  "core/pam-1.7.4-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpam.so.0": [
+        "usr/lib/libpam.so.0.85.1",
+        133192,
+        "067d782be48a6f90ed5f23d40d0b437b95ea234e85fad97bad050777e1e63921"
+      ]
+    },
+    "sha256": "fd5bf0e685965003091634e2df61b3d6633f7afd857b6d2a2566c25dd90a4fe3",
+    "signature_sha256": "05378c29c0be79b1c66f20a84c30c233c9c665a228738220b177ab38b9f97f03",
+    "size": 600232
+  },
+  "core/pcre2-10.50-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpcre2-16.so.0": [
+        "usr/lib/libpcre2-16.so.0.17.0",
+        592184,
+        "548fe3ec22a57f8c1fd317f3845b13c3814b7dd281d38c1112d99f35928884e0"
+      ],
+      "usr/lib/libpcre2-8.so.0": [
+        "usr/lib/libpcre2-8.so.0.17.0",
+        657720,
+        "a26971c3941b892b6e9073546815dfa8ef314bc7a5161c701a0f3601bfa3b5b0"
+      ]
+    },
+    "sha256": "27942ba53670209b0450a23be6a4e2c324c4491edfdce7f5b7b3f20fb75ec7d1",
+    "signature_sha256": "04adabddd2af370b0143db6cfd02acc7727e665eba7d336ec76281190bb9ab28",
+    "size": 1366356
+  },
+  "core/systemd-libs-263-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libsystemd.so.0": [
+        "usr/lib/libsystemd.so.0.46.0",
+        1776176,
+        "ad2a8bcfbeaa01c75289b10c1b0405eb5bb9da6139649a712395cecc2d892000"
+      ],
+      "usr/lib/libudev.so.1": [
+        "usr/lib/libudev.so.1.7.16",
+        528008,
+        "620d8345c1fb74420c04927a93a51a6eb4ae5983927557aa25ba856227672ec1"
+      ]
+    },
+    "sha256": "bc56125b0f8a1c2b2d11b3d8cdc8a46cc6353096ca73f10218e15efe1420de9a",
+    "signature_sha256": "a4fbf2c1bda3cfb835f5a2edb11564952200ce43ac24e918453d9ec03c93f6da",
+    "size": 1367820
+  },
+  "core/util-linux-libs-2.42.4-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libblkid.so.1": [
+        "usr/lib/libblkid.so.1.1.0",
+        461728,
+        "36c2815cbef03db5a25334cf7355d8b4d2b7867398bf7f485806493ec7b92e42"
+      ],
+      "usr/lib/libmount.so.1": [
+        "usr/lib/libmount.so.1.1.0",
+        526976,
+        "216b374833f0653c5ba4d7d339de7e3e591cd6f429445b7d68ec320846fd469d"
+      ]
+    },
+    "sha256": "fc33959229b44ee81ab4c66177783b65cae4390868552a81493dc94be0cf9c60",
+    "signature_sha256": "b62f849fce0b35cb1891db98d6d0894688db8020ea5eae2bc30ec6d15eebfa7d",
+    "size": 505908
+  },
+  "core/xz-5.8.5-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/liblzma.so.5": [
+        "usr/lib/liblzma.so.5.8.5",
+        198720,
+        "ef2bda4aea6160a89f080e7ffc01128c9b8951481caec2fe748245d62e2779cb"
+      ]
+    },
+    "sha256": "7c4813b7681ee46a7b2d4af4c360069b884f7814b8c8378e828ce3c0f63c2e9f",
+    "signature_sha256": "2c3f96c972480f48406e89b3e87a85837030929ba6d83518a4acf17106e79d95",
+    "size": 931144
+  },
+  "core/zstd-1.6.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libzstd.so.1": [
+        "usr/lib/libzstd.so.1.6.0",
+        657488,
+        "933bf7da381e70539259fe38e6b3a6e0bb842145856f87b0c9ed6e2465dc72e0"
+      ]
+    },
+    "sha256": "5868e065483ccee3f35fd8c79fa4dfb385c8c3883b30c2af311a29efd5118d0e",
+    "signature_sha256": "e3c27138ebc287f4f38221081ff35e56af7be3f5441a4a51d3a52d6ac83d97bb",
+    "size": 387800
+  },
+  "extra/cairo-1.18.6-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libcairo.so.2": [
+        "usr/lib/libcairo.so.2.11806.6",
+        1317504,
+        "85e51f91fdb39ad4d005bbabba308a894ebef302cf664918e297667048dd4753"
+      ]
+    },
+    "sha256": "8c5a5c0470ff369386a3597d1e414c79c951a18d03313c162e5fff3d91989773",
+    "signature_sha256": "37a4d936e0cc69ed53a003155bf963494bbe34fd365d69677c4f2bcdf4fc2c8d",
+    "size": 581820
+  },
+  "extra/cpptrace-1.0.4-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libcpptrace.so.1": [
+        "usr/lib/libcpptrace.so.1.0.4",
+        593120,
+        "d65765a5b231a3c2d8365ff543b90da210807e3fdccfb5ff47ff2dac5570bcea"
+      ]
+    },
+    "sha256": "eb0a6a99a599fa8dd31102fa365f0dfdcfbd2892238f5a2157f79e2d95fbfc5a",
+    "signature_sha256": "06aacd352ac99afb19a6a93731e3064c07d353d999911830e2cde17037d8d4ca",
+    "size": 178268
+  },
+  "extra/double-conversion-3.4.0-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libdouble-conversion.so.3": [
+        "usr/lib/libdouble-conversion.so.3.4.0",
+        133120,
+        "86321fc8facae9331bbf296b356d4f032212db13144894895a7666ba09d47bb2"
+      ]
+    },
+    "sha256": "d2c15b183c86048e332592fbc34ff2148a78b071ce412bd4bfa940d758b37010",
+    "signature_sha256": "ea5536568dae969d1b0c86efc6b5ed1e9ecf688c23e72da69ceaf62daf4672a5",
+    "size": 53252
+  },
+  "extra/duktape-2.7.0-7-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libduktape.so.207": [
+        "usr/lib/libduktape.so.207.20700",
+        395080,
+        "68ef699a427885af93a3c68114e5ed20b73c2e5d658f0a1c6e36fa756c5fdabf"
+      ]
+    },
+    "sha256": "1e3c597a3290017cfef0aec1300fc9a4212a5af3680857807431bf881f3cf64d",
+    "signature_sha256": "ec86f34a3fcc5993fe3dc9950fec5111b091ce805596e33c03012c31ff207c6f",
+    "size": 163804
+  },
+  "extra/fontconfig-2:2.18.4-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libfontconfig.so.1": [
+        "usr/lib/libfontconfig.so.1.17.0",
+        526328,
+        "dd18c9df6a2ce4e208dce0c45e0858d4a83f2f466b2c033a57ea088da127873d"
+      ]
+    },
+    "sha256": "d68515befe913772867f35a740f7d6d1067874f6b38ef5133d42dd28b7a89ab4",
+    "signature_sha256": "6a6df97a4589eae5e4ed98a70de3a48316399e62a85867297b433729fc2905e2",
+    "size": 386308
+  },
+  "extra/freetype2-2.15.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libfreetype.so.6": [
+        "usr/lib/libfreetype.so.6.20.7",
+        854208,
+        "9af5b45d233907d5c90c25d2eaeb6f090a91cf7629aa7b47c188ac9b4be13dd7"
+      ]
+    },
+    "sha256": "9f155b171de0169d9b87b9ad8ac1effb8aa226bf6dcc631c2b0f2a495738d7d0",
+    "signature_sha256": "8796a5d4d1160493541eeac6521a55764a193e8d623ee96e2702d70d0048f0bb",
+    "size": 499252
+  },
+  "extra/fribidi-1.0.18-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libfribidi.so.0": [
+        "usr/lib/libfribidi.so.0.4.0",
+        133192,
+        "857a62e6fe38ec3e0c048bdbbc0f58e75f6ca91551e4a92773bc0a27191de59b"
+      ]
+    },
+    "sha256": "6e0867c4e416c36ad7911ff41fb6c79a266ca9ef00818846a384d7472dab688f",
+    "signature_sha256": "9ce96d8e8f2fba9cbb218bc11c335ea6ec15049eaf9ee9696e0dea18c859e7b4",
+    "size": 73792
+  },
+  "extra/graphite-1:1.3.15-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgraphite2.so.3": [
+        "usr/lib/libgraphite2.so.3.3.1",
+        198640,
+        "91a4f216f03d906d6417a1166c0e4d1bf8557848f7880d284e9f3eea84d920ff"
+      ]
+    },
+    "sha256": "87c700c71585c7f44f951928184deb690a78d39ad36ea9b6c07c59d7592e4c92",
+    "signature_sha256": "0910dbbcf8d5b395ceb27d3547a716f284366faf221df39903d0ce514fffcd45",
+    "size": 80168
+  },
+  "extra/harfbuzz-15.2.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libharfbuzz.so.0": [
+        "usr/lib/libharfbuzz.so.0.61520.0",
+        1773656,
+        "65d20489c72d3094c554abe3141bf904d919c8e7da8199ec219220e04bf7cc90"
+      ]
+    },
+    "sha256": "046984a85fef843e5fb8ae457e9be5791872c92871b7d7f199e96da7327bce62",
+    "signature_sha256": "62e686f9d7444509260c8b536088f27613f263abf26c825649704b5d235b3e8c",
+    "size": 1543768
+  },
+  "extra/jemalloc-1:5.4.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libjemalloc.so.2": [
+        "usr/lib/libjemalloc.so.2",
+        789624,
+        "66df93696505dcaa7047d062879037922071b28f7ac9dfacc8d0851fac71330b"
+      ]
+    },
+    "sha256": "559172922b5163d5d23537f38286d4a3d3b6dc6232931b8889b8fc528ceba0f3",
+    "signature_sha256": "7edbcf178442ea10f2e47cbbd2ecc37443ee4220e51b86773767e2bdbc0fe13a",
+    "size": 312652
+  },
+  "extra/libb2-0.98.1-4-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libb2.so.1": [
+        "usr/lib/libb2.so.1.0.4",
+        67528,
+        "6991c2c833e4080b73ec6e8aad51d8e0b7469e5ae4402e9aa1c4d976d1928832"
+      ]
+    },
+    "sha256": "27e27daf06053eef29e097140aa13b1569e9d53ec881d2ec10362ec9e6c5cf13",
+    "signature_sha256": "88c904bb0e10b4cac9417af5c5431c7659ac2b08ba2bd96cdb32e9e8c9213c59",
+    "size": 18776
+  },
+  "extra/libdatrie-0.2.14-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libdatrie.so.1": [
+        "usr/lib/libdatrie.so.1.4.1",
+        67456,
+        "11840392563ae6d57f3f14859c76823abdb5538e293669b0f9925be7d9ae0df6"
+      ]
+    },
+    "sha256": "13f6aeb32f57d91c59ca68ce21abce48353081e886d3e8c2d89d5884b1f4b969",
+    "signature_sha256": "6b066c4d0b574bf88ae8d51265805ae4af6bdf511c9628bff653ce54a59fbede",
+    "size": 109632
+  },
+  "extra/libdisplay-info-0.4.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libdisplay-info.so.4": [
+        "usr/lib/libdisplay-info.so.0.4.0",
+        264104,
+        "9fd88d9cdb83d41be3cfdbdf9f30a2820aac833a526e4b1f21cd6e75d0af14a3"
+      ]
+    },
+    "sha256": "bd12e9a36ccab652e92a1d9b3f0a98e65e4805c68dd85916be95178f1c8a3e28",
+    "signature_sha256": "9695b89008a2e712818b0d1ed605963f02e70f7de44a261abc386627a0e6ffc1",
+    "size": 115948
+  },
+  "extra/libdrm-2.4.134-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libdrm.so.2": [
+        "usr/lib/libdrm.so.2.134.0",
+        133216,
+        "cd771d2c85a933b66874255b66edbf845b00519262b12d5994930ade3a56b48d"
+      ]
+    },
+    "sha256": "d4173d7adc60d32d389e44e976447962c31bc23ff9a2153539bd8ad766e307b8",
+    "signature_sha256": "eba5b560895f0d12f8b92cbdaf32ee9425af439c201b733b6893d2b368300176",
+    "size": 400060
+  },
+  "extra/libdwarf-1:2.3.4-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libdwarf.so.2": [
+        "usr/lib/libdwarf.so.2.3.4",
+        658056,
+        "75df6f543045afcf41080802a8b6713c95fa008a8f145de71c28cda9d43bce92"
+      ]
+    },
+    "sha256": "23b2883794c691df79e853e3138244596e81f6e99fdaee082cf5722eda5be943",
+    "signature_sha256": "0c1f4963547a902030bb41e03b962e95829b1855d1736b5fc6a7f30323e4a4dd",
+    "size": 404332
+  },
+  "extra/libevdev-1.14.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libevdev.so.2": [
+        "usr/lib/libevdev.so.2.3.0",
+        133216,
+        "d88d70bef207f346122aee96d0533fe343cd983007b4dfae078602ea5b77e7c7"
+      ]
+    },
+    "sha256": "ae8696d15c24381baf9a98af8f2eaf76383926336c9be59175b16b129effae3c",
+    "signature_sha256": "102da7dcb9e32526f39ffa40594d7ebf03180f33ff3f8883c9331659d8c8baf0",
+    "size": 59536
+  },
+  "extra/libglvnd-1.7.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libEGL.so.1": [
+        "usr/lib/libEGL.so.1.1.0",
+        133136,
+        "6ad72bbdc4ea54d4b259e56adc713856f871067e3033c1e713077c9a2cf0cdba"
+      ],
+      "usr/lib/libGLX.so.0": [
+        "usr/lib/libGLX.so.0.0.0",
+        198648,
+        "a9e405e4e70bba99befb3a72e36d1be6fbf29358ebe6cb80401ad01be564d707"
+      ],
+      "usr/lib/libGLdispatch.so.0": [
+        "usr/lib/libGLdispatch.so.0.0.0",
+        1575048,
+        "dd68f02d53949f1bcfc75f6ee5700305960d17903726769116d7a83f942136e5"
+      ],
+      "usr/lib/libOpenGL.so.0": [
+        "usr/lib/libOpenGL.so.0.0.0",
+        395320,
+        "bdb803166de5a9188f404da8e553c7bd45c0cc9e9236b02d548c89157ef9582a"
+      ]
+    },
+    "sha256": "15c792ef5fa3c937693f8a581f8ced9d9b60710a4fa61bdaa5e5a16b434bee6b",
+    "signature_sha256": "ac25990791f9f08b92587e65434287299f5f15634b82004816532f9b2b487bef",
+    "size": 318100
+  },
+  "extra/libgudev-238-4-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgudev-1.0.so.0": [
+        "usr/lib/libgudev-1.0.so.0.3.0",
+        67656,
+        "bc75886593771b7a9a58d91ad9db24e5137260a5eb4f779a8aac25a38e47567e"
+      ]
+    },
+    "sha256": "bdb77f57d81268f03b5f38ff74de80d319a39c391cd3f8b5149feadd15a10abe",
+    "signature_sha256": "ed9a7bbce64b21b3751915650fc52d5ad378f225bdca8f5724b3288708c38e64",
+    "size": 26720
+  },
+  "extra/libinput-1.33.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libinput.so.10": [
+        "usr/lib/libinput.so.10.13.0",
+        528304,
+        "cb48d72982d39fe936f1909d0cdeab3cb1405de50dc721555691430389882bd1"
+      ]
+    },
+    "sha256": "e38877f61de62cf9f8903912deaeede5e3dc0972b542f27e6721de15a5444300",
+    "signature_sha256": "2f67b29e14ba2f039571015c84e852c8f3b956dae014f84b3cc617654c4b1c2d",
+    "size": 219828
+  },
+  "extra/libpipewire-1:1.6.12-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpipewire-0.3.so.0": [
+        "usr/lib/libpipewire-0.3.so.0.1612.0",
+        1051560,
+        "d0a420bede085ff849d32875a8e78878a4027495daf0d5f1e913d2d360dc3838"
+      ]
+    },
+    "sha256": "f778a34b3ffc1e0e08b2c7a773e3806ed98794ef420fa638dc698566b9fd227b",
+    "signature_sha256": "af17cf4a71ed8480dc6607560233e6452a5e7f61fb47821a28682ec3c4d2bd79",
+    "size": 1367728
+  },
+  "extra/libpng-1.6.59-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpng16.so.16": [
+        "usr/lib/libpng16.so.16.59.0",
+        264256,
+        "aeebb4fc80f4c0703f35b8966da46d995b6c438f826db574a39a3bd1021fb820"
+      ]
+    },
+    "sha256": "6265adc1c9ec9f3cb6dc3393ea90e6d8e934e99291ce4fbf5affe3ea1b9370fc",
+    "signature_sha256": "aaabdf1bc252f181bc03aa6585b716a75ec9578dc155066ccaf2937cb7829ebf",
+    "size": 238992
+  },
+  "extra/libproxy-0.5.12-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libproxy.so.1": [
+        "usr/lib/libproxy.so.0.5.12",
+        67496,
+        "f8fda91fcc5e4de0bf1aa448bf5ca4f81116adc4c8eeaa6edae00c30cc46bc18"
+      ],
+      "usr/lib/libproxy/libpxbackend-1.0.so": [
+        "usr/lib/libproxy/libpxbackend-1.0.so",
+        67584,
+        "95c5b1db6c7e237c392839bdfdef1bf26dd52cc16da7cf7abc05b5c3683ef697"
+      ]
+    },
+    "sha256": "e9b9af6fbf175c28939f16bd4d55355fd986385cf4a1cf3505e145a6186dd993",
+    "signature_sha256": "4bb454f7528c73c246e02cf50ed3a699bc854980b4865887153f209ef47cd6b1",
+    "size": 28408
+  },
+  "extra/libthai-0.1.30-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libthai.so.0": [
+        "usr/lib/libthai.so.0.3.2",
+        68552,
+        "356740303788d2e814db8b8191d5f8a570904b8d650b737d37fce39e92db2ffa"
+      ]
+    },
+    "sha256": "6bef55010b97524e3e2c7de4ec8834df5971eab8fe8ac4c5f2e88e42fad28524",
+    "signature_sha256": "591f61b958deff84c5c6e35c0115ec7c7efd6b408e9407868e1fd4554eb4a936",
+    "size": 252064
+  },
+  "extra/libunwind-1.8.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libunwind.so.8": [
+        "usr/lib/libunwind.so.8.2.0",
+        133112,
+        "952c5835a40eb7773f2ec3ae24f30992a62f9539d09e08f5876a1d38babef41f"
+      ]
+    },
+    "sha256": "3cdbe9df64c78d640327afcd6e8b89a3a1b03fbfe2c001abe0c40fff367c41e8",
+    "signature_sha256": "1d5c138b06b75f59911e6f2efa31bebfb5931d7048b9cd6f1562863d16bf8134",
+    "size": 132712
+  },
+  "extra/liburing-2.15-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/liburing.so.2": [
+        "usr/lib/liburing.so.2.15",
+        66960,
+        "f28811b0a30a5c0db8b049d82dccbbce0dc1f32fe1faa2330ea0174479d0b218"
+      ]
+    },
+    "sha256": "efb67ef7eed7b30bebebbe9420fbf67bbfd0676c2b731f30e47e544cdb73feaf",
+    "signature_sha256": "3a42d42b719abe319f541f2110fa2a77893ed21dfe9456df915d217b75b8e068",
+    "size": 271192
+  },
+  "extra/libwacom-2.20.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libwacom.so.9": [
+        "usr/lib/libwacom.so.9.0.0",
+        133272,
+        "82f9b72f957c075c8339a79410fcf3a7303c108c48a2955e079cad4b56ff4f1e"
+      ]
+    },
+    "sha256": "793fbdab875c135c89237885d30ff116d5d3125c9db3edc82213a0a67c4f3a42",
+    "signature_sha256": "91010ae9f8e0f071a6e44f5bb1c7785da45d1152ad89aaf947c140312217f477",
+    "size": 187008
+  },
+  "extra/libx11-1.8.14-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libX11.so.6": [
+        "usr/lib/libX11.so.6.4.0",
+        1389968,
+        "254afcd3a2647aa999ed82546fc5c7bf38463ad2beb56738729487382a40d206"
+      ]
+    },
+    "sha256": "0cdaa6fafbcfddc005d6e30ae1f0a00d1692879f05cc12eb4f002d86a15f6e29",
+    "signature_sha256": "c170426815020e7a116af59bdddd9260ac42dda9ee4a7e5b8a5873972a1cdc87",
+    "size": 2011296
+  },
+  "extra/libxau-1.0.12-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libXau.so.6": [
+        "usr/lib/libXau.so.6.0.0",
+        67376,
+        "a92fa15e6ec8830a02c36ce6b398dbd736da3c59441addc03c210a55fee00001"
+      ]
+    },
+    "sha256": "f9abaead8ca4f0d4f9a6e181c3fcad8f96ddb9cf1d75d1d82a81c0ca8ad08a50",
+    "signature_sha256": "50f66512cf2ae861215b624c54406e90fdd4d76d6212be7346327893df61173c",
+    "size": 11664
+  },
+  "extra/libxcb-1.17.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libxcb-render.so.0": [
+        "usr/lib/libxcb-render.so.0.0.0",
+        55160,
+        "7b2308fe50c862ff8852bc9c5e33354923fad49e9e30064bcc08b5bfa6d3ce24"
+      ],
+      "usr/lib/libxcb-shm.so.0": [
+        "usr/lib/libxcb-shm.so.0.0.0",
+        14200,
+        "b5c9cf94623c26e216963515ca0c6781a5fd34f0a73dda22c84a0e2456d2c325"
+      ],
+      "usr/lib/libxcb.so.1": [
+        "usr/lib/libxcb.so.1.1.0",
+        169888,
+        "6bc5e4009e1bbc706479d1a4ebba7763c42f0d9c1655e237ca0f16e1a83aac39"
+      ]
+    },
+    "sha256": "329a41249a09b4bb7f9b5f9694c1848c971188243cc1c0a479df4227800214c0",
+    "signature_sha256": "a1bec28878ff180682133e01d06c3db19fb56e174cb8f8f6bcce1e560edbf0a2",
+    "size": 996228
+  },
+  "extra/libxdmcp-1.1.5-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libXdmcp.so.6": [
+        "usr/lib/libXdmcp.so.6.0.0",
+        67496,
+        "d16300a2508f4af718dfe2fa9a1d89c743b7befd8eb59f376a814f37c6e41e28"
+      ]
+    },
+    "sha256": "aaf3575b4139a0ee675cbc15c03324d09892ded2188ac7cc326a8b36ef308496",
+    "signature_sha256": "d0278ab76d7e60e2960812d43bac281e2b36242858d3758aeedf274041d4c2aa",
+    "size": 26648
+  },
+  "extra/libxext-1.3.7-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libXext.so.6": [
+        "usr/lib/libXext.so.6.4.0",
+        134160,
+        "5cf185138a80b6f1dcec100ee0b777b469beec699d10b284a53b9febcdd2bbb6"
+      ]
+    },
+    "sha256": "bff987768ac6bb9ed809d49f3c171c93ccf0c7264c59ec7b0940e844ba4e53ac",
+    "signature_sha256": "dc3526d0f1173280f0ecb039f5a7282d166d94b2ef7ad5f1951c49b9e78ba45a",
+    "size": 103732
+  },
+  "extra/libxkbcommon-1.13.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libxkbcommon.so.0": [
+        "usr/lib/libxkbcommon.so.0.13.3",
+        395432,
+        "43a31c6b983d972ba24eef78e4d022dc60fce08dfb8a51b352248a5e170f2227"
+      ]
+    },
+    "sha256": "6ddc0c90bd0368ad3825761a2b2fdb4c9fd07e5c09e5e6cbad230765a46969d0",
+    "signature_sha256": "3db18f067fa6422d33ce233bfff2d3dca615ffaaa726fc39ea67e38b8ebaa74e",
+    "size": 264388
+  },
+  "extra/libxrender-0.9.13-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libXrender.so.1": [
+        "usr/lib/libXrender.so.1.3.0",
+        67736,
+        "b9db4b0e4edab5cfb92f9bf5cb9d1db3d81ca2b4108adab08a46fe11116fd6fd"
+      ]
+    },
+    "sha256": "33d2d130a4a304ecdaae5be07b2500f7d8cc531b82fa97e4e351e1700e794ceb",
+    "signature_sha256": "218e35205f00cc2f79be4874e0ea02aca96ba105452b27a9845e0a0034e7a959",
+    "size": 27860
+  },
+  "extra/lua-5.5.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/liblua.so.5.5": [
+        "usr/lib/liblua.so.5.5.1",
+        329712,
+        "b79623cd639e7f9151b5fa6c02f2eb9462d6ae2cca9c0852e02a8cf4844a8c58"
+      ]
+    },
+    "sha256": "bc30a8770a0e8bf42cdba5b49c1dcffce547396405526130845719cab5adf72d",
+    "signature_sha256": "bd6cdb370cf231d61d3fee6ae31473ecfbed40238e728f1426df5a20f4648bb5",
+    "size": 309320
+  },
+  "extra/md4c-0.6.0-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libmd4c.so.0": [
+        "usr/lib/libmd4c.so.0.6.0",
+        133104,
+        "250965992caed325a3bd5c5d8429821d064f6f7934479d7e600ef9c38c1d839e"
+      ]
+    },
+    "sha256": "14cc79f8a7f0b4c913068cd808717f8db2f6adb097738ade3b2e89b15caccf98",
+    "signature_sha256": "aa5a0215b7b4082dc3216c6b3b7a2a025a4be908eb3074a9f0e2e7acceda514e",
+    "size": 80764
+  },
+  "extra/mesa-amber-21.3.9-8-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgbm.so.1": [
+        "usr/lib/libgbm.so.1.0.0",
+        67952,
+        "ad6045a02ef5a648676d14952d23d1b1a0e9c53fe12b2e9df9b02feec2348bde"
+      ]
+    },
+    "sha256": "e2d8be4a3fa80a9e0129a5be99c35612dc8c194a828553382dca2e984a98bcf3",
+    "signature_sha256": "dd3553779eac185fc09a901851a5683700d3cc05780539a5394d49343aa5c26f",
+    "size": 6336376
+  },
+  "extra/mtdev-1.1.7-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libmtdev.so.1": [
+        "usr/lib/libmtdev.so.1.0.0",
+        67376,
+        "986bdd80e455efac1ea418bbd3417951c263557d2889c940cfcd79adbc35cd22"
+      ]
+    },
+    "sha256": "c6629223522c2e0f239fae28319c2519d4e584ea9dd4a0bd05ac3e830d445808",
+    "signature_sha256": "886e4b62ba7ee748164d38806b127c1d6728191637f2f4e78b6e9f73d9e885b1",
+    "size": 16448
+  },
+  "extra/niri-26.04-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/bin/niri": [
+        "usr/bin/niri",
+        23307280,
+        "313b8046d27a41dbd946d5b62c0fbada96483e83298016789fc7f053e02384c5"
+      ]
+    },
+    "sha256": "dae6e6f48a33bf738a6b5d02c0778fca57dff0964d9438e3038270b24d42e6e6",
+    "signature_sha256": "2810847ce37a2ee125a01728e8b478cf08cf6952e39735e6cd979c919277312a",
+    "size": 5493860
+  },
+  "extra/pango-1:1.59.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpango-1.0.so.0": [
+        "usr/lib/libpango-1.0.so.0.5900.0",
+        528008,
+        "89c1ef054caadf0d5d06df64524671094c45740b97ff7117705872d899af3379"
+      ],
+      "usr/lib/libpangocairo-1.0.so.0": [
+        "usr/lib/libpangocairo-1.0.so.0.5900.0",
+        67608,
+        "f63ad809027fb9a90daa2fe8e64df55ff4346c6b7bbd1a72eae0da240b137d22"
+      ],
+      "usr/lib/libpangoft2-1.0.so.0": [
+        "usr/lib/libpangoft2-1.0.so.0.5900.0",
+        133040,
+        "57e299a8d32c9e101395144ec75ce42e671536c3eda248ee39028e301e3ac0b6"
+      ]
+    },
+    "sha256": "b8e073f6a29dca76a1fa028c746fe8ef762e3c476850c4361625aad36f8c689d",
+    "signature_sha256": "a01fc91d1bfe1ce1be864b5aab79fa961e4f490217734f8f3e0ce111f991b40b",
+    "size": 422568
+  },
+  "extra/pixman-0.46.4-1.1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpixman-1.so.0": [
+        "usr/lib/libpixman-1.so.0.46.4",
+        657376,
+        "5a10532bc2d6ab50fd022f0d09f9b53f2d1e7587aaeea7afd2696874dc4f404a"
+      ]
+    },
+    "sha256": "4d20f22998a75c9fe1d38c86cd6f4324120fc2bb02f4a749e4794daac6b87dd2",
+    "signature_sha256": "7a2580fee13f945802137098e91f7a8c8fd85cdd5eb10f7444f04947edb7c67e",
+    "size": 181292
+  },
+  "extra/polkit-128-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpolkit-agent-1.so.0": [
+        "usr/lib/libpolkit-agent-1.so.0.0.0",
+        67568,
+        "4b698ff5635e43bc940a66b529531780d4c4bcab613c0b398f6c0726e300be6b"
+      ],
+      "usr/lib/libpolkit-gobject-1.so.0": [
+        "usr/lib/libpolkit-gobject-1.so.0.0.0",
+        198640,
+        "7cc0ea99717fe754aefe19422b9de85f28c9c516d61fdf6d09ecbb8bfb9f51d0"
+      ]
+    },
+    "sha256": "c44446ae241050e6665cc80aeb15891391b1c36beac6528bf638fc193220e976",
+    "signature_sha256": "13ccbf6b1798e7326b4ae74018fc336d57b62f1f9edd6d8289f933662443b3fd",
+    "size": 422764
+  },
+  "extra/qt6-base-6.12.1-2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libQt6Core.so.6": [
+        "usr/lib/libQt6Core.so.6.12.1",
+        7700896,
+        "a0c136c5d7e39a278f60b9daf45c1c0c949959ca594c0593bfc2545aea96e261"
+      ],
+      "usr/lib/libQt6DBus.so.6": [
+        "usr/lib/libQt6DBus.so.6.12.1",
+        991416,
+        "6c48e51a66baec62242fa446f55578d04bcfdb39a53d241fa3dbe4969cbe1a53"
+      ],
+      "usr/lib/libQt6Gui.so.6": [
+        "usr/lib/libQt6Gui.so.6.12.1",
+        10405280,
+        "7888332f02d502b2591258d9948cfab00a92df207a4ca99a97ac73eeece8aa03"
+      ],
+      "usr/lib/libQt6Network.so.6": [
+        "usr/lib/libQt6Network.so.6.12.1",
+        2376928,
+        "31ab045e7158ee10652f35e938c8cbaac7db24a440709018828f60b4eeebb0b7"
+      ],
+      "usr/lib/libQt6OpenGL.so.6": [
+        "usr/lib/libQt6OpenGL.so.6.12.1",
+        726456,
+        "1ead011dcb7a8d7cffab84978a321c2e98fb56057375e0cf27a99f17a5b514a6"
+      ],
+      "usr/lib/libQt6WaylandClient.so.6": [
+        "usr/lib/libQt6WaylandClient.so.6.12.1",
+        1385760,
+        "3ec5c0dda447932678386504bd6de6962a324dce427c456653236b57ac98129a"
+      ],
+      "usr/lib/libQt6Widgets.so.6": [
+        "usr/lib/libQt6Widgets.so.6.12.1",
+        8763912,
+        "5c738bbb4e85ebc24429a45a41eafd70b3defa116c3de154649af7f0e651494e"
+      ]
+    },
+    "sha256": "2f1cb70ea63665e77c5f9afeb18c231a3caec8cbe01594c8ed0b81c1242d8853",
+    "signature_sha256": "72472010ceb817343dc96895b029f514e5d98f1490dc8133dc551b3273b83fc5",
+    "size": 15217048
+  },
+  "extra/qt6-declarative-6.12.1-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libQt6Qml.so.6": [
+        "usr/lib/libQt6Qml.so.6.12.1",
+        7322104,
+        "3a8a786b63948e9d103a59132470261ddf9c21c6902867877946cb34bd0d5cc8"
+      ],
+      "usr/lib/libQt6QmlMeta.so.6": [
+        "usr/lib/libQt6QmlMeta.so.6.12.1",
+        200712,
+        "7edae9496283a96c0fef447ec63004b3f2e850b1cbb1256123e75fda9300de2e"
+      ],
+      "usr/lib/libQt6QmlModels.so.6": [
+        "usr/lib/libQt6QmlModels.so.6.12.1",
+        1396296,
+        "9b2e8ee28e1f4875a92f6b94e77c50e2fe4b9043705b8c3d7a427f2ed8853216"
+      ],
+      "usr/lib/libQt6QmlWorkerScript.so.6": [
+        "usr/lib/libQt6QmlWorkerScript.so.6.12.1",
+        134288,
+        "ab0463e13ecdf3a15095fa0038c949c58f4e4430499fa654e6c03b1d2f1568be"
+      ],
+      "usr/lib/libQt6Quick.so.6": [
+        "usr/lib/libQt6Quick.so.6.12.1",
+        8820928,
+        "8158798f3ce45f7ffed3fca3fecfd1ba6932c7df64b6124c082b9d43ecd5d515"
+      ]
+    },
+    "sha256": "740e347fdb21efa2522a33453aea196df5f870d9c9ee49cf4910a0681991b042",
+    "signature_sha256": "dc003771a0c83f3e85fd52d6b098cfd83f49ef734435b311f2a37303b6cf6da4",
+    "size": 20245460
+  },
+  "extra/quickshell-0.3.2-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/bin/quickshell": [
+        "usr/bin/quickshell",
+        7097000,
+        "c52b32a7c87df436cd09da98cf47e2341797d2159d30e4208456bba821fafb78"
+      ]
+    },
+    "sha256": "c4205ee12a1121470bddf81ea249450e74a94493dc503d4a790403897cd5ed6a",
+    "signature_sha256": "351509ac189e870502818aa5ffa63754180985c59a35989c3704cb57b183a8ef",
+    "size": 1461620
+  },
+  "extra/seatd-0.9.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libseat.so.1": [
+        "usr/lib/libseat.so.1",
+        67608,
+        "068be394b87b65bf7a5dea79d39380c06faa6427386765cd9b85c79aa6cd35ce"
+      ]
+    },
+    "sha256": "0eb64d4af642f43af2309176be32e66534f84cb03edd49ad0666fc6a1c4063b7",
+    "signature_sha256": "fa8f347fe8dc34004002ba6fa3cc49054e310ba278d05c83c3738d015af23535",
+    "size": 37408
+  },
+  "extra/wayland-1.26.0-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libwayland-client.so.0": [
+        "usr/lib/libwayland-client.so.0.26.0",
+        133952,
+        "ccae8b4a09ec07ce893cf276697bab766d7e406efe4c42e0149680c755b96437"
+      ],
+      "usr/lib/libwayland-cursor.so.0": [
+        "usr/lib/libwayland-cursor.so.0.26.0",
+        80368,
+        "d172c3875c6c385870a110703934ea080bdd472e8959117c44a33c2e53ed50e1"
+      ],
+      "usr/lib/libwayland-server.so.0": [
+        "usr/lib/libwayland-server.so.0.26.0",
+        133984,
+        "c02e55b3b3e852dd7fbf0478cd5cbfc7da276e697478cc0180b4b3795beff5c8"
+      ]
+    },
+    "sha256": "9382b38f97ee3841597f89aa6ca1fceea3d968ae759151eaab9c4b5373d1ce72",
+    "signature_sha256": "5ca988b59b191e409eb09d73fb3ea23a1d4a7e893066149e8310bce8f2271109",
+    "size": 143632
+  },
+  "extra/zlib-ng-compat-2.3.3-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libz.so.1": [
+        "usr/lib/libz.so.1.3.1.zlib-ng",
+        133176,
+        "a2a93a9e6bbf777bd4aab67caf309f42b64eac0e00b8105bc08dafa7b935c0f6"
+      ]
+    },
+    "sha256": "4a7442037134b726ee072e14096847cc02449e959ca13c536c64be01bc2a1a45",
+    "signature_sha256": "a9f6027221527c181077bbcf3cab32354290b52994cd38dc72b64024a055c7de",
+    "size": 90876
+  }
+}

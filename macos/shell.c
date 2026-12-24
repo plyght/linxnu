@@ -97,7 +97,7 @@ static long vectors(const word *r) {
     return total;
 }
 
-#if defined(PLAN) && !defined(SESSION)
+#if defined(PLAN) && (!defined(SESSION) || defined(LINXNU_NIRI_ROOT))
 static long pipe_action(const word *r) {
     if (r[3] != 8) return -22;
     if (r[0] != 13) return -38;
@@ -125,10 +125,57 @@ static long pipe_action(const word *r) {
 }
 #endif
 
+#ifdef LINXNU_DESKTOP
+static syscall_fn ram_call;
+
+static long metadata(const word *r) {
+    char path[4096];
+    word i = 0;
+    for (; i < sizeof path; ++i) {
+        if (r[1] + i < r[1] || !valid(r[1] + i, 1, 0)) return -14;
+        path[i] = *(const char *)(r[1] + i);
+        if (!path[i]) break;
+    }
+    if (i == sizeof path) return -36;
+    if ((int)r[0] != -100 && path[0] != '/') {
+        if (r[8] == 79 && !i && (r[3] & 0x1000)) {
+            word query[9] = {r[0], r[2], [8] = 80};
+            return ash_syscall(query);
+        }
+        return -38;
+    }
+    long args[6] = {-100, (long)path, (long)r[2], (long)r[3]};
+    if (r[8] == 48 || r[8] == 439) return ram_call(r[8], args);
+    unsigned char data[4096] = {0};
+    word n = r[8] == 78 ? r[3] : r[8] == 79 ? 128 : 256;
+    if (!n || n > sizeof data) return -22;
+    word target = r[8] == 291 ? 4 : 2;
+    if (!valid(r[target], n, 1)) return -14;
+    if (r[8] == 78 && !strcmp(path, "/proc/self/exe")) {
+        size_t length = strlen(glibc_program);
+        if (n > length) n = length;
+        memcpy((void *)r[target], glibc_program, n);
+        return (long)n;
+    }
+    args[target] = (long)data;
+    long rc = ram_call(r[8], args);
+    if (rc < 0) return rc;
+    if (r[8] == 78) {
+        if ((word)rc > n) return -5;
+        n = (word)rc;
+    }
+    memcpy((void *)r[target], data, n);
+    return rc;
+}
+#endif
+
 long ash_syscall(const word *r) {
 #ifdef GLIBC
     long result;
     if (glibc_call(r, &result)) return result;
+#endif
+#ifdef LINXNU_NIRI_ROOT
+    if (r[8] == 134 && r[0] == 13) return pipe_action(r);
 #endif
 #ifdef SESSION
     if (r[8] != 214 && r[8] != 215 && r[8] != 216 && r[8] != 222 && r[8] != 226)
@@ -136,6 +183,10 @@ long ash_syscall(const word *r) {
 #endif
     switch (r[8]) {
 #if defined(PLAN) && !defined(SESSION)
+#ifdef LINXNU_DESKTOP
+    case 48: case 78: case 79: case 291: case 439: return metadata(r);
+    case 46: case 279: return dispatch(r, valid, receive, send_bytes);
+#endif
     case 134: return pipe_action(r);
     case 261: {
         if (r[0] || r[1] != 3 || r[2]) return -38;
@@ -229,6 +280,13 @@ static int run_processes(int channel) {
 static const char *ram_file;
 
 static int supply_file(syscall_fn call) {
+    ram_call = call;
+    const char *dirs[] = {"/usr", "/usr/bin", "/usr/lib", "/tmp"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
+        long args[6] = {-100, (long)dirs[i], 0755};
+        long rc = call(34, args);
+        if (rc && rc != -17) return -1;
+    }
     if (!ram_file) return 0;
     long open_args[6] = {-100, (long)ram_file, 0301, 0600};
     long fd = call(56, open_args);

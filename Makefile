@@ -308,6 +308,7 @@ mac-arch-root: build/arch-index.json arch-packages
 	python3 -B tests/arch_root.py build/arch-root
 	python3 -B tests/runtime.py arch build/arch-root
 	python3 -B tests/thread_root.py build/arch-root
+	python3 -B tests/pipe_root.py build/arch-root
 arm-arch-root: build/ref-root.o build/arch-index.json arch-packages
 	python3 -B loader/compose.py --materialize
 	python3 -B loader/compose.py build/ref-bundle.s --linux > build/ref-bundle.log
@@ -315,6 +316,7 @@ arm-arch-root: build/ref-root.o build/arch-index.json arch-packages
 	python3 -B tests/arch_root.py $(ARM_RUN) build/ref-bundle
 	python3 -B tests/runtime.py arch $(ARM_RUN) build/ref-bundle
 	python3 -B tests/thread_root.py $(ARM_RUN) build/ref-bundle
+	python3 -B tests/pipe_root.py $(ARM_RUN) build/ref-bundle
 
 
 .PHONY: mac-large arm-large
@@ -351,3 +353,40 @@ mac-egl: build/egl-index.json
 	python3 -B wayland/render.py build/egl.s
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMON) gpu/metal.m gpu/bridge.m wayland/window.m build/egl.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/egl-window
 	python3 -B tests/wayland_egl.py native build/egl-reference.bin build/egl-window
+
+DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH)
+DESKTOP_APPS = niri quickshell
+.PHONY: desktop-packages desktop-index desktop-reference mac-desktop arm-desktop
+desktop-packages: | build
+	python3 -B loader/desktop_packages.py
+	python3 -B tests/packages.py
+desktop-index: desktop-packages
+	python3 -B loader/desktop.py --index
+desktop-reference: desktop-packages
+	python3 -B tests/desktop.py reference $(ARM_RUN)
+mac-desktop: build/desktop-index.json desktop-packages
+	@set -e; for name in $(DESKTOP_APPS); do \
+		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \
+		$(MAC_CC) $(DESKTOP_FLAGS) "build/desktop-$$name.s" build/kernel.s -o "build/desktop-$$name"; \
+	done
+	python3 -B tests/desktop.py hosted
+arm-desktop: build/ref-kernel.o build/desktop-index.json desktop-packages
+	@set -e; for name in $(DESKTOP_APPS); do \
+		python3 -B loader/desktop.py "$$name" --linux > "build/desktop-$$name.log"; \
+		$(ARM_CC) $(DESKTOP_FLAGS) "build/desktop-$$name.s" $(ARM_KERNEL) $$(tail -1 "build/desktop-$$name.log") -o "build/desktop-$$name"; \
+	done
+	python3 -B tests/desktop.py hosted $(ARM_RUN)
+
+.PHONY: niri-images mac-niri-root arm-niri-root
+niri-images: arch-packages desktop-packages
+	python3 -B loader/compose.py --niri --images
+mac-niri-root: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
+	python3 -B loader/compose.py --niri --materialize
+	python3 -B loader/compose.py --niri build/niri-root.s
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/niri-root.s build/root.s -o build/niri-root
+	python3 -B tests/niri_root.py build/niri-root
+arm-niri-root: build/ref-root.o build/arch-index.json build/desktop-index.json arch-packages desktop-packages
+	python3 -B loader/compose.py --niri --materialize
+	python3 -B loader/compose.py --niri build/ref-niri-root.s --linux > build/ref-niri-root.log
+	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-niri-root.s build/ref-root.o $$(tail -1 build/ref-niri-root.log) -o build/ref-niri-root
+	python3 -B tests/niri_root.py $(ARM_RUN) build/ref-niri-root

@@ -345,3 +345,61 @@ jobs:
         run: |
           test "$(uname -m)" = aarch64
           make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch arm-threads ARM_RUN= CC=gcc
+  desktop-index:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu gnupg qemu-user liblzo2-2 e2fsprogs
+      - name: Verify signed packages and run the original Arch desktop tools
+        run: |
+          . tools/fixtures.sh
+          make desktop-reference desktop-index niri-images
+      - uses: actions/upload-artifact@v6
+        with:
+          name: desktop-index
+          path: |
+            build/desktop-index.json
+            build/niri-roots/*.json
+          retention-days: 1
+  desktop:
+    needs: [desktop-index, el1, programs, linux-root]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: desktop-index
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: darwin-assembly
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: program-data
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: root-data
+          path: build
+      - name: Run Niri validation and Quickshell startup on Apple silicon
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          make mac-desktop mac-niri-root
+      - name: Repeat the adapted desktop commands on ARM Linux
+        if: runner.os == 'Linux'
+        run: |
+          test "$(uname -m)" = aarch64
+          make -o build/kernel.s -o build/root.s arm-desktop arm-niri-root ARM_RUN= CC=gcc
