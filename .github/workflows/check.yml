@@ -160,7 +160,7 @@ jobs:
       - name: Check 4 KiB and 16 KiB filesystems with the Alpine release
         run: |
           . tools/fixtures.sh
-          make root-index root-images
+          make root-index root-images large-images
       - name: Build the read-only Linux library with 16 KiB pages
         run: |
           make linux-root
@@ -200,7 +200,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-root
+          make mac-large
       - name: Launch Arch Bash and four other programs from one read-only root
         if: runner.os == 'macOS'
         run: make mac-arch-root
@@ -208,7 +208,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/root.s arm-root arm-arch-root ARM_RUN= CC=gcc
+          make -o build/root.s arm-large arm-arch-root ARM_RUN= CC=gcc
   darwin-smoke:
     needs: [el1, ash, storage]
     runs-on: macos-15

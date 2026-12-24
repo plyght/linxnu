@@ -39,6 +39,10 @@ int linux_partition(const struct volume_source *, unsigned int, const unsigned c
 int ext4_clean(const unsigned char *, volume_word);
 
 #ifdef LINXNU_ROOT
-enum { ROOT_IMAGE_BYTES = 128 << 20 };
+static inline int root_size_valid(volume_word bytes) {
+    _Static_assert(sizeof(volume_word) == 8, "Root images require 64-bit offsets");
+    return bytes >= (128ul << 20) && bytes <= (2ul << 40) && !(bytes % 4096);
+}
+
 int mount_linux_root(enum volume_format);
 #endif

@@ -1,4 +1,7 @@
 #include "btrfs.h"
+#ifdef LINXNU_ROOT
+#include "../core/volume.h"
+#endif
 
 enum {
     FSID = 32, BYTENR = 48, FLAGS = 56, MAGIC = 64, GENERATION = 72,
@@ -34,22 +37,25 @@ static int checksum(const unsigned char *p) {
     return le(p, 4) == ~crc;
 }
 
-static int tree_address(unsigned long offset) {
-    return offset && !(offset % 4096) && offset <= BTRFS_SAMPLE_BYTES - 16384;
+static int tree_address(unsigned long offset, unsigned long bytes) {
+    return offset && !(offset % 4096) && offset <= bytes - 16384;
 }
 
-int btrfs_sample(const unsigned char *primary, const unsigned char *mirror, unsigned long bytes) {
-    if (!primary || !mirror || bytes != BTRFS_SAMPLE_BYTES) return 0;
-    if (le(primary + BYTENR, 8) != BTRFS_PRIMARY || le(mirror + BYTENR, 8) != BTRFS_MIRROR ||
-        !equal(primary + FSID, mirror + FSID, 16) ||
-        !equal(primary + FLAGS, mirror + FLAGS, BTRFS_SUPER_SIZE - FLAGS)) return 0;
-    if (le(primary + CSUM_TYPE, 2) || !checksum(primary) || !checksum(mirror)) return 0;
+static int valid_mirror(const unsigned char *primary, const unsigned char *mirror,
+                        unsigned long offset) {
+    return le(mirror + BYTENR, 8) == offset && equal(primary + FSID, mirror + FSID, 16) &&
+           equal(primary + FLAGS, mirror + FLAGS, BTRFS_SUPER_SIZE - FLAGS) && checksum(mirror);
+}
+
+static int valid_primary(const unsigned char *primary, unsigned long bytes) {
+    if (le(primary + BYTENR, 8) != BTRFS_PRIMARY || le(primary + CSUM_TYPE, 2) ||
+        !checksum(primary)) return 0;
     static const unsigned char zero[16];
     unsigned long features = le(primary + INCOMPAT, 8);
     unsigned long sector = le(primary + SECTOR, 4);
     unsigned long optional = ZSTD;
 #ifdef LINXNU_ROOT
-    if ((sector != 4096 && sector != 16384) ||
+    if ((sector != 4096 && sector != 16384) || bytes % sector ||
         le(primary + ROOT, 8) % sector || le(primary + CHUNK_ROOT, 8) % sector) return 0;
     optional |= DEFAULT_SUBVOL;
 #else
@@ -58,7 +64,8 @@ int btrfs_sample(const unsigned char *primary, const unsigned char *mirror, unsi
     return equal(primary + MAGIC, (const unsigned char *)"_BHRfS_M", 8) &&
            le(primary + FLAGS, 8) == WRITTEN && le(primary + GENERATION, 8) &&
            le(primary + ROOT, 8) != le(primary + CHUNK_ROOT, 8) &&
-           tree_address(le(primary + ROOT, 8)) && tree_address(le(primary + CHUNK_ROOT, 8)) &&
+           tree_address(le(primary + ROOT, 8), bytes) &&
+           tree_address(le(primary + CHUNK_ROOT, 8), bytes) &&
            !le(primary + LOG_ROOT, 8) && !le(primary + LOG_TRANSID, 8) && !primary[LOG_LEVEL] &&
            le(primary + TOTAL, 8) == bytes && le(primary + USED, 8) <= bytes &&
            le(primary + DEVICES, 8) == 1 && le(primary + DEVICE_ID, 8) == 1 &&
@@ -71,3 +78,25 @@ int btrfs_sample(const unsigned char *primary, const unsigned char *mirror, unsi
            !le(primary + COMPAT, 8) && le(primary + COMPAT_RO, 8) == FREE_SPACE_TREE &&
            (features & ~optional) == BASE_FEATURES;
 }
+
+#ifdef LINXNU_ROOT
+int btrfs_root(const unsigned char *primary, const struct volume_source *source) {
+    if (!primary || !source || !source->read || !root_size_valid(source->length) ||
+        !valid_primary(primary, source->length)) return 0;
+    unsigned char mirror[BTRFS_SUPER_SIZE];
+    const unsigned long positions[] = {BTRFS_MIRROR, 256ul << 30};
+    for (unsigned i = 0; i < sizeof positions / sizeof *positions; i++) {
+        unsigned long pos = positions[i];
+        if (pos >= source->length) continue;
+        if (sizeof mirror > source->length - pos ||
+            source->read(source->context, pos, mirror, sizeof mirror) ||
+            !valid_mirror(primary, mirror, pos)) return 0;
+    }
+    return 1;
+}
+#else
+int btrfs_sample(const unsigned char *primary, const unsigned char *mirror, unsigned long bytes) {
+    return primary && mirror && bytes == BTRFS_SAMPLE_BYTES && valid_primary(primary, bytes) &&
+           valid_mirror(primary, mirror, BTRFS_MIRROR);
+}
+#endif

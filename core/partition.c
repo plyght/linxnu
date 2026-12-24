@@ -112,7 +112,7 @@ int ext4_clean(const byte *sb, word length) {
         le32(sb + 0x38) != 0x0001ef53u) return 0;
     unsigned int shift = le32(sb + 0x18);
 #ifdef LINXNU_ROOT
-    if (length != ROOT_IMAGE_BYTES || shift > 4) return 0;
+    if (!root_size_valid(length) || shift > 4) return 0;
 #else
     if (shift != 2) return 0;
 #endif

@@ -82,12 +82,12 @@ static int read_at(void *context, word pos, void *dst, word n) {
 }
 
 static enum volume_format detect(struct file *file) {
-    unsigned char primary[BTRFS_SUPER_SIZE], mirror[BTRFS_SUPER_SIZE];
+    unsigned char primary[BTRFS_SUPER_SIZE];
     if (read_at(file, 0, primary, sizeof primary)) return VOLUME_UNKNOWN;
     if (!memcmp(primary, "LUKS\xba\xbe", 6)) return VOLUME_UNKNOWN;
 #ifdef LINXNU_ROOT
     static const unsigned char boot[1024];
-    if (file->size != ROOT_IMAGE_BYTES || memcmp(primary, boot, sizeof boot)) return VOLUME_UNKNOWN;
+    if (!root_size_valid(file->size) || memcmp(primary, boot, sizeof boot)) return VOLUME_UNKNOWN;
 #endif
     int ext4 = ext4_clean(primary + 1024, file->size);
 #ifdef LINXNU_DURABILITY
@@ -101,8 +101,14 @@ static enum volume_format detect(struct file *file) {
 #endif
     if (read_at(file, BTRFS_PRIMARY, primary, sizeof primary)) return VOLUME_UNKNOWN;
     if (memcmp(primary + 64, "_BHRfS_M", 8)) return ext4 ? VOLUME_EXT4 : VOLUME_UNKNOWN;
+#ifdef LINXNU_ROOT
+    struct volume_source source = {.read = read_at, .context = file, .length = file->size};
+    if (ext4 || !btrfs_root(primary, &source)) return VOLUME_UNKNOWN;
+#else
+    unsigned char mirror[BTRFS_SUPER_SIZE];
     if (ext4 || read_at(file, BTRFS_MIRROR, mirror, sizeof mirror) ||
         !btrfs_sample(primary, mirror, file->size)) return VOLUME_UNKNOWN;
+#endif
     return VOLUME_BTRFS;
 }
 
@@ -116,6 +122,9 @@ static int select_volume(struct file *file) {
     struct volume_source disk = {.read = read_at, .context = file, .length = file->size};
     struct volume_range area;
     if (!linux_partition(&disk, sector, fixture_id, &area)) return 0;
+#ifdef LINXNU_ROOT
+    if (area.start > file->size || area.length > file->size - area.start) return 0;
+#endif
     file->offset = area.start;
     file->size = area.length;
     return 1;

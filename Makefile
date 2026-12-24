@@ -230,7 +230,7 @@ mac-wayland:
 include tools/arm-tests.mk
 
 ROOT_LKL ?= $(CURDIR)/vendor/linux-root
-.PHONY: root-images root-index mac-root arm-root linux-root
+.PHONY: root-images root-index large-images mac-root arm-root linux-root
 linux-root:
 	bash tools/build-linux.sh "$(ROOT_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" root
 build/root-host.o: core/host.c core/host.h $(ROOT_LKL)/lkl.o | build
@@ -238,6 +238,9 @@ build/root-host.o: core/host.c core/host.h $(ROOT_LKL)/lkl.o | build
 root-images: | build
 	sh tools/roots.sh
 	python3 -B tools/roots.py --images
+large-images: | build
+	sh tools/roots.sh
+	python3 -B tools/large.py --images
 root-index: | build
 	sh tools/roots.sh
 	python3 -B tools/roots.py --index
@@ -305,3 +308,10 @@ arm-arch-root: build/ref-root.o build/arch-index.json arch-packages
 	python3 -B loader/compose.py build/ref-bundle.s --linux > build/ref-bundle.log
 	$(ARM_CC) $(BUNDLE_SH) build/ref-bundle.s build/ref-root.o $$(tail -1 build/ref-bundle.log) -o build/ref-bundle
 	python3 -B tests/arch_root.py $(ARM_RUN) build/ref-bundle
+
+
+.PHONY: mac-large arm-large
+mac-large: mac-root
+	python3 -B tests/large.py --small build/root-shell
+arm-large: arm-root
+	python3 -B tests/large.py $(ARM_RUN) build/ref-root
