@@ -39,3 +39,10 @@ build/payload.elf: build/host.o build/switch.o build/gate.o build/payload.o $(LK
 	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
 build/kernel.s: build/payload.elf tools/macho.py
 	python3 tools/macho.py $< $@
+
+.PHONY: mac-check mac-display
+mac-check: | build
+	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
+	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
+mac-display: mac-check
+	xcrun clang -arch arm64 -mmacosx-version-min=14.0 build/display.o build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/display

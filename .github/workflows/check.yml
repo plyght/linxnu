@@ -14,7 +14,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           make check
-          xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
+          make mac-check
           file build/gate-mac.o
   el1:
     runs-on: ubuntu-24.04
@@ -49,3 +49,4 @@ jobs:
           test "$(uname -m)" = arm64
           xcrun clang -arch arm64 -O2 macos/smoke.c build/kernel.s -o build/smoke
           python3 -c "import subprocess; subprocess.run(['build/smoke'], check=True, timeout=45)"
+          make mac-display
