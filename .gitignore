@@ -2,3 +2,9 @@
 /build/
 __pycache__/
 .DS_Store
+/experiments/blood/.blood/
+/experiments/blood/*.ll/
+/experiments/blood/*.o
+/experiments/blood/*.a
+/experiments/blood/blood_gate.h
+/experiments/blood/driver

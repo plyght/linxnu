@@ -1,0 +1,11 @@
+namespace gateprobe
+@export("gate_allowed")
+pub fn gate_allowed(nr: u64) -> i32 {
+    if nr == 160 || nr == 172 { 1 } else { 0 }
+}
+test "full register width" {
+    assert gate_allowed(160) == 1
+    assert gate_allowed(172) == 1
+    assert gate_allowed(4294967468) == 0
+}
+pub fn main() { assert gate_allowed(172) == 1 }

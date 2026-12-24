@@ -1,0 +1,48 @@
+namespace gateprobe
+
+// One future reusable IOSurface slot. A completion for an older frame
+// cannot release the slot held by a newer submission.
+@derive(Copy, Eq)
+priv enum Slot { Free, Producer, Ready, GPU { serial: u64 } }
+@derive(Copy)
+priv enum Event { Acquire, Publish, Drop, Submit, Complete { serial: u64 } }
+
+priv fn step(s: Slot, event: Event, next: u64) -> Slot {
+    match event {
+        .Acquire if s is .Free => .Producer,
+        .Publish if s is .Producer => .Ready,
+        .Drop if s is .Ready => .Free,
+        .Submit if s is .Ready => .GPU { serial: next },
+        .Complete { serial } if s == Slot.GPU { serial } => .Free,
+        _ => s,
+    }
+}
+
+priv fn explore(s: Slot, next: u64, depth: u64) -> u64 needs { std.test.Asserts } {
+    if depth == 0 { return 1 }
+    let cases: [Event; 6] = [.Acquire, .Publish, .Drop, .Submit,
+        .Complete { serial: next - 1 }, .Complete { serial: next - 2 }]
+    let paths = 0u64
+    for ev in cases {
+        let after = step(s, ev, next)
+        if s is .GPU { serial } {
+            assert serial == next - 1
+            if ev is .Complete { serial: done } {
+                if done == serial { assert after is .Free } else { assert after == s }
+            } else {
+                assert after == s
+            }
+        }
+        let ticket = next
+        if s is .Ready && ev is .Submit {
+            assert after == Slot.GPU { serial: next }
+            ticket += 1
+        }
+        paths += explore(after, ticket, depth - 1)
+    }
+    paths
+}
+
+test "reject early reuse and late completions across two frames" {
+    assert explore(.Free, 2, 8) == 1679616
+}

@@ -1,14 +1,55 @@
 # linxnu
 
-ARM64 cooperative Linux kernel research. Experimental, pre-alpha, **not a macOS installer**.
+A research prototype for running Linux cooperatively alongside XNU on Apple silicon. Inspired by [xnulinux](https://github.com/AFK-surf/xnulinux).
 
-The lab starts a real, pinned [Linux Kernel Library](https://github.com/lkl/linux) build and a small test host at EL1. An EL0 probe uses Linux system calls. The board model runs under QEMU TCG with EL2 disabled. This is a test fixture for the kernel port. It cannot launch a desktop on macOS. There is no access to physical storage.
+**This cannot boot an installed Linux desktop.** Two experiments work independently. Neither touches a physical partition or changes macOS boot policy.
 
-On Linux with GCC for AArch64, GNU binutils, make, Git, flex, bison, bc, libelf and OpenSSL development headers, Python 3 and qemu-system-aarch64, run:
+| Experiment | What runs | Evidence |
+| --- | --- | --- |
+| ARM64 EL1 lab | A freestanding test host and Linux 6.18 LKL at EL1. A static ARM64 ELF at EL0 calls Linux, checks errors and creates, writes, reads and removes a file in Linux ramfs. | [Boot test](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964529) |
+| Apple silicon macOS | The same Linux core in a normal arm64 process at EL0, using a native Mach-O build. It starts, handles getpid and uname, and halts. | [Native test and display link step](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159114352250) |
+| XNU interface | A small call gate compiles for arm64e. A source adapter is tested with substitute thread and register types. No XNU kernel is modified or built. | [Native tests](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964835) |
+| Display | AppKit fullscreen window, display link, BGRA IOSurface import and Metal blit. Shows a Mac-rendered transcript of the native Linux kernel test. | Built and linked in CI. No on-panel test or Linux graphics acceleration yet. |
+
+The lab uses QEMU **only as an ARM board simulator** on x86, with software CPU emulation and EL2 disabled. Its host owns the board, exception vectors and page tables. The macOS test uses neither QEMU nor a VM. The missing step is a safe XNU-hosted Linux architecture port. There is no SMP, general process loader, desktop session, physical root, GPU command bridge or dynamic resource manager. No benchmark here estimates M5 performance.
+
+Read the [feasibility study and engineering plan](docs/architecture.md) for the host, Aurora driver reuse, partition integrity and performance criteria. The [Blood assessment](docs/blood.md) includes a working C comparison and a bounded display buffer test.
+
+## Build the lab
+
+On a Linux development machine with GNU make, Git, a C compiler, AArch64 GCC and binutils, flex, bison, bc, libelf and OpenSSL development headers, Python 3 and qemu-system-aarch64, run
 
 ```sh
 make linux
 make test
+make build/kernel.s
 ```
 
-`make check` runs the native gate tests on Linux or macOS.
+The first command fetches the [pinned LKL tree](https://github.com/lkl/linux/tree/276e63de237518350ec16a2773e138a2d1dd3ff2) in vendor/linux. Use a fresh checkout. No system kernel installation occurs. The second command validates the call gate, ELF bounds, thread isolation policy, EL0 file round trip and clean shutdown. The final command emits Darwin assembly for the unprivileged smoke test. Use the matching assembly with the same source revision. Only build trusted code.
+
+## Run the Mac experiment
+
+Use Apple silicon, macOS 14 or later, and Xcode command line tools. Put the generated file at `build/kernel.s` in this checkout. It can also be obtained from the short-lived `darwin-assembly` artifact of a successful [workflow run](https://github.com/plyght/linxnu/actions/workflows/check.yml) for the matching revision. In a fresh checkout with GitHub CLI, `gh run download RUN_ID -n darwin-assembly -D build` extracts it. The CI assembly comes from the same build recipe above.
+
+```sh
+make check
+xcrun clang -arch arm64 -O2 macos/smoke.c build/kernel.s -o build/smoke
+./build/smoke
+make mac-display
+./build/display
+```
+
+The smoke test exits after Linux shuts down. The console window remains open for inspection. Press Q or Esc to close. The display requires a Metal device. The Linux message about an unavailable initial console is expected because LKL has no real tty here. This trusted test build has no Linux kernel memory protection. Do not load untrusted code, run with sudo, supply a partition or use the lab image as a boot kernel.
+
+`sh tools/inventory.sh` optionally prints local version, page size and platform information on macOS, or basic filesystem and session information on Linux. It makes no disk changes and sends no data.
+
+## Source layout
+
+- `core/` implements cooperative fibers, a bounded arena, timer delivery at yield points and a narrow syscall gate.
+- `lab/` implements the ARM64 test board, static ELF loader, trusted test program and restricted RAM filesystem calls.
+- `macos/` contains the unprivileged ABI test and console display.
+- `tools/macho.py` converts the two-section smoke build to assembly for the Darwin linker. Its accepted relocations and section layout are specific to this build.
+- `xnu/svc.h` is a development integration boundary. It is not installed, enrolled or wired to a live trap handler.
+- `experiments/blood/` contains optional offline tests. The main build has no Blood dependency.
+
+The research code is provided under [GPL-2.0-only](LICENSE). Linux is built separately from the pinned upstream sources. No Apple binaries or proprietary drivers are distributed. Combining XNU and Linux code for distribution would need separate licensing review.

@@ -1,0 +1,5 @@
+Package {
+    name: "gateprobe"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["gate_allowed"] }
+}
