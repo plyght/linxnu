@@ -31,7 +31,9 @@ The [M5 Pro board is T6050](https://github.com/aurora-silicon/hardware-validatio
 
 ## One physical installation
 
-The intended end state uses the same Linux partition in both boot modes. There is no overlay, mirror or write-back merge. This build has block support disabled and cannot open a disk. File tests use Linux ramfs.
+The intended end state uses the same Linux partition in both boot modes. There is no overlay, mirror or write-back merge. The regular build has block support disabled and uses ramfs. A separate [storage test](../lab/ext4.c) mounts an embedded ext4 fixture on a Linux RAM disk. Neither build opens a physical disk.
+
+Keep macOS Full Security and SIP enabled. [Apple documents Reduced Security for third-party kernel extensions](https://support.apple.com/guide/mac-help/mchl768f7291/mac). The user-space approach does not require a kext. [FSKit](https://developer.apple.com/documentation/fskit) offers a file system extension that receives [partition access through a system service](https://developer.apple.com/documentation/fskit/fsblockdeviceresource). That is a possible route for a file system implementation. It does not grant a normal app a raw disk descriptor or establish access to an internal Aurora partition. The inventory only reads partition metadata.
 
 Before any physical write support, validate the following on disposable filesystems and a separate development machine.
 

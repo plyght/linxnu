@@ -9,6 +9,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 | Experiment | What runs | Evidence |
 | --- | --- | --- |
 | Mac shell | A separate ARM64 build of BusyBox ash runs as part of a native process. Its Linux file operations use LKL. | [Build adapter](tools/ash.py) and [shell regression](tests/native_shell.py) |
+| Read-only storage | A separate build runs the Mac shell in the `etc` directory of a disposable ext4 filesystem. | [Linux storage test](lab/ext4.c) and [shell assertions](tests/ext4.py) |
 | Board shell | The ARM board runs an unchanged Debian arm64 BusyBox executable at EL0. The shell can run builtins and source scripts from Linux ramfs. | [Loader](lab/image.c) and [shell tests](tests/terminal.py) |
 | Peer CPU and page handoff | Two EL1 images with separate Linux instances exchange an emulated ARM CPU and one 16 KiB page. Both can refuse. The two injected stalls leave the resources unavailable. | [Board tests](tests/peers.py) |
 | Native peer protocol | Two Mac processes negotiate use of a shared scratch page while XNU retains scheduling control. | [Mac test](macos/peers.c) |
@@ -89,6 +90,14 @@ The smoke test exits after Linux shuts down. The transcript window opened by `./
 `sh tools/inventory.sh` optionally prints local version, page size and platform information on macOS, or basic filesystem and session information on Linux. It makes no disk changes and sends no data.
 
 For a separate optional check on macOS, run `python3 tools/storage.py`. It asks `diskutil list` for internal physical disks and prints counts of recognized Linux partition types. It omits disk names, identifiers, labels and sizes. The partition type is a hint. It cannot tell us whether Aurora uses ext4, Btrfs or encryption. The check never mounts a volume or reads files from it.
+
+## Test a disposable ext4 filesystem
+
+On Linux with the lab toolchain and e2fsprogs, run `make linux-storage` followed by `make build/storage.s build/sample.ext4 build/ash.s`. This uses a separate LKL tree with ext4 and one Linux RAM disk. The regular kernel tests still use the smaller configuration with block support disabled. The [image generator](tools/ext4.py) uses a new temporary directory, `mke2fs` and a read-only `e2fsck` check. It never mounts a host volume.
+
+On the Apple silicon runner, `make mac-storage` links the generated assembly and the 16 MiB sample into a dedicated test executable. Only use the generated fixture. It accepts no disk path. Linux copies that fixture to its RAM disk, sets block-level read-only mode, checks the flag, and mounts ext4 read-only with journal replay disabled. It verifies a file under `/etc` and all 65,537 bytes of a file under `/usr/lib/linxnu`. The shell reads `os-release`, tries to overwrite it and create another file, then reads it again. Linux unmounts the filesystem and checks the entire RAM disk against the original bytes.
+
+This copy is confined to a test fixture. The intended physical storage path still requires direct, bounded access to an exclusively claimed partition. No device access or mount of the user's installation is implemented. The test does not identify the filesystem, encryption, subvolumes or boot requirements of an installed distribution.
 
 ## Source layout
 

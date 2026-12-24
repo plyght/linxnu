@@ -120,3 +120,20 @@ mac-console: mac-display mac-shell
 	python3 -c "import subprocess; subprocess.run(['build/display', '--shell-check'], check=True, timeout=45)"
 try-mac: mac-console
 	./build/display --shell
+
+STORAGE_LKL ?= $(CURDIR)/vendor/linux-storage
+.PHONY: linux-storage mac-storage
+linux-storage:
+	bash tools/build-linux.sh "$(STORAGE_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" storage
+build/sample.ext4: tools/ext4.py | build
+	python3 tools/ext4.py
+build/storage-host.o: core/host.c core/host.h $(STORAGE_LKL)/lkl.o | build
+	$(CC) $(CFLAGS) -I$(STORAGE_LKL)/arch/lkl/include/uapi -c $< -o $@
+build/ext4.o: macos/port.h
+build/storage.elf: build/storage-host.o build/switch.o build/stream.o build/ext4.o $(STORAGE_LKL)/lkl.o macos/payload.ld
+	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
+build/storage.s: build/storage.elf tools/macho.py
+	python3 tools/macho.py $< $@ --ext4
+mac-storage:
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/ash_entry.S macos/storage.c macos/sample.S build/ash.s build/storage.s -o build/storage-test
+	python3 tests/ext4.py build/storage-test

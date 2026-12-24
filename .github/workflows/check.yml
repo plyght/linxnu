@@ -54,8 +54,28 @@ jobs:
           name: darwin-assembly
           path: build/kernel.s
           retention-days: 1
+  storage:
+    runs-on: ubuntu-24.04
+    env:
+      KBUILD_BUILD_USER: linxnu
+      KBUILD_BUILD_HOST: ci
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu e2fsprogs flex bison bc libelf-dev libssl-dev
+      - run: make linux-storage
+      - run: make build/storage.s build/sample.ext4
+      - uses: actions/upload-artifact@v6
+        with:
+          name: storage-sample
+          path: |
+            build/storage.s
+            build/sample.ext4
+          retention-days: 1
   darwin-smoke:
-    needs: [el1, ash]
+    needs: [el1, ash, storage]
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -70,6 +90,10 @@ jobs:
         with:
           name: shell-assembly
           path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: storage-sample
+          path: build
       - name: Link and run the hosted Linux kernel in a normal arm64 test process
         run: |
           test "$(uname -m)" = arm64
@@ -77,3 +101,4 @@ jobs:
           python3 -c "import subprocess; subprocess.run(['build/smoke'], check=True, timeout=45)"
           make mac-peers
           make mac-console
+          make mac-storage

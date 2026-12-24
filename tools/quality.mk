@@ -13,7 +13,7 @@ lint:
 	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py
 
 typecheck:
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
 quality: format-check lint typecheck check

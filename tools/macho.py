@@ -15,7 +15,7 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def emit(image, out):
+def emit(image, out, symbol="linxnu_run"):
     def at(fmt, offset):
         return struct.unpack_from("<"+fmt, image, offset)
 
@@ -38,7 +38,7 @@ def emit(image, out):
             "extra executable code")
     strings = buf(sections[".strtab"])
     entry, = [sym[4] for sym in struct.iter_unpack("<IBBHQQ",buf(sections[".symtab"]))
-              if string(strings, sym[0]) == "linxnu_run"]
+              if string(strings, sym[0]) == symbol]
     text, data = sections[".text"], sections[".data"]
     for s in (text, data):
         require(s[3] % 16384 == 0 and s[5] % 4 == 0, "section alignment")
@@ -86,7 +86,7 @@ def emit(image, out):
                 print(".long "+",".join(hex(x) for x, in words),file=out)
             cursor=end
             if pc==entry:
-                print(".globl _linxnu_run\n_linxnu_run:",file=out)
+                print(f".globl _{symbol}\n_{symbol}:",file=out)
             if pc in refs:
                 size, directive=refs[pc]
                 print(directive,file=out)
@@ -100,5 +100,6 @@ def emit(image, out):
 
 
 if __name__ == "__main__":
+    require(sys.argv[3:] in ([], ["--ext4"]), "unknown build target")
     with open(sys.argv[2],"w") as output:
-        emit(Path(sys.argv[1]).read_bytes(),output)
+        emit(Path(sys.argv[1]).read_bytes(), output, "linxnu_ext4" if len(sys.argv) == 4 else "linxnu_run")
