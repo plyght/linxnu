@@ -327,8 +327,9 @@ arm-large: arm-root
 
 THREADS_HOST = -pthread threads/host.c threads/runtime.c threads/entry.S macos/address.c
 .PHONY: thread-fixture arm-threads mac-threads
+GUEST_CC = $(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fstack-protector-strong -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none
 thread-fixture: arch-packages
-	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fstack-protector-strong -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none threads/guest.c -o build/thread-guest.elf
+	$(GUEST_CC) threads/guest.c -o build/thread-guest.elf
 	python3 -B threads/emit.py --prepare
 	python3 -B tests/threads.py --reference $(ARM_RUN)
 arm-threads: build/arch-index.json arch-packages
@@ -354,7 +355,29 @@ mac-egl: build/egl-index.json
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMON) gpu/metal.m gpu/bridge.m wayland/window.m build/egl.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/egl-window
 	python3 -B tests/wayland_egl.py native build/egl-reference.bin build/egl-window
 
-DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH)
+DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH) macos/events.c
+MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
+.PHONY: module-packages module-index mac-modules arm-modules
+module-packages: arch-packages
+	python3 -B loader/modules.py --fetch
+module-index: module-packages
+	python3 -B loader/modules.py --index
+	$(GUEST_CC) threads/events_guest.c -o build/events-guest.elf
+	python3 -B threads/emit.py --events --prepare
+	python3 -B tests/modules.py reference $(ARM_RUN)
+mac-modules: build/arch-index.json build/module-index.json module-packages
+	python3 -B loader/modules.py
+	$(MAC_CC) $(MODULE_FLAGS) build/modules.s build/kernel.s -o build/modules-lua
+	python3 -B threads/emit.py --events build/events.s
+	$(MAC_CC) $(MODULE_FLAGS) build/events.s build/kernel.s -o build/events
+	python3 -B tests/modules.py hosted
+arm-modules: build/ref-kernel.o build/arch-index.json build/module-index.json module-packages
+	python3 -B loader/modules.py --linux > build/modules.log
+	$(ARM_CC) $(MODULE_FLAGS) build/modules.s $(ARM_KERNEL) $$(tail -1 build/modules.log) -o build/modules-lua
+	python3 -B threads/emit.py --events build/events.s --linux > build/events.log
+	$(ARM_CC) $(MODULE_FLAGS) build/events.s $(ARM_KERNEL) $$(tail -1 build/events.log) -o build/events
+	python3 -B tests/modules.py hosted $(ARM_RUN)
+
 DESKTOP_APPS = niri quickshell
 .PHONY: desktop-packages desktop-index desktop-reference mac-desktop arm-desktop
 desktop-packages: | build
@@ -390,3 +413,23 @@ arm-niri-root: build/ref-root.o build/arch-index.json build/desktop-index.json a
 	python3 -B loader/compose.py --niri build/ref-niri-root.s --linux > build/ref-niri-root.log
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-niri-root.s build/ref-root.o $$(tail -1 build/ref-niri-root.log) -o build/ref-niri-root
 	python3 -B tests/niri_root.py $(ARM_RUN) build/ref-niri-root
+
+.PHONY: desktop-images mac-desktop-root arm-desktop-root
+desktop-images: arch-packages desktop-packages
+	python3 -B loader/compose.py --desktop --images
+mac-desktop-root: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
+	python3 -B loader/compose.py --desktop --materialize
+	python3 -B loader/compose.py --desktop build/desktop-root.s
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/desktop-root.s build/root.s -o build/desktop-root
+	python3 -B tests/desktop_root.py build/desktop-root
+arm-desktop-root: build/ref-root.o build/arch-index.json build/desktop-index.json arch-packages desktop-packages
+	python3 -B loader/compose.py --desktop --materialize
+	python3 -B loader/compose.py --desktop build/ref-desktop-root.s --linux > build/ref-desktop-root.log
+	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
+	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
+
+.PHONY: arm-nested
+arm-nested: desktop-packages build/wayland-check
+	sh wayland/fetch.sh
+	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -fPIC -fvisibility=hidden -shared -pthread -DWAYLAND_EGL -DPACKAGED_WAYLAND wayland/egl.c wayland/server.c wayland/nested.c build/desktop/usr/lib/libwayland-client.so.0 -Wl,-soname,libEGL.so.1,-z,defs,-z,now,-z,relro -ldl -o build/nested-egl.so
+	python3 -B tests/nested.py $(ARM_RUN)

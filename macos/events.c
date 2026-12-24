@@ -1,0 +1,862 @@
+#define _GNU_SOURCE
+#include "events.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef unsigned long word;
+enum {
+    FIRST = 64, LIMIT = 256, COUNT = LIMIT - FIRST, WATCHES = 1024, VECTORS = 64,
+    NB = 2048, CE = 524288, IN = 1, OUT = 4, ERR = 8, HUP = 16, NVAL = 32, RDHUP = 8192,
+    ONCE = 1u << 30, TASKS = IN | OUT | RDHUP | ERR | HUP,
+    NS = 1000000000, MS = 1000000
+};
+
+static const uint32_t EDGE = 1u << 31;
+
+enum kind { FREE, COUNTER, TIMER, SIGNALS, QUEUE, READER, WRITER };
+
+struct event {
+    uint32_t flags, padding;
+    uint64_t data;
+};
+
+struct object {
+    enum kind kind;
+    int refs, flags, handle, semaphore, monotonic, cursor;
+    uint64_t value, deadline, interval, mask;
+};
+
+struct slot {
+    struct object *obj;
+    int cloexec;
+    word generation;
+};
+
+struct watch {
+    struct object *queue, *target;
+    int fd, disabled;
+    uint32_t seen;
+    struct event event;
+};
+
+struct survey {
+    struct pollfd fds[COUNT + 1];
+    nfds_t count;
+    uint64_t until;
+    uint32_t bits[COUNT];
+    int scanned[COUNT];
+};
+
+struct request {
+    struct iovec vec[VECTORS];
+    int count;
+    word total;
+};
+
+struct linux_time {
+    int64_t sec, nsec;
+};
+
+struct signal_info {
+    uint32_t signo, error, code, pid;
+    unsigned char rest[112];
+};
+
+_Static_assert(sizeof(struct event) == 16 && sizeof(struct pollfd) == 8 &&
+               sizeof(struct iovec) == 16 && sizeof(struct signal_info) == 128,
+               "AArch64 events");
+
+static struct slot slots[COUNT];
+static struct object objects[COUNT];
+static struct watch watches[WATCHES];
+static word generation;
+static pthread_mutex_t signal_lock = PTHREAD_MUTEX_INITIALIZER;
+static int channel[2] = {-1, -1};
+static uint64_t posted, pending;
+
+static long failure(int error) {
+    switch (error) {
+    case EBADF: return -9;
+    case EINTR: return -4;
+    case EINVAL: return -22;
+    case EAGAIN: return -11;
+    case EMFILE: case ENFILE: return -24;
+    case ENOMEM: return -12;
+    case EPIPE: return -32;
+    case ECONNRESET: return -104;
+    default: return -5;
+    }
+}
+
+static int configure(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) || fcntl(fd, F_SETFD, FD_CLOEXEC);
+}
+
+static void close_pair(int *pair) {
+    close(pair[0]);
+    close(pair[1]);
+    pair[0] = pair[1] = -1;
+}
+
+int desktop_events_start(void) {
+    pthread_mutex_lock(&signal_lock);
+    int ready = channel[0] < 0 && !pipe(channel);
+    if (ready && (configure(channel[0]) || configure(channel[1]))) {
+        close_pair(channel);
+        ready = 0;
+    }
+    pthread_mutex_unlock(&signal_lock);
+    return ready;
+}
+
+void desktop_events_reset(void) {
+    for (int i = 0; i < COUNT; ++i)
+        if (objects[i].kind != FREE && objects[i].handle >= 0) close(objects[i].handle);
+    memset(objects, 0, sizeof objects);
+    memset(slots, 0, sizeof slots);
+    memset(watches, 0, sizeof watches);
+    generation = 0;
+    pthread_mutex_lock(&signal_lock);
+    if (channel[0] >= 0) close_pair(channel);
+    pending = posted = 0;
+    pthread_mutex_unlock(&signal_lock);
+}
+
+static int allowed_signal(int number) {
+    return number > 0 && number <= 64 && number != 9 && number != 19;
+}
+
+int desktop_events_signal(int number) {
+    if (!allowed_signal(number)) return 0;
+    pthread_mutex_lock(&signal_lock);
+    int ok = channel[1] >= 0;
+    if (ok && !posted) {
+        unsigned char byte = 1;
+        ssize_t rc;
+        do rc = write(channel[1], &byte, 1); while (rc < 0 && errno == EINTR);
+        ok = rc == 1;
+    }
+    if (ok) posted |= UINT64_C(1) << (number - 1);
+    pthread_mutex_unlock(&signal_lock);
+    return ok;
+}
+
+static void signal_pending(void) {
+    pthread_mutex_lock(&signal_lock);
+    if (posted) {
+        unsigned char byte;
+        ssize_t rc;
+        do rc = read(channel[0], &byte, 1); while (rc < 0 && errno == EINTR);
+        if (rc == 1) {
+            pending |= posted;
+            posted = 0;
+        }
+    }
+    pthread_mutex_unlock(&signal_lock);
+}
+
+static void notify(void) {
+    if (channel[0] >= 0) thread_interrupt_io(channel[0]);
+}
+
+static void refresh(struct object *o, uint32_t bits) {
+    for (int i = 0; i < WATCHES; ++i)
+        if (watches[i].target == o) watches[i].seen &= ~bits;
+    notify();
+}
+
+static int in_range(int fd) {
+    return fd >= FIRST && fd < LIMIT;
+}
+
+static struct object *lookup(int fd) {
+    return in_range(fd) ? slots[fd - FIRST].obj : NULL;
+}
+
+static int reserve_fd(int minimum) {
+    for (int fd = minimum < FIRST ? FIRST : minimum; fd < LIMIT; ++fd)
+        if (!lookup(fd)) return fd;
+    return -24;
+}
+
+static int install(int fd, struct object *o, int flags) {
+    slots[fd - FIRST] = (struct slot){o, !!(flags & CE), ++generation};
+    ++o->refs;
+    return fd;
+}
+
+static int create(enum kind kind, int flags, int handle) {
+    int fd = reserve_fd(FIRST);
+    if (fd < 0) return fd;
+    for (int i = 0; i < COUNT; ++i) {
+        if (objects[i].kind != FREE) continue;
+        objects[i] = (struct object){.kind = kind, .flags = flags & NB, .handle = handle};
+        return install(fd, &objects[i], flags);
+    }
+    return -24;
+}
+
+static void release(int fd) {
+    struct object *o = lookup(fd);
+    slots[fd - FIRST] = (struct slot){0};
+    if (!--o->refs) {
+        if (o->handle >= 0) {
+            thread_interrupt_io(o->handle);
+            close(o->handle);
+        }
+        for (int i = 0; i < WATCHES; ++i) {
+            if (watches[i].queue == o || watches[i].target == o)
+                watches[i] = (struct watch){0};
+        }
+        *o = (struct object){0};
+    }
+    notify();
+}
+
+static int duplicate(struct object *o, int minimum, int flags) {
+    if (minimum < 0 || minimum >= LIMIT) return -22;
+    int fd = reserve_fd(minimum);
+    return fd < 0 ? fd : install(fd, o, flags);
+}
+
+static long control(const word *r, int fd, struct object *o) {
+    struct slot *s = &slots[fd - FIRST];
+    switch ((int)r[1]) {
+    case 0: return duplicate(o, (int)r[2], 0);
+    case 1: return s->cloexec;
+    case 2: s->cloexec = (int)r[2] & 1; return 0;
+    case 3: return o->flags | (o->kind == READER ? 0 : o->kind == WRITER ? 1 : 2);
+    case 4:
+        if (r[2] & ~(word)(NB | 3)) return -22;
+        o->flags = (int)r[2] & NB;
+        notify();
+        return 0;
+    case 1030: return duplicate(o, (int)r[2], CE);
+    default: return -22;
+    }
+}
+
+static int pair_create(int *pair) {
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return (int)failure(errno);
+    int bad = configure(pair[0]) || configure(pair[1]);
+#ifdef __APPLE__
+    int yes = 1;
+    bad = bad || setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes) ||
+          setsockopt(pair[1], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
+#endif
+    if (bad) {
+        int error = errno;
+        close_pair(pair);
+        return (int)failure(error);
+    }
+    return 0;
+}
+
+static long pipe_create(const word *r, thread_range valid) {
+    if (r[1] & ~(word)(NB | CE)) return -22;
+    if (!valid(r[0], 8, 1)) return -14;
+    int pair[2], fds[2], rc = pair_create(pair);
+    if (rc) return rc;
+    fds[0] = create(READER, (int)r[1], pair[0]);
+    if (fds[0] < 0) {
+        close_pair(pair);
+        return fds[0];
+    }
+    fds[1] = create(WRITER, (int)r[1], pair[1]);
+    if (fds[1] < 0) {
+        release(fds[0]);
+        close(pair[1]);
+        return fds[1];
+    }
+    memcpy((void *)r[0], fds, sizeof fds);
+    return 0;
+}
+
+static uint64_t now(int monotonic) {
+    struct timespec stamp;
+    if (clock_gettime(monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &stamp)) return 0;
+    return (uint64_t)stamp.tv_sec * NS + stamp.tv_nsec;
+}
+
+static int from_time(struct linux_time t, uint64_t *n) {
+    if (t.sec < 0 || t.nsec < 0 || t.nsec >= NS ||
+        (uint64_t)t.sec > (INT64_MAX - (uint64_t)t.nsec) / NS) return 0;
+    *n = (uint64_t)t.sec * NS + t.nsec;
+    return 1;
+}
+
+static struct linux_time to_time(uint64_t n) {
+    return (struct linux_time){(int64_t)(n / NS), (int64_t)(n % NS)};
+}
+
+static long relative(thread_range valid, word pointer, uint64_t *until) {
+    if (!pointer) {
+        *until = UINT64_MAX;
+        return 0;
+    }
+    struct linux_time t;
+    uint64_t delta;
+    if (!valid(pointer, sizeof t, 0)) return -14;
+    memcpy(&t, (void *)pointer, sizeof t);
+    if (!from_time(t, &delta)) return -22;
+    *until = now(1) + delta;
+    return 0;
+}
+
+static uint64_t update_timer(struct object *o) {
+    if (!o->deadline) return 0;
+    uint64_t current = now(o->monotonic);
+    if (current >= o->deadline) {
+        uint64_t ticks = 1;
+        if (o->interval) ticks += (current - o->deadline) / o->interval;
+        o->value += ticks;
+        o->deadline = o->interval ? o->deadline + ticks * o->interval : 0;
+    }
+    return o->deadline ? o->deadline - current : 0;
+}
+
+static long timer(const word *r, thread_range valid, struct object *o) {
+    if (o->kind != TIMER) return -22;
+    int set = r[8] == 86;
+    word output = set ? r[3] : r[1];
+    struct linux_time spec[2];
+    uint64_t value = 0, interval = 0;
+    if (set) {
+        if (r[1] & ~1ul) return -22;
+        if (!valid(r[2], sizeof spec, 0)) return -14;
+        memcpy(spec, (void *)r[2], sizeof spec);
+        if (!from_time(spec[0], &interval) || !from_time(spec[1], &value)) return -22;
+        if (value && !r[1]) value += now(o->monotonic);
+    }
+    if (output || !set) {
+        if (!valid(output, sizeof spec, 1)) return -14;
+        spec[0] = to_time(o->interval);
+        spec[1] = to_time(update_timer(o));
+        memcpy((void *)output, spec, sizeof spec);
+    }
+    if (set) {
+        o->interval = interval;
+        o->deadline = value;
+        o->value = 0;
+        refresh(o, IN);
+    }
+    return 0;
+}
+
+static long signal_fd(const word *r, thread_range valid) {
+    if (r[2] != 8 || r[3] & ~(word)(CE | NB)) return -22;
+    if (!valid(r[1], 8, 0)) return -14;
+    uint64_t mask;
+    memcpy(&mask, (void *)r[1], 8);
+    mask &= ~((UINT64_C(1) << 8) | (UINT64_C(1) << 18));
+    int fd = (int)r[0], fresh = fd == -1;
+    if (fresh) {
+        fd = create(SIGNALS, (int)r[3], -1);
+        if (fd < 0) return fd;
+    }
+    struct object *o = lookup(fd);
+    if (!o) return -9;
+    if (o->kind != SIGNALS) return -22;
+    o->mask = mask;
+    refresh(o, IN);
+    return fd;
+}
+
+static long signal_self(const word *r) {
+    if ((int)r[0] != getpid()) return -1;
+    int number = (int)r[1];
+    if (!number) return 0;
+    if (!allowed_signal(number)) return -22;
+    uint64_t bit = UINT64_C(1) << (number - 1);
+    for (int i = 0; i < COUNT; ++i) {
+        if (objects[i].kind == SIGNALS && (objects[i].mask & bit)) {
+            pending |= bit;
+            notify();
+            return 0;
+        }
+    }
+    return -95;
+}
+
+static int depth(struct object *o, int *levels) {
+    int index = (int)(o - objects);
+    if (levels[index]) return levels[index];
+    levels[index] = 6;
+    int deepest = 1;
+    for (int i = 0; i < WATCHES; ++i) {
+        struct watch *w = &watches[i];
+        if (w->queue != o || w->target->kind != QUEUE) continue;
+        int child = depth(w->target, levels);
+        if (child >= 5) return 6;
+        if (child >= deepest) deepest = child + 1;
+    }
+    return levels[index] = deepest;
+}
+
+static int cyclic(void) {
+    int levels[COUNT] = {0};
+    for (int i = 0; i < COUNT; ++i)
+        if (objects[i].kind == QUEUE && depth(&objects[i], levels) > 5) return 1;
+    return 0;
+}
+
+static long epoll_control(const word *r, thread_range valid, struct object *o) {
+    int op = (int)r[1], fd = (int)r[2];
+    struct object *target = lookup(fd);
+    if (o->kind != QUEUE || target == o || op < 1 || op > 3) return -22;
+    if (!target) return -9;
+    struct event event = {0};
+    if (op != 2) {
+        if (!valid(r[3], sizeof event, 0)) return -14;
+        memcpy(&event, (void *)r[3], sizeof event);
+        if (event.flags & ~(TASKS | ONCE | EDGE)) return -22;
+    }
+    struct watch *slot = NULL, *match = NULL;
+    for (int i = 0; i < WATCHES; ++i) {
+        struct watch *w = &watches[i];
+        if (!w->queue && !slot) slot = w;
+        if (w->queue == o && w->fd == fd && w->target == target) {
+            match = w;
+            break;
+        }
+    }
+    if (op == 1 && match) return -17;
+    if (op != 1 && !match) return -2;
+    if (op == 2) *match = (struct watch){0};
+    else {
+        if (!match) match = slot;
+        if (!match) return -28;
+        *match = (struct watch){.queue = o, .target = target, .fd = fd, .event = event};
+        if (op == 1 && target->kind == QUEUE && cyclic()) {
+            *match = (struct watch){0};
+            return -40;
+        }
+    }
+    refresh(o, IN);
+    return 0;
+}
+
+static int wait_survey(struct survey *s) {
+    int timeout = -1;
+    if (s->until != UINT64_MAX) {
+        uint64_t current = now(1);
+        if (current >= s->until) return 0;
+        uint64_t ms = (s->until - current + MS - 1) / MS;
+        timeout = ms > INT_MAX ? INT_MAX : (int)ms;
+    }
+    if (channel[0] < 0) return -5;
+    s->fds[s->count++] = (struct pollfd){channel[0], POLLIN, 0};
+    int rc = thread_poll(s->fds, s->count, timeout);
+    return rc < 0 ? (int)failure(errno) : 0;
+}
+
+static void watch_timer(struct object *o, struct survey *s) {
+    uint64_t base = now(1);
+    uint64_t remaining = update_timer(o);
+    if (!remaining) return;
+    uint64_t until = base + remaining;
+    if (s->until > until) s->until = until;
+}
+
+static short interests(uint32_t mask) {
+    short result = 0;
+    if (mask & IN) result |= POLLIN;
+    if (mask & OUT) result |= POLLOUT;
+    return result;
+}
+
+static uint32_t host_ready(struct object *o, struct survey *s, uint32_t mask, uint32_t seen) {
+    short flags = interests(mask);
+    if (o->kind == READER) flags &= ~POLLOUT;
+    if (o->kind == WRITER) flags &= ~POLLIN;
+    struct pollfd fd = {o->handle, flags, 0};
+    if (poll(&fd, 1, 0) < 0) return ERR;
+    uint32_t bits = 0;
+    if (fd.revents & POLLIN) bits |= IN;
+    if (fd.revents & POLLOUT) bits |= OUT;
+    if (fd.revents & (POLLERR | POLLNVAL)) bits |= ERR;
+    if (fd.revents & POLLHUP) {
+        if (o->kind == WRITER) bits |= ERR;
+        else bits |= HUP | RDHUP;
+    }
+    if (!(bits & (mask | ERR | HUP) & ~seen) && !(bits & (HUP | ERR))) {
+        flags &= interests(mask & ~(seen & bits));
+        fd.events = flags;
+        nfds_t i = 0;
+        while (i < s->count && s->fds[i].fd != o->handle) ++i;
+        if (i == s->count) s->fds[s->count++] = fd;
+        else s->fds[i].events |= flags;
+    }
+    return bits;
+}
+
+static uint32_t ready(struct object *, struct survey *, uint32_t);
+
+static uint32_t watch_ready(struct watch *w, struct survey *s) {
+    if (w->disabled) return 0;
+    uint32_t mask = (w->event.flags & TASKS) | ERR | HUP;
+    uint32_t bits = (w->target->handle >= 0 ? host_ready(w->target, s, mask, w->seen)
+                                               : ready(w->target, s, mask)) & mask;
+    w->seen &= bits;
+    return bits & ~w->seen;
+}
+
+static uint32_t ready(struct object *o, struct survey *s, uint32_t mask) {
+    int index = (int)(o - objects);
+    if (s->scanned[index]) return s->bits[index];
+    uint32_t bits = 0;
+    switch (o->kind) {
+    case QUEUE:
+        for (int i = 0; i < WATCHES; ++i) {
+            struct watch *w = &watches[i];
+            if (w->queue == o && watch_ready(w, s)) {
+                bits = IN;
+                break;
+            }
+        }
+        break;
+    case TIMER:
+        watch_timer(o, s);
+        if (o->value) bits = IN;
+        break;
+    case COUNTER:
+        if (o->value) bits |= IN;
+        if (o->value < UINT64_MAX - 1) bits |= OUT;
+        break;
+    case SIGNALS:
+        if (pending & o->mask) bits = IN;
+        break;
+    case READER: case WRITER:
+        return host_ready(o, s, mask, 0);
+    default: break;
+    }
+    s->scanned[index] = 1;
+    return s->bits[index] = bits;
+}
+
+static long check_mask(thread_range valid, word pointer, word size) {
+    if (!pointer) return 0;
+    if (size != 8) return -22;
+    return valid(pointer, 8, 0) ? -95 : -14;
+}
+
+static long epoll_wait_for(const word *r, thread_range valid, int fd, struct object *o) {
+    int maximum = (int)r[2];
+    if (o->kind != QUEUE || maximum < 1 || maximum > INT_MAX / (int)sizeof(struct event)) return -22;
+    long rc = check_mask(valid, r[4], r[5]);
+    if (rc) return rc;
+    if (maximum > WATCHES) maximum = WATCHES;
+    uint64_t until;
+    if (r[8] == 441) {
+        rc = relative(valid, r[3], &until);
+        if (rc) return rc;
+    } else {
+        int timeout = (int)r[3];
+        until = timeout < 0 ? UINT64_MAX : now(1) + (uint64_t)timeout * MS;
+    }
+    word token = slots[fd - FIRST].generation;
+    for (;;) {
+        if (slots[fd - FIRST].generation != token) return -9;
+        if (!valid(r[1], maximum * sizeof(struct event), 1)) return -14;
+        signal_pending();
+        struct survey s = {.until = until};
+        int count = 0, origin = o->cursor;
+        for (int i = 0; i < WATCHES && count < maximum; ++i) {
+            int index = (origin + i) % WATCHES;
+            struct watch *w = &watches[index];
+            if (w->queue != o) continue;
+            uint32_t bits = watch_ready(w, &s);
+            if (!bits) continue;
+            struct event event = {bits, 0, w->event.data};
+            memcpy((void *)(r[1] + count * sizeof event), &event, sizeof event);
+            ++count;
+            if (w->event.flags & ONCE) w->disabled = 1;
+            if (w->event.flags & EDGE) w->seen |= bits;
+            o->cursor = (index + 1) % WATCHES;
+        }
+        if (count) {
+            refresh(o, IN);
+            return count;
+        }
+        if (until <= now(1)) return 0;
+        rc = wait_survey(&s);
+        if (rc) return rc;
+    }
+}
+
+static int poll_many(const word *r, thread_range valid, long *result) {
+    struct pollfd pollset[LIMIT];
+    word tokens[LIMIT];
+    if (r[1] > LIMIT) {
+        *result = -22;
+        return 1;
+    }
+    word bytes = r[1] * sizeof pollset[0];
+    if (bytes && (!valid(r[0], bytes, 0) || !valid(r[0], bytes, 1))) {
+        *result = -14;
+        return 1;
+    }
+    if (bytes) memcpy(pollset, (void *)r[0], bytes);
+    int high = 0, low = 0;
+    for (word i = 0; i < r[1]; ++i) {
+        int fd = pollset[i].fd;
+        if (in_range(fd)) {
+            high = 1;
+            tokens[i] = slots[fd - FIRST].generation;
+        } else if (fd >= 0) low = 1;
+    }
+    if (!high && low) return 0;
+    if (low) {
+        *result = -95;
+        return 1;
+    }
+    uint64_t until;
+    long rc = check_mask(valid, r[3], r[4]);
+    if (!rc) rc = relative(valid, r[2], &until);
+    while (!rc) {
+        if (bytes && !valid(r[0], bytes, 1)) {
+            rc = -14;
+            break;
+        }
+        signal_pending();
+        struct survey s = {.until = until};
+        for (word i = 0; i < r[1]; ++i) {
+            int fd = pollset[i].fd;
+            pollset[i].revents = 0;
+            if (fd < 0) continue;
+            struct object *o = lookup(fd);
+            uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
+            if (!o || slots[fd - FIRST].generation != tokens[i])
+                pollset[i].revents = NVAL;
+            else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
+            if (pollset[i].revents) ++rc;
+        }
+        if (rc || until <= now(1)) {
+            if (bytes) memcpy((void *)r[0], pollset, bytes);
+            break;
+        }
+        rc = wait_survey(&s);
+    }
+    *result = rc;
+    return 1;
+}
+
+static long vectors(struct request *req, thread_range valid, word pointer, word count) {
+    if (count > VECTORS) return -22;
+    if (count && !valid(pointer, count * sizeof req->vec[0], 0)) return -14;
+    if (count) memcpy(req->vec, (void *)pointer, count * sizeof req->vec[0]);
+    req->count = (int)count;
+    req->total = 0;
+    for (int i = 0; i < req->count; ++i) {
+        if (req->vec[i].iov_len > (word)INT_MAX - req->total) return -22;
+        req->total += req->vec[i].iov_len;
+    }
+    return 0;
+}
+
+static int accessible(const struct request *req, thread_range valid, int receive) {
+    for (int i = 0; i < req->count; ++i) {
+        const struct iovec *v = &req->vec[i];
+        if (v->iov_len && !valid((word)v->iov_base, v->iov_len, receive)) return 0;
+    }
+    return 1;
+}
+
+static void transfer(struct request *req, int receive, word offset, void *buffer, word length) {
+    unsigned char *bytes = buffer;
+    for (int i = 0; i < req->count && length; ++i) {
+        struct iovec *v = &req->vec[i];
+        if (offset >= v->iov_len) {
+            offset -= v->iov_len;
+            continue;
+        }
+        word n = v->iov_len - offset;
+        if (n > length) n = length;
+        unsigned char *data = (unsigned char *)v->iov_base + offset;
+        if (receive) memcpy(data, bytes, n);
+        else memcpy(bytes, data, n);
+        bytes += n;
+        length -= n;
+        offset = 0;
+    }
+}
+
+static int send_flags(void) {
+#ifdef __APPLE__
+    return 0;
+#else
+    return MSG_NOSIGNAL;
+#endif
+}
+
+static long stream_io(struct object *o, struct request *req, int receive) {
+    if (!req->total) return 0;
+    struct msghdr msg = {.msg_iov = req->vec, .msg_iovlen = req->count};
+    ssize_t rc = receive ? recvmsg(o->handle, &msg, MSG_DONTWAIT) :
+                           sendmsg(o->handle, &msg, MSG_DONTWAIT | send_flags());
+    if (rc < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            refresh(o, receive ? IN : OUT);
+            return -11;
+        }
+        return failure(errno);
+    }
+    if (rc) {
+        struct pollfd fd = {o->handle, receive ? POLLIN : POLLOUT, 0};
+        if (poll(&fd, 1, 0) == 0) refresh(o, receive ? IN : OUT);
+        else notify();
+    }
+    return rc;
+}
+
+static long io_once(struct object *o, struct request *req, int receive, struct survey *s) {
+    if (o->kind == READER || o->kind == WRITER) {
+        if ((o->kind == READER) != receive) return -9;
+        long rc = stream_io(o, req, receive);
+        if (rc == -11) s->fds[s->count++] = (struct pollfd){o->handle, receive ? POLLIN : POLLOUT, 0};
+        return rc;
+    }
+    if (o->kind == QUEUE) return -22;
+    if (o->kind == SIGNALS) {
+        if (!receive || req->total < sizeof(struct signal_info)) return -22;
+        signal_pending();
+        word size = 0;
+        while ((pending & o->mask) && req->total - size >= sizeof(struct signal_info)) {
+            unsigned bit = (unsigned)__builtin_ctzll(pending & o->mask);
+            pending &= ~(UINT64_C(1) << bit);
+            struct signal_info info = {.signo = bit + 1, .pid = (uint32_t)getpid()};
+            transfer(req, 1, size, &info, sizeof info);
+            size += sizeof info;
+        }
+        if (!size) return -11;
+        for (int i = 0; i < WATCHES; ++i)
+            if (watches[i].target && watches[i].target->kind == SIGNALS) watches[i].seen &= ~IN;
+        notify();
+        return (long)size;
+    }
+    if (req->total < 8) return -22;
+    uint64_t value;
+    if (!receive) {
+        if (o->kind != COUNTER || req->total != 8) return -22;
+        transfer(req, 0, 0, &value, sizeof value);
+        if (value == UINT64_MAX) return -22;
+        if (value >= UINT64_MAX - o->value) return -11;
+        o->value += value;
+        refresh(o, IN);
+        return 8;
+    }
+    if (o->kind == TIMER) watch_timer(o, s);
+    if (!o->value) return -11;
+    value = o->semaphore ? 1 : o->value;
+    transfer(req, 1, 0, &value, sizeof value);
+    o->value -= value;
+    refresh(o, OUT | (!o->value ? IN : 0));
+    return 8;
+}
+
+static long io_wait(const word *r, thread_range valid, int fd, struct object *o) {
+    int receive = r[8] == 63 || r[8] == 65;
+    struct request req;
+    if (r[8] == 65 || r[8] == 66) {
+        long rc = vectors(&req, valid, r[1], r[2]);
+        if (rc) return rc;
+        if (!req.count) return 0;
+    } else {
+        if (r[2] > INT_MAX) return -22;
+        req.count = 1;
+        req.total = r[2];
+        req.vec[0] = (struct iovec){(void *)r[1], r[2]};
+    }
+    word token = slots[fd - FIRST].generation;
+    for (;;) {
+        if (slots[fd - FIRST].generation != token) return -9;
+        if (!accessible(&req, valid, receive)) return -14;
+        signal_pending();
+        struct survey s = {.until = UINT64_MAX};
+        long rc = io_once(o, &req, receive, &s);
+        if (rc != -11 || (o->flags & NB)) return rc;
+        rc = wait_survey(&s);
+        if (rc) return rc;
+    }
+}
+
+static long descriptor_call(const word *r, thread_range valid, int fd, struct object *o) {
+    if (!o) return -9;
+    switch (r[8]) {
+    case 21: return epoll_control(r, valid, o);
+    case 22: case 441: return epoll_wait_for(r, valid, fd, o);
+    case 23: return duplicate(o, FIRST, 0);
+    case 24: {
+        int dest = (int)r[1];
+        if (fd == dest || (r[2] & ~(word)CE)) return -22;
+        if (!in_range(dest)) return -9;
+        if (lookup(dest)) release(dest);
+        return install(dest, o, (int)r[2]);
+    }
+    case 25: return control(r, fd, o);
+    case 29: {
+        int value;
+        if (r[1] != 0x5421) return -25;
+        if (!valid(r[2], sizeof value, 0)) return -14;
+        memcpy(&value, (void *)r[2], sizeof value);
+        o->flags = value ? NB : 0;
+        notify();
+        return 0;
+    }
+    case 57: release(fd); return 0;
+    case 63: case 64: case 65: case 66: return io_wait(r, valid, fd, o);
+    case 86: case 87: return timer(r, valid, o);
+    default: return -95;
+    }
+}
+
+int desktop_events_call(const word *r, thread_range valid, long *result) {
+    int fd = (int)r[0];
+    switch (r[8]) {
+    case 19:
+        if (r[1] & ~(word)(NB | CE | 1)) *result = -22;
+        else {
+            *result = create(COUNTER, (int)r[1], -1);
+            if (*result >= 0) {
+                struct object *o = lookup((int)*result);
+                o->semaphore = r[1] & 1;
+                o->value = (uint32_t)r[0];
+            }
+        }
+        break;
+    case 20:
+        *result = (r[0] & ~(word)CE) ? -22 : create(QUEUE, fd, -1);
+        break;
+    case 59: *result = pipe_create(r, valid); break;
+    case 73: return poll_many(r, valid, result);
+    case 74: *result = signal_fd(r, valid); break;
+    case 85:
+        if ((fd != 0 && fd != 1) || (r[1] & ~(word)(CE | NB))) *result = -22;
+        else {
+            *result = create(TIMER, (int)r[1], -1);
+            if (*result >= 0) lookup((int)*result)->monotonic = fd;
+        }
+        break;
+    case 129: *result = signal_self(r); break;
+    case 21: case 22: case 86: case 87: case 441:
+        *result = descriptor_call(r, valid, fd, lookup(fd));
+        break;
+    case 23: case 24: case 25: case 29: case 57:
+    case 63: case 64: case 65: case 66:
+        if (!in_range(fd)) return 0;
+        *result = descriptor_call(r, valid, fd, lookup(fd));
+        break;
+    default: return 0;
+    }
+    return 1;
+}

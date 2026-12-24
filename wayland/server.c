@@ -344,7 +344,7 @@ static int configure(struct session *s) {
 }
 
 static int keyboard(struct session *s, uint32_t ms) {
-    if (!s->keyboard || s->closing || s->configure) return 1;
+    if (!s->keyboard || s->closing) return 1;
     if (!s->focused) {
         uint32_t enter[] = {++s->serial,s->surface,0};
         uint32_t modifiers[] = {++s->serial,0,0,0,0};

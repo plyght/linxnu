@@ -126,6 +126,17 @@ def emit(objects, linux, out, adjacent=False):
     print(f'.globl _glibc_program\n_glibc_program:\n.asciz "/usr/bin/{objects[0].elf.name}"', file=out)
 
 
+def emit_paths(paths, out):
+    initial = next(i for i, path in enumerate(paths) if path)
+    print(".p2align 3\n.globl _glibc_initial\n_glibc_initial:\n.quad", initial, file=out)
+    print(".globl _glibc_paths\n_glibc_paths:", file=out)
+    for path in paths:
+        require(len(path) < 96 and (not path or all(re.fullmatch(
+                r"[a-zA-Z0-9_+.\-]+", p) and p not in (".", "..") for p in path.split("/")[1:])),
+                "invalid module path")
+        print(f'.asciz "{path}"\n.space {95 - len(path)}', file=out)
+
+
 if __name__ == "__main__":
     require(len(sys.argv) in (3, 4) and sys.argv[3:] in ([], ["--linux"]), "invalid arguments")
     if sys.argv[1] == "--index":

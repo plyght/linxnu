@@ -8,8 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from elf import ELFS, ROOT, Elf, load, require
 import plan
 
-PARTS = Path("build/thread-fixture")
-GUEST = Path("build/thread-guest.elf")
 LIBRARIES = ("ld-linux-aarch64.so.1", "libc.so.6")
 
 
@@ -18,7 +16,7 @@ class ThreadImage(plan.LinkedImage):
         if name not in ("Ltls", "Lshadow"):
             return super().page(reg, name, offset)
         require(not offset, "unexpected TLS offset")
-        seq = ["stp x0,x30,[sp,#-16]!", "bl _thread_resolve"]
+        seq = ["stp x0,x30,[sp,#-16]!", self.call("_thread_resolve")]
         if reg == 0:
             seq += ["ldr x30,[sp,#8]", "add sp,sp,#16"]
         elif reg == 30:
@@ -35,17 +33,19 @@ class ThreadImage(plan.LinkedImage):
         return super().low(name)
 
 
-def prepare():
-    require(GUEST.is_file() and not GUEST.is_symlink() and GUEST.stat().st_size <= 1 << 20,
+def prepare(kind):
+    guest = Path("build", f"{kind}-guest.elf")
+    parts = Path("build", f"{kind}-fixture")
+    require(guest.is_file() and not guest.is_symlink() and guest.stat().st_size <= 1 << 20,
             "expected project thread fixture")
-    app = Elf("thread-guest", GUEST.read_bytes())
+    app = Elf(f"{kind}-guest", guest.read_bytes())
     require(app.interp and Path(app.interp).name == LIBRARIES[0]
             and app.needed in (["libc.so.6"], ["libc.so.6", "ld-linux-aarch64.so.1"])
             and app.phdr(7), "unexpected thread fixture dependencies or TLS")
-    with tempfile.TemporaryDirectory(dir=GUEST.parent) as folder:
+    with tempfile.TemporaryDirectory(dir=guest.parent) as folder:
         notes = plan.annotations(app, Path(folder, "guest.elf"))
     require(len(notes[0]) >= 2 and notes[1] >= 1 and notes[2] >= 1, "missing guest register probes")
-    PARTS.mkdir(exist_ok=True)
+    parts.mkdir(exist_ok=True)
     for linux in (True, False):
         obj = ThreadImage(app, 0, linux, notes)
         prefix = "arm" if linux else "mac"
@@ -53,22 +53,23 @@ def prepare():
         obj.descriptor(descriptor)
         for part, lines in (("text", obj.emit()), ("data", obj.emit(data=True)),
                             ("adapters", obj.adapt), ("descriptor", [descriptor.getvalue().rstrip()])):
-            (PARTS / f"{prefix}-{part}.s").write_text("\n".join(lines) + "\n")
+            (parts / f"{prefix}-{part}.s").write_text("\n".join(lines) + "\n")
     print(app.name, dict(obj.stats))
 
 
 class Guest:
-    name = "thread-guest"
     text, data, delta = "_ash_text", "_ash_data", "_so0_delta"
 
-    def __init__(self, linux):
+    def __init__(self, linux, kind):
+        self.parts = Path("build", f"{kind}-fixture")
+        self.name = f"{kind}-guest"
         self.elf = self
         self.prefix = "arm" if linux else "mac"
         self.adapt = self.read("adapters")
         self.stats = {"adapters": sum(line.startswith("Lsite_") for line in self.adapt)}
 
     def read(self, part):
-        return (PARTS / f"{self.prefix}-{part}.s").read_text().splitlines()
+        return (self.parts / f"{self.prefix}-{part}.s").read_text().splitlines()
 
     def emit(self, data=False):
         return self.read("data" if data else "text")
@@ -77,25 +78,30 @@ class Guest:
         print(*self.read("descriptor"), sep="\n", file=out)
 
 
-def emit(target, linux):
+def emit(target, linux, kind):
     encoded = plan.INDEX_PATH.read_bytes()
     plan.distro.digest(encoded, plan.INDEX, "Arch operand index")
     index = json.loads(encoded)
-    objects = [Guest(linux)]
-    for i, name in enumerate(LIBRARIES, 1):
+    objects = [Guest(linux, kind)]
+    libraries = LIBRARIES + (("libm.so.6",) if kind == "events" else ())
+    for i, name in enumerate(libraries, 1):
         key = Path("usr/lib", name)
         obj = load(ROOT / key, ELFS[key])
         require(set(obj.needed) <= set(LIBRARIES), "unexpected dependency " + name)
         objects.append(ThreadImage(obj, i, linux, index[name]))
     with target.open("w") as out:
         plan.emit(objects, linux, out)
+        if kind == "events":
+            plan.emit_paths([""] * (len(objects) - 1) + ["/usr/lib/libm.so.6"], out)
     if linux:
         print(" ".join(f"-Wl,--defsym,{o.delta}={o.data}-{o.text}" for o in objects))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--prepare"]:
-        prepare()
+    kind = "events" if sys.argv[1:2] == ["--events"] else "thread"
+    args = sys.argv[2:] if kind == "events" else sys.argv[1:]
+    if args == ["--prepare"]:
+        prepare(kind)
     else:
-        require(len(sys.argv) in (2, 3) and sys.argv[2:] in ([], ["--linux"]), "invalid arguments")
-        emit(Path(sys.argv[1]), "--linux" in sys.argv)
+        require(len(args) in (1, 2) and args[1:] in ([], ["--linux"]), "invalid arguments")
+        emit(Path(args[0]), "--linux" in args, kind)

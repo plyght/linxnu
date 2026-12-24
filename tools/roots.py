@@ -67,7 +67,8 @@ def populate(root, files):
         os.utime(target, (member.mtime, member.mtime), follow_symlinks=False)
 
 
-def make_image(kind, files, path, subvolume="systems/alpine"):
+def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
+    require(image_size in (BYTES, 2 * BYTES), "unexpected image size")
     unit = 16384 if kind.endswith("16") else 4096
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         root = Path(tmp) / "root"
@@ -76,7 +77,7 @@ def make_image(kind, files, path, subvolume="systems/alpine"):
             populate(root, files)
             subprocess.run(["mke2fs", "-F", "-q", "-t", "ext4", "-j", "-b", str(unit),
                             "-E", "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0",
-                            "-d", root, image, str(BYTES // unit)], check=True)
+                            "-d", root, image, str(image_size // unit)], check=True)
             subprocess.run(["e2fsck", "-fn", image], check=True)
         else:
             roots = [subvolume] if kind.startswith("btrfs") else [subvolume, "second"]
@@ -85,12 +86,12 @@ def make_image(kind, files, path, subvolume="systems/alpine"):
                 populate(root / name, files)
                 options += ["--subvol", "rw:" + name]
             with image.open("xb") as f:
-                f.truncate(BYTES)
+                f.truncate(image_size)
             subprocess.run(["mkfs.btrfs", "-q", "-s", str(unit), "-n", "16384", "-d", "single",
                             "-m", "single", "--csum", "crc32c", "--rootdir", root, *options, image],
                            check=True)
             subprocess.run(["btrfs", "check", "--readonly", "--check-data-csum", image], check=True)
-        require(image.stat().st_size == BYTES, "unexpected test size")
+        require(image.stat().st_size == image_size, "unexpected test size")
         image.replace(path)
 
 
@@ -132,14 +133,15 @@ def chunks(files, inline=()):
             yield extent[pos:pos + BLOCK]
 
 
-def describe(image, files, allow_inline=False):
+def describe(image, files, allow_inline=False, image_size=BYTES):
+    require(image_size in (BYTES, 2 * BYTES), "unexpected image size")
     inline = inline_elf(image, files) if allow_inline else []
     dictionary = {data: index for index, data in enumerate(chunks(files, inline))}
     zero = bytes(BLOCK)
     blocks = []
     checksum = hashlib.sha256()
     with image.open("rb") as stream:
-        for pos in range(BYTES // BLOCK):
+        for pos in range(image_size // BLOCK):
             block = stream.read(BLOCK)
             require(len(block) == BLOCK, "short image")
             checksum.update(block)
@@ -157,7 +159,8 @@ def describe(image, files, allow_inline=False):
     image.with_suffix(".json").write_text(json.dumps(spec, separators=(",", ":")))
 
 
-def materialize(image, files, allow_inline=False):
+def materialize(image, files, allow_inline=False, image_size=BYTES):
+    require(image_size in (BYTES, 2 * BYTES), "unexpected image size")
     spec = json.loads(image.with_suffix(".json").read_bytes())
     inline = spec.get("inline", [])
     require(not inline or allow_inline, "unexpected inline recipe")
@@ -166,9 +169,9 @@ def materialize(image, files, allow_inline=False):
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         path = Path(tmp) / "test.img"
         with path.open("xb") as dest:
-            dest.truncate(BYTES)
+            dest.truncate(image_size)
             for pos, source in spec["blocks"]:
-                require(isinstance(pos, int) and previous < pos < BYTES // BLOCK, "bad index")
+                require(isinstance(pos, int) and previous < pos < image_size // BLOCK, "bad index")
                 previous = pos
                 if isinstance(source, int):
                     require(0 <= source < len(dictionary), "bad block reference")

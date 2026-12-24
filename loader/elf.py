@@ -10,7 +10,7 @@ from catalog import ELFS, PROGRAMS, ROOT
 PAGE = 16384
 MAX_FILE = 32 << 20
 MAX_PLAN = 256 << 20
-MAX_IMAGES = 128
+MAX_IMAGES = 256
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 
 

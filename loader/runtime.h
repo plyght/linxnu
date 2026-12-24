@@ -5,7 +5,7 @@ struct image_spec {
 extern const struct image_spec glibc_layout[] __asm__("_glibc_layout");
 extern const word glibc_count __asm__("_glibc_count");
 extern const char glibc_program[] __asm__("_glibc_program");
-enum { MAX_ARGS = 32, MAX_IMAGES = 128, FILE_BASE = 1024, HAVE_RX = 1, HAVE_RW = 2, HAVE_BSS = 4, SEALED = 8 };
+enum { MAX_ARGS = 32, MAX_IMAGES = 256, FILE_BASE = 1024, HAVE_RX = 1, HAVE_RW = 2, HAVE_BSS = 4, SEALED = 8 };
 struct mapped_image {
     const struct image_spec *spec;
     word text, text_end, data, file_end, mem_end;
@@ -14,6 +14,11 @@ struct mapped_image {
 static struct mapped_image images[MAX_IMAGES];
 static struct library_fd { struct mapped_image *image; word pos; } files[MAX_IMAGES];
 static word active_count;
+#ifdef LINXNU_MODULES
+extern const word glibc_initial __asm__("_glibc_initial");
+extern const char glibc_paths[][96] __asm__("_glibc_paths");
+static void *module_data[MAX_IMAGES];
+#endif
 #ifdef BUNDLE
 static const struct program *active;
 #else
@@ -43,6 +48,12 @@ static int glibc_init(int argc, char **argv) {
     glibc_argc = argc;
     glibc_argv = argv;
     active_count = glibc_count;
+#ifdef LINXNU_MODULES
+    if (glibc_initial < 2 || glibc_initial > active_count) return 0;
+    for (word i = glibc_initial; i < active_count; ++i)
+        if (!memchr(glibc_paths[i], 0, sizeof glibc_paths[i]) ||
+            strncmp(glibc_paths[i], "/usr/lib/", 9)) return 0;
+#endif
 #endif
     for (word i = 0; i < active_count; ++i) {
         struct mapped_image *m = &images[i];
@@ -167,10 +178,14 @@ static int lookup_library(word address) {
         "/lib/", "/usr/lib/", "/lib/aarch64-linux-gnu/", "/usr/lib/aarch64-linux-gnu/",
         "/usr/bin/../lib/", "/usr/lib/libproxy/"
     };
+    word limit = active_count;
+#ifdef LINXNU_MODULES
+    limit = glibc_initial;
+#endif
     for (word j = 0; j < sizeof dirs / sizeof *dirs; ++j) {
         size_t n = strlen(dirs[j]);
         if (!valid(address, n, 0) || memcmp((const void *)address, dirs[j], n)) continue;
-        for (word i = 2; i < active_count; ++i)
+        for (word i = 2; i < limit; ++i)
             if (glibc_path(address + n, images[i].spec->name)) return (int)i;
     }
     return -1;
@@ -184,6 +199,44 @@ static long open_image(int i) {
     }
     return -24;
 }
+
+#ifdef LINXNU_MODULES
+static int module_call(const word *r, long *result) {
+    if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~02000000ul)) {
+        for (word i = glibc_initial; i < active_count; ++i) {
+            const char *path = glibc_paths[i];
+            if (glibc_path(r[1], path) || (!strchr(path + 9, '/') && glibc_path(r[1], path + 4))) {
+                *result = open_image((int)i);
+                return 1;
+            }
+        }
+    } else if (r[8] == 215) {
+        for (word i = glibc_initial; i < active_count; ++i) {
+            struct mapped_image *m = &images[i];
+            if (r[0] != m->text || r[1] != m->mem_end - m->text || !module_data[i]) continue;
+            if ((m->state & SEALED) && m->spec->relro &&
+                mprotect((void *)m->data, m->spec->relro, PROT_READ | PROT_WRITE)) {
+                *result = -12;
+                return 1;
+            }
+            memcpy((void *)m->data, module_data[i], m->mem_end - m->data);
+            free(module_data[i]);
+            module_data[i] = NULL;
+            m->state = 0;
+            *result = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void glibc_fini(void) {
+    for (word i = glibc_initial; i < active_count; ++i) {
+        free(module_data[i]);
+        module_data[i] = NULL;
+    }
+}
+#endif
 
 static long read_image(struct mapped_image *m, word dst, word length, word pos) {
     if (pos >= m->spec->size || !length) return 0;
@@ -214,6 +267,14 @@ static long image_op(struct library_fd *f, const word *r) {
         if ((flags & ~0x810ul) != 2 || (m->state & SEALED)) return -13;
         if (prot == 5 && !offset && (!(flags & 0x10) || addr == m->text) &&
             (size == m->mem_end - m->text || size == m->text_end - m->text)) {
+#ifdef LINXNU_MODULES
+            word i = (word)(m - images);
+            if (i >= glibc_initial && !module_data[i]) {
+                module_data[i] = malloc(m->mem_end - m->data);
+                if (!module_data[i]) return -12;
+                memcpy(module_data[i], (void *)m->data, m->mem_end - m->data);
+            }
+#endif
             m->state |= HAVE_RX;
             return (long)m->text;
         }
@@ -260,6 +321,9 @@ static int image_memory(const word *r, long *result) {
 
 static int glibc_call(const word *r, long *result) {
     word nr = r[8], fd = nr == 222 ? r[4] : r[0];
+#ifdef LINXNU_MODULES
+    if (module_call(r, result)) return 1;
+#endif
     if (nr != 48 && nr != 56 && nr != 57 && nr != 63 && nr != 67 && nr != 80 &&
         nr != 222 && nr != 226 && nr != 278) return 0;
     if (nr == 80 && fd < 3) {
@@ -291,8 +355,12 @@ static int glibc_call(const word *r, long *result) {
 }
 
 static int glibc_complete(void) {
-    for (word i = 0; i < active_count; ++i)
+    for (word i = 0; i < active_count; ++i) {
+#ifdef LINXNU_MODULES
+        if (i >= glibc_initial && !images[i].state) continue;
+#endif
         if (!(images[i].state & SEALED)) return 0;
+    }
     for (word i = 0; i < MAX_IMAGES; ++i)
         if (files[i].image) return 0;
     return 1;

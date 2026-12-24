@@ -79,26 +79,26 @@ def verify(work, package, data, signature):
     print("Verified", package, flush=True)
 
 
-def fetch():
+def fetch(packages=PACKAGES, root=ROOT):
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         work = Path(tmp).resolve()
 
         def retrieve(package):
-            archive, signature, *_ = PACKAGES[package]
+            archive, signature, *_ = packages[package]
             return download(work, package, archive), download(work, package + ".sig", signature)
 
         with ThreadPoolExecutor(max_workers=3) as workers:
-            downloads = {key: workers.submit(retrieve, key) for key in PACKAGES}
-            for key in [KEYRING, *(p for p in PACKAGES if p != KEYRING)]:
+            downloads = {key: workers.submit(retrieve, key) for key in packages}
+            for key in [KEYRING, *(p for p in packages if p != KEYRING)]:
                 data, signature = downloads[key].result()
                 verify(work, key, data, signature)
-                files = PACKAGES[key][2:]
+                files = packages[key][2:]
                 if not files:
                     continue
                 extracted = members(data, [src for src, _, _ in files])
                 for src, name, digest in files:
-                    target = ROOT / Path(src).parent / name
+                    target = root / Path(src).parent / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     staged = work / "elf"
                     staged.write_bytes(checked(extracted[src], digest, src))

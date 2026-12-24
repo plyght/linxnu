@@ -35,7 +35,7 @@ FRESH = b"test ! -e /tmp/sample.kdl && echo fresh\n"
 DENIED = b"echo ready\n/usr/bin/niri --version\n"
 
 
-def session(command, cwd, path, script, expected, status):
+def session(command, cwd, path, script, expected, status, size=128 << 20):
     before = digest(path)
     with path.open("rb") as f:
         result = invoke(command, cwd, f.fileno(), script=script)
@@ -44,9 +44,9 @@ def session(command, cwd, path, script, expected, status):
     stats = re.search(rb"PASS (ext4|btrfs) unmounted, (\d+) reads, (\d+) bytes requested, (\d+) bytes available",
                       result.stderr)
     if (result.returncode != status or result.stdout != expected or not stats or
-            int(stats[2]) <= 0 or not 0 < int(stats[3]) < int(stats[4]) or int(stats[4]) != 128 << 20):
+            int(stats[2]) <= 0 or not 0 < int(stats[3]) < int(stats[4]) or int(stats[4]) != size):
         raise SystemExit(f"Unexpected Niri result {result!r}")
-    if script == SCRIPT and any(text not in result.stderr for text in (
+    if script.endswith(SCRIPT) and any(text not in result.stderr for text in (
             b'loaded config from "/tmp/sample.kdl"', b"config is valid", b"error parsing KDL",
             b"unclosed curly braces")):
         raise SystemExit(f"Missing config diagnostics {result.stderr!r}")

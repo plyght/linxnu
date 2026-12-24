@@ -69,8 +69,8 @@ def keyboard(program):
             s.expect(message(13, 0))
             if frame == 1:
                 s.expect(message(10, 1, 2, 6, 0)+message(10, 4, 3, 0, 0, 0, 0))
-            if frame in (3, 5, 7):
-                ms, key = frame*1000//60, 1 if frame == 7 else 87
+            if frame in (3, 5, 6):
+                ms, key = frame*1000//60, 1 if frame == 6 else 87
                 s.expect(message(10, 3, serial+1, ms, key, 1)+message(10, 3, serial+2, ms, key, 0))
                 serial += 2
             if frame in (3, 5):
@@ -177,7 +177,7 @@ def releases(log, count):
     sent, released, callbacks, peak = map(int, counts[0])
     check(sent == released == callbacks, "GPU buffer leaked or reused too early")
     if count > 7:
-        check(sent in (count, count+1) and peak == 2, "Expected two outstanding buffers with bounded shutdown")
+        check(count <= sent <= count+2 and peak == 2, "Expected two outstanding buffers with bounded shutdown")
     else:
         check(sent == count and peak == 1, "Expected one outstanding buffer per keyboard step")
 
@@ -260,6 +260,8 @@ def native(reference_path, command, metal):
                 print("SKIP Wayland EGL pixel comparison, no Metal device")
                 return
             check(not proc.returncode, f"Weston EGL failed with status {proc.returncode}")
+            check(b"EGL_EXT_platform_wayland display and window via eglGetProcAddress" in proc.stderr,
+                  "Wayland EGL extension entrypoints were bypassed")
             if metal:
                 check(b"ANGLE Metal Renderer" in proc.stderr and b"PASS Weston ARM64 EGL" in proc.stderr,
                       "Missing verified ANGLE Metal renderer")

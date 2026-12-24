@@ -18,19 +18,29 @@ struct wl_egl_window {
     void *surface;
 };
 union arg { uint32_t u; int32_t i; void *obj; const char *str; };
-extern void *marshal(void *,uint32_t,const void *,uint32_t,uint32_t,union arg *) __asm__("_wl_proxy_marshal_array_flags");
-extern int add_listener(void *,const void *,void *) __asm__("_wl_proxy_add_listener");
-extern uint32_t version(void *) __asm__("_wl_proxy_get_version");
-extern void *get_display(void *) __asm__("_wl_proxy_get_display");
-extern int dispatch(void *) __asm__("_wl_display_dispatch");
-extern int flush(void *) __asm__("_wl_display_flush");
-extern const char callback_interface[] __asm__("_wl_callback_interface");
-extern int roundtrip(void *) __asm__("_wl_display_roundtrip");
-extern void drop(void *) __asm__("_wl_proxy_destroy");
-extern const char registry_interface[] __asm__("_wl_registry_interface");
-extern const char shm_interface[] __asm__("_wl_shm_interface");
-extern const char pool_interface[] __asm__("_wl_shm_pool_interface");
-extern const char buffer_interface[] __asm__("_wl_buffer_interface");
+#ifdef PACKAGED_WAYLAND
+#define WL(name) __asm__(#name)
+#else
+#define WL(name) __asm__("_" #name)
+#endif
+extern void *marshal(void *,uint32_t,const void *,uint32_t,uint32_t,union arg *) WL(wl_proxy_marshal_array_flags);
+extern int add_listener(void *,const void *,void *) WL(wl_proxy_add_listener);
+extern uint32_t version(void *) WL(wl_proxy_get_version);
+extern void *get_display(void *) WL(wl_proxy_get_display);
+extern void *create_queue(void *) WL(wl_display_create_queue);
+extern void destroy_queue(void *) WL(wl_event_queue_destroy);
+extern void *wrap(void *) WL(wl_proxy_create_wrapper);
+extern void unwrap(void *) WL(wl_proxy_wrapper_destroy);
+extern void set_queue(void *,void *) WL(wl_proxy_set_queue);
+extern int dispatch(void *,void *) WL(wl_display_dispatch_queue);
+extern int flush(void *) WL(wl_display_flush);
+extern const char callback_interface[] WL(wl_callback_interface);
+extern int roundtrip(void *,void *) WL(wl_display_roundtrip_queue);
+extern void drop(void *) WL(wl_proxy_destroy);
+extern const char registry_interface[] WL(wl_registry_interface);
+extern const char shm_interface[] WL(wl_shm_interface);
+extern const char pool_interface[] WL(wl_shm_pool_interface);
+extern const char buffer_interface[] WL(wl_buffer_interface);
 
 struct method {
     const char *name, *signature;
@@ -50,16 +60,22 @@ static const struct method factory_methods[] = {
 static const struct interface factory = {LX_FACTORY,1,2,factory_methods,0,NULL};
 
 static struct connection {
-    void *display, *shm, *buffer;
+    void *display, *queue, *proxy, *shm, *buffer;
     struct wl_egl_window *window;
     EGLDisplay native;
     EGLSurface surface;
     int width, height, fd, busy, failed;
-    unsigned frames;
+    unsigned frames, platform_display, platform_window;
     void *pixels;
     unsigned char *rgba;
 } w;
 
+static struct lx_library native;
+static PFNEGLGETPROCADDRESSPROC native_proc;
+static PFNEGLGETCONFIGATTRIBPROC config_attribute;
+static PFNEGLGETCURRENTSURFACEPROC current_surface;
+static PFNEGLGETERRORPROC native_error;
+static _Thread_local EGLint platform_error;
 static EGLDisplay (*native_display)(void *);
 static PFNEGLCHOOSECONFIGPROC native_config;
 static PFNEGLCREATEPBUFFERSURFACEPROC native_surface;
@@ -155,7 +171,7 @@ static int native_images(EGLDisplay dpy, EGLConfig config, const EGLint *bounds)
         static void (*const listener[])(void *,void *) = {image_released};
         if (!image->buffer || add_listener(image->buffer,listener,image)) return 0;
     }
-    if (roundtrip(w.display) < 0) return 0;
+    if (roundtrip(w.display,w.queue) < 0) return 0;
     for (unsigned i=0; i<LX_SLOTS; ++i)
         if (atomic_load(&direct.targets[i].stage) != LX_RENDER) return 0;
     ++direct.generation;
@@ -178,7 +194,7 @@ static int present_image(void) {
     if (!context || gl_error() != GL_NO_ERROR ||
         !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) ||
         !lx_move(target,LX_RENDER,LX_SUBMITTED)) return 0;
-    void *proxy = w.window->surface;
+    void *proxy = w.proxy;
     uint32_t v = version(proxy);
     union arg args[] = {{.obj=NULL}};
     image->callback = marshal(proxy,3,callback_interface,1,0,args);
@@ -197,7 +213,7 @@ static int present_image(void) {
     struct lx_image *next = direct.images+direct.current;
     while (!w.failed && (next->busy || next->callback ||
                           (direct.limit == 1 && (image->busy || image->callback)))) {
-        if (dispatch(w.display) < 0) return 0;
+        if (dispatch(w.display,w.queue) < 0) return 0;
     }
     if (w.failed || atomic_load(&direct.targets[direct.current].stage) != LX_RENDER ||
         !make_current(w.native,next->surface,next->surface,context)) return 0;
@@ -206,8 +222,15 @@ static int present_image(void) {
     return 1;
 }
 
+static void clear_queue(void) {
+    unwrap(w.proxy);
+    destroy_queue(w.queue);
+    w.proxy = NULL;
+    w.queue = NULL;
+}
+
 static EGLBoolean destroy_images(int final) {
-    if (roundtrip(w.display) < 0 || w.failed || direct.pending || direct.done != w.frames ||
+    if (roundtrip(w.display,w.queue) < 0 || w.failed || direct.pending || direct.done != w.frames ||
         direct.released != w.frames) return EGL_FALSE;
     for (unsigned i=0; i<LX_SLOTS; ++i) {
         struct lx_image *image = direct.images+i;
@@ -216,7 +239,7 @@ static EGLBoolean destroy_images(int final) {
         marshal(image->buffer,0,NULL,1,1,NULL);
     }
     if (final) marshal(direct.manager,0,NULL,1,1,NULL);
-    if (roundtrip(w.display) < 0) return EGL_FALSE;
+    if (roundtrip(w.display,w.queue) < 0) return EGL_FALSE;
     for (unsigned i=0; i<LX_SLOTS; ++i) {
         if (atomic_load(&direct.targets[i].stage) != LX_RETIRED ||
             !native_destroy(w.native,direct.images[i].surface)) return EGL_FALSE;
@@ -231,6 +254,7 @@ static EGLBoolean destroy_images(int final) {
     if (!final) lx_metal_retire();
 #endif
     if (!final) return EGL_TRUE;
+    clear_queue();
     w.window->private_data = NULL;
     w.window->resize = NULL;
     w.window = NULL;
@@ -299,8 +323,15 @@ static int setup(void) {
         void (*remove)(void *,void *,uint32_t);
     } listener = {global,remove_global};
     union arg args[] = {{.obj = NULL}};
-    void *registry = marshal(w.display,1,registry_interface,version(w.display),0,args);
-    if (!registry || add_listener(registry,&listener,NULL) || roundtrip(w.display)<0) return 0;
+    w.queue = create_queue(w.display);
+    w.proxy = wrap(w.window->surface);
+    void *wrapper = wrap(w.display);
+    if (!w.queue || !w.proxy || !wrapper) return 0;
+    set_queue(w.proxy,w.queue);
+    set_queue(wrapper,w.queue);
+    void *registry = marshal(wrapper,1,registry_interface,version(w.display),0,args);
+    unwrap(wrapper);
+    if (!registry || add_listener(registry,&listener,NULL) || roundtrip(w.display,w.queue)<0) return 0;
     drop(registry);
     return direct.limit ? direct.manager != NULL : w.shm != NULL;
 }
@@ -317,62 +348,131 @@ static int make_buffer(void) {
     w.buffer = marshal(pool,0,buffer_interface,version(pool),0,args);
     marshal(pool,1,NULL,version(pool),1,NULL);
     static void (*const listener[])(void *,void *) = {released};
-    return w.buffer && !add_listener(w.buffer,listener,NULL) && roundtrip(w.display) >= 0;
+    return w.buffer && !add_listener(w.buffer,listener,NULL) && roundtrip(w.display,w.queue) >= 0;
+}
+
+static EGLint get_error(void) {
+    EGLint error = native_error();
+    if (!platform_error) return error;
+    error = platform_error;
+    platform_error = 0;
+    return error;
 }
 
 static EGLDisplay display(void *pointer) {
-    if (!pointer || w.display) return EGL_NO_DISPLAY;
-    w.display = pointer;
-    w.native = native_display(NULL);
+    if (!pointer || (w.display && w.display != pointer)) {
+        platform_error = EGL_BAD_PARAMETER;
+        return EGL_NO_DISPLAY;
+    }
+    if (!w.display) {
+        w.native = native_display(NULL);
+        if (w.native) w.display = pointer;
+    }
     return w.native;
 }
 
+static EGLDisplay get_platform(EGLenum platform, void *pointer, const EGLint *attributes) {
+    if (platform != EGL_PLATFORM_WAYLAND_EXT || (attributes && attributes[0] != EGL_NONE)) {
+        platform_error = platform == EGL_PLATFORM_WAYLAND_EXT ? EGL_BAD_ATTRIBUTE : EGL_BAD_PARAMETER;
+        return EGL_NO_DISPLAY;
+    }
+    EGLDisplay result = display(pointer);
+    if (result) ++w.platform_display;
+    return result;
+}
+
 static const char *query(EGLDisplay dpy,EGLint key) {
+    if (dpy == EGL_NO_DISPLAY && key == EGL_EXTENSIONS)
+        return "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_wayland";
     const char *raw = native_query(dpy,key);
     if (!raw || key != EGL_EXTENSIONS) return raw;
-    static char filtered[2][8192];
-    char *out = filtered[dpy != EGL_NO_DISPLAY];
-    if (strlen(raw) >= 8192) return NULL;
+    static char filtered[8192];
+    if (strlen(raw) >= sizeof filtered) return NULL;
     size_t length=0;
-    static const char *const unsupported[] = {
-        "EGL_KHR_platform_wayland","EGL_EXT_platform_wayland","EGL_EXT_buffer_age",
-        "EGL_KHR_swap_buffers_with_damage","EGL_EXT_swap_buffers_with_damage","EGL_EXT_surface_compression"
+    static const char *const supported[] = {
+        "EGL_KHR_create_context","EGL_KHR_surfaceless_context","EGL_KHR_no_config_context",
+        "EGL_KHR_fence_sync","EGL_KHR_wait_sync","EGL_KHR_image_base",
+        "EGL_KHR_gl_texture_2D_image","EGL_KHR_gl_renderbuffer_image"
     };
     while (*raw) {
         size_t n = strcspn(raw," ");
-        int omit = 0;
-        for (size_t i=0; i<sizeof unsupported/sizeof unsupported[0]; ++i) {
-            if (n == strlen(unsupported[i]) && !memcmp(raw,unsupported[i],n)) omit = 1;
-        }
-        if (!omit && n) {
-            if (length) out[length++] = ' ';
-            memcpy(out+length,raw,n);
-            length += n;
+        for (size_t i=0; i<sizeof supported/sizeof supported[0]; ++i) {
+            if (n == strlen(supported[i]) && !memcmp(raw,supported[i],n)) {
+                if (length) filtered[length++] = ' ';
+                memcpy(filtered+length,raw,n);
+                length += n;
+                break;
+            }
         }
         raw += n;
         while (*raw == ' ') ++raw;
     }
-    out[length]=0;
-    return out;
+    filtered[length]=0;
+    return filtered;
+}
+
+static EGLBoolean attribute(EGLDisplay dpy, EGLConfig config, EGLint key, EGLint *value) {
+    if (!config_attribute(dpy,config,key,value)) return EGL_FALSE;
+    if (key == EGL_SURFACE_TYPE && (*value & EGL_PBUFFER_BIT)) *value |= EGL_WINDOW_BIT;
+    return EGL_TRUE;
+}
+
+static int compatible(EGLDisplay dpy,EGLConfig config) {
+    static const EGLint keys[] = {EGL_RED_SIZE,EGL_GREEN_SIZE,EGL_BLUE_SIZE,EGL_ALPHA_SIZE,EGL_SAMPLE_BUFFERS};
+    for (size_t i=0; i<sizeof keys/sizeof keys[0]; ++i) {
+        EGLint value;
+        if (!config_attribute(dpy,config,keys[i],&value) ||
+            value != (keys[i] == EGL_SAMPLE_BUFFERS ? 0 : 8)) return 0;
+    }
+    return 1;
 }
 
 static EGLBoolean choose(EGLDisplay dpy, const EGLint *requested, EGLConfig *configs, EGLint count, EGLint *found) {
     EGLint settings[65];
-    if (!requested || dpy != w.native) return EGL_FALSE;
-    int n=0;
-    while (n < 64 && requested[n] != EGL_NONE) {
+    if (dpy != w.native || !found || count < 0) return EGL_FALSE;
+    int n=0, types=0;
+    while (requested && n < 64 && requested[n] != EGL_NONE) {
         settings[n] = requested[n];
         settings[n+1] = requested[n+1];
-        if (requested[n] == EGL_SURFACE_TYPE) settings[n+1] = EGL_PBUFFER_BIT;
+        if (requested[n] == EGL_SURFACE_TYPE) {
+            types = 1;
+            if (settings[n+1] & EGL_WINDOW_BIT)
+                settings[n+1] = (settings[n+1] & ~EGL_WINDOW_BIT) | EGL_PBUFFER_BIT;
+        }
         n += 2;
     }
     if (n == 64) return EGL_FALSE;
+    if (!types) {
+        settings[n++] = EGL_SURFACE_TYPE;
+        settings[n++] = EGL_PBUFFER_BIT;
+    }
     settings[n] = EGL_NONE;
-    return native_config(dpy,settings,configs,count,found);
+    EGLint total;
+    if (!native_config(dpy,settings,NULL,0,&total) || total < 0 || total > 4096) return EGL_FALSE;
+    *found = 0;
+    if (!total || (configs && !count)) return EGL_TRUE;
+    EGLConfig *choices = calloc((size_t)total,sizeof *choices);
+    if (!choices) return EGL_FALSE;
+    EGLBoolean result = native_config(dpy,settings,choices,total,&total);
+    if (result) {
+        for (int i=0; i<total && (!configs || *found<count); ++i) {
+            if (!compatible(dpy,choices[i])) continue;
+            if (configs) configs[*found] = choices[i];
+            ++*found;
+        }
+    }
+    free(choices);
+    return result;
 }
 
 static EGLSurface resolve(EGLSurface surface) {
     if (direct.limit && surface && surface == w.surface) return direct.images[direct.current].surface;
+    return surface;
+}
+
+static EGLSurface current(EGLint which) {
+    EGLSurface surface = current_surface(which);
+    if (direct.limit && w.surface && surface == resolve(w.surface)) return w.surface;
     return surface;
 }
 
@@ -407,8 +507,13 @@ static void resize(struct wl_egl_window *window, void *private_data) {
 }
 
 static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window *window,const EGLint *attributes) {
+    if (attributes && attributes[0] != EGL_NONE &&
+        (attributes[0] != EGL_RENDER_BUFFER || attributes[1] != EGL_BACK_BUFFER || attributes[2] != EGL_NONE)) {
+        platform_error = EGL_BAD_ATTRIBUTE;
+        return EGL_NO_SURFACE;
+    }
     if (dpy != w.native || !window || window->version != 3 || w.window ||
-        (attributes && attributes[0] != EGL_NONE) || window->width <= 0 || window->height <= 0 ||
+        window->width <= 0 || window->height <= 0 ||
         window->width > 8192 || window->height > 8192 || !window->surface ||
         get_display(window->surface) != w.display) return EGL_NO_SURFACE;
     w.window = window;
@@ -430,10 +535,10 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
 }
 
 static EGLBoolean fail_frame(void) {
-    if (!w.failed) fprintf(stderr,"Cannot submit Weston EGL frame %u\n",w.frames+1);
+    if (!w.failed) fprintf(stderr,"Cannot submit Wayland EGL frame %u\n",w.frames+1);
     w.failed = 1;
     lx_drop_connection();
-    if (w.display) roundtrip(w.display);
+    if (w.display && w.queue) roundtrip(w.display,w.queue);
     return EGL_FALSE;
 }
 
@@ -446,7 +551,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 #ifdef __APPLE__
         if (!strstr(renderer,"ANGLE Metal Renderer")) return fail_frame();
 #endif
-        fprintf(stderr,"Weston GLES renderer %s\n",renderer);
+        fprintf(stderr,"Wayland GLES renderer %s\n",renderer);
     }
     if (direct.limit) return present_image() ? EGL_TRUE : fail_frame();
 #ifdef __APPLE__
@@ -460,7 +565,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     if (gl_error() != GL_NO_ERROR) return fail_frame();
     convert();
 #endif
-    void *proxy = w.window->surface;
+    void *proxy = w.proxy;
     uint32_t v = version(proxy);
     union arg attach[] = {{.obj=w.buffer},{.i=0},{.i=0}};
     union arg damage[] = {{.i=0},{.i=0},{.i=w.width},{.i=w.height}};
@@ -468,7 +573,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     marshal(proxy,1,NULL,v,0,attach);
     marshal(proxy,v >= 4 ? 9 : 2,NULL,v,0,damage);
     marshal(proxy,6,NULL,v,0,NULL);
-    if (roundtrip(w.display) < 0 || w.busy || w.failed) return fail_frame();
+    if (roundtrip(w.display,w.queue) < 0 || w.busy || w.failed) return fail_frame();
     w.window->attached_width = w.width;
     w.window->attached_height = w.height;
     ++w.frames;
@@ -480,6 +585,7 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     if (direct.limit) return destroy_images(1);
     if (w.buffer) marshal(w.buffer,0,NULL,version(w.buffer),1,NULL);
     if (w.shm) drop(w.shm);
+    clear_queue();
     if (lx_release_pool(w.fd)) w.failed=1;
     free(w.rgba);
     w.rgba=NULL;
@@ -488,12 +594,75 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     return native_destroy(dpy,surface);
 }
 
+static EGLSurface create_window(EGLDisplay dpy, EGLConfig config, void *window, const EGLint *attributes) {
+    EGLSurface result = create(dpy,config,window,attributes);
+    if (result) ++w.platform_window;
+    return result;
+}
+
+static EGLSurface create_pixmap(EGLDisplay dpy, EGLConfig config, void *pixmap, const EGLint *attributes) {
+    (void)dpy;
+    (void)config;
+    (void)pixmap;
+    (void)attributes;
+    platform_error = EGL_BAD_NATIVE_PIXMAP;
+    return EGL_NO_SURFACE;
+}
+
+static __eglMustCastToProperFunctionPointerType lookup(const char *name) {
+    return lx_egl_resolve(name);
+}
+
+void *lx_egl_resolve(const char *name) {
+    if (!name || !native_proc) return NULL;
+    static const struct {
+        const char *name;
+        void *entry;
+    } methods[] = {
+        {"eglGetProcAddress",lookup},{"eglGetError",get_error},{"eglQueryString",query},
+        {"eglGetDisplay",display},{"eglGetPlatformDisplayEXT",get_platform},
+        {"eglChooseConfig",choose},{"eglGetConfigAttrib",attribute},
+        {"eglCreateWindowSurface",create},{"eglCreatePlatformWindowSurfaceEXT",create_window},
+        {"eglCreatePlatformPixmapSurfaceEXT",create_pixmap},{"eglDestroySurface",destroy},
+        {"eglMakeCurrent",bind_surface},{"eglGetCurrentSurface",current},
+        {"eglQuerySurface",inspect},{"eglSwapBuffers",swap}
+    };
+    for (size_t i=0; i<sizeof methods/sizeof methods[0]; ++i)
+        if (!strcmp(name,methods[i].name)) return methods[i].entry;
+    static const char *const allowed[] = {
+        "eglInitialize","eglTerminate","eglGetConfigs","eglBindAPI","eglQueryAPI",
+        "eglCreateContext","eglDestroyContext","eglGetCurrentContext","eglGetCurrentDisplay",
+        "eglQueryContext","eglReleaseThread","eglSwapInterval","eglWaitClient","eglWaitGL",
+        "eglCreateSync","eglDestroySync","eglClientWaitSync","eglGetSyncAttrib","eglWaitSync",
+        "eglCreateImage","eglDestroyImage","eglCreateImageKHR","eglDestroyImageKHR",
+        "eglCreateSyncKHR","eglDestroySyncKHR","eglClientWaitSyncKHR","eglGetSyncAttribKHR","eglWaitSyncKHR"
+    };
+    for (size_t i=0; i<sizeof allowed/sizeof allowed[0]; ++i) {
+        if (strcmp(name,allowed[i])) continue;
+        void *address = dlsym(native.egl,name);
+        if (address) return address;
+        return native_proc(name);
+    }
+    if (!strncmp(name,"gl",2) && name[2]>='A' && name[2]<='Z' && name[2]!='X')
+        return native_proc(name);
+    return NULL;
+}
+
+#ifndef PACKAGED_WAYLAND
 extern void *imports[64] __asm__("_lx_imports");
 extern const char names[] __asm__("_lx_names");
 extern const uint32_t count __asm__("_lx_count");
 
-int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
-    if (!lx_bind(lib,display,NULL)) return 0;
+#endif
+
+int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
+    if (!lib.egl || !lib.gles) return 0;
+    native = lib;
+    native_proc = dlsym(lib.egl,"eglGetProcAddress");
+    config_attribute = dlsym(lib.egl,"eglGetConfigAttrib");
+    current_surface = dlsym(lib.egl,"eglGetCurrentSurface");
+    native_error = dlsym(lib.egl,"eglGetError");
+    if (!native_proc || !config_attribute || !current_surface || !native_error) return 0;
     native_display = platform ? platform : dlsym(lib.egl,"eglGetDisplay");
     native_config = dlsym(lib.egl,"eglChooseConfig");
     native_surface = pbuffer ? pbuffer : dlsym(lib.egl,"eglCreatePbufferSurface");
@@ -513,22 +682,25 @@ int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
     release_thread = dlsym(lib.egl,"eglReleaseThread");
     if (!create_context || !destroy_context || !release_thread) return 0;
 #endif
-    const char *name=names;
-    for (uint32_t i=0; i<count; ++i) {
-        if (!strcmp(name,"eglQueryString")) imports[i] = query;
-        if (!strcmp(name,"eglChooseConfig")) imports[i] = choose;
-        if (!strcmp(name,"eglCreateWindowSurface")) imports[i] = create;
-        if (!strcmp(name,"eglMakeCurrent")) imports[i] = bind_surface;
-        if (!strcmp(name,"eglQuerySurface")) imports[i] = inspect;
-        if (!strcmp(name,"eglSwapBuffers")) imports[i] = swap;
-        if (!strcmp(name,"eglDestroySurface")) imports[i] = destroy;
-        name += strlen(name)+1;
-    }
     return native_display && native_config && native_surface && native_destroy && native_query &&
            read_pixels && gl_string && gl_error && finish;
 }
 
+#ifndef PACKAGED_WAYLAND
+int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
+    if (!lx_egl_open(lib,platform,pbuffer) || !lx_bind(lib,display,NULL)) return 0;
+    const char *name=names;
+    for (uint32_t i=0; i<count; ++i) {
+        if (!strncmp(name,"egl",3) && !(imports[i] = lx_egl_resolve(name))) return 0;
+        name += strlen(name)+1;
+    }
+    return 1;
+}
+#endif
+
 int lx_egl_ok(void) {
+    if (w.platform_display && w.platform_window)
+        fprintf(stderr,"EGL_EXT_platform_wayland display and window via eglGetProcAddress\n");
     return !w.failed && !w.surface && w.frames;
 }
 #endif

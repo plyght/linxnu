@@ -36,6 +36,9 @@ class DesktopImage(ThreadImage):
         super().__init__(elf, ordinal, linux, annotations)
         self.folder = folder
 
+    def call(self, name):
+        return "\n".join((self.page(30, name), f"add x30,x30,{self.low(name)}", "blr x30"))
+
     def metadata(self):
         super().metadata()
         unwind.rebase(self)

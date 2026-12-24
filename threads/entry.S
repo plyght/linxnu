@@ -22,7 +22,13 @@ _enter_thread:
     cbnz x16,Lrestore
     mov sp,x1
     mov x0,#0
+#ifdef __APPLE__
+    adrp x16,_ash_start@PAGE
+    add x16,x16,_ash_start@PAGEOFF
+    br x16
+#else
     b _ash_start
+#endif
 
 .globl _ash_service
 _ash_service:

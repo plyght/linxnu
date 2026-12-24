@@ -3,6 +3,9 @@
 #ifdef LINXNU_THREADS
 #include "../threads/runtime.h"
 #endif
+#ifdef LINXNU_DESKTOP
+#include "events.h"
+#endif
 #ifdef SESSION
 #include "session.h"
 #include <limits.h>
@@ -173,6 +176,9 @@ long ash_syscall(const word *r) {
 #ifdef GLIBC
     long result;
     if (glibc_call(r, &result)) return result;
+#ifdef LINXNU_DESKTOP
+    if (desktop_events_call(r, valid, &result)) return result;
+#endif
 #endif
 #ifdef LINXNU_NIRI_ROOT
     if (r[8] == 134 && r[0] == 13) return pipe_action(r);
@@ -351,7 +357,13 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     if (interactive)
         fputs("Files stay in Linux RAM until you type exit. Only shell builtins are available.\n", stderr);
 #ifdef LINXNU_THREADS
+#ifdef LINXNU_DESKTOP
+    if (!desktop_events_start()) return 1;
+#endif
     exit_status = (int)(thread_run(sp, valid, ash_syscall, 0, NULL) & 255);
+#ifdef LINXNU_DESKTOP
+    desktop_events_reset();
+#endif
 #else
     exit_status = (int)(enter_ash(sp) & 255);
 #endif
@@ -405,6 +417,9 @@ int main(int argc, char **argv) {
     stack = (unsigned char *)(((word)mapping + 2 * PAGE - 1) & ~(word)(PAGE - 1));
     if (mprotect(stack, STACK, PROT_READ | PROT_WRITE)) return 125;
     long switches = linxnu_run(arena, size, log_message, now, execute);
+#ifdef LINXNU_MODULES
+    glibc_fini();
+#endif
     memory_reset();
     munmap(mapping, total);
     free(arena);

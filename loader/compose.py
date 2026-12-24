@@ -8,7 +8,7 @@ from catalog import ROOT, ELFS, PROGRAMS, FILESYSTEM, PACKAGES, SHELL, PYTHON
 from elf import MAX_IMAGES, closure, load, require
 from fetch import CACHE, checked
 from plan import INDEX_PATH, INDEX, distro, emit
-from roots import BASE, describe, make_image, materialize
+from roots import BASE, BYTES, describe, make_image, materialize
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "threads"))
 from emit import ThreadImage
@@ -16,6 +16,7 @@ from emit import ThreadImage
 PROGRAM_ORDER = ("bash",) + tuple(name for name in PROGRAMS if name != "bash")
 NAMES = {path.name: path for path in ELFS}
 FOLDER = Path("build/arch-roots")
+PROFILES = {"": (), "niri": ("niri",), "desktop": ("niri", "quickshell")}
 
 
 def python_files():
@@ -50,11 +51,17 @@ def include_elf(files, path, data):
     files[path] = member, data
 
 
-def niri_objects():
+def desktop_objects(profile):
+    if not profile:
+        return {}, {}
     import desktop
     names = {p.name: p for p in desktop.ELFS}
     require(len(names) == len(desktop.ELFS), "ambiguous desktop object")
-    return [(names[elf.name], elf) for elf in desktop.graph("niri")]
+    graphs = {name: desktop.graph(name) for name in PROFILES[profile]}
+    objects = {names[elf.name]: elf for graph in graphs.values() for elf in graph}
+    if profile == "desktop":
+        require(objects.keys() == desktop.ELFS.keys(), "incomplete desktop closure")
+    return graphs, objects
 
 
 def arch_files():
@@ -86,55 +93,56 @@ def arch_files():
     return files
 
 
-def roots(create, niri=False):
+def roots(create, profile=""):
     BASE.mkdir(parents=True, exist_ok=True)
-    folder = Path("build/niri-roots") if niri else FOLDER
+    folder = Path("build", profile + "-roots") if profile else FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     files = arch_files()
-    if niri:
-        for path, elf in niri_objects():
-            include_elf(files, path, elf.data)
+    _, extra = desktop_objects(profile)
+    for path, elf in extra.items():
+        include_elf(files, path, elf.data)
+    size = 2 * BYTES if profile == "desktop" else BYTES
     for kind in ("ext4", "btrfs-16"):
         image = folder / (kind + ".img")
-        allow_inline = niri and kind == "btrfs-16"
+        allow_inline = bool(profile) and kind == "btrfs-16"
         if create:
-            make_image(kind, files, image, "@")
-            describe(image, files, allow_inline)
-        materialize(image, files, allow_inline)
+            make_image(kind, files, image, "@", size)
+            describe(image, files, allow_inline, size)
+        materialize(image, files, allow_inline, size)
         print("Verified signed Arch files for", kind)
 
 
-def generate(path, linux, niri=False):
+def generate(path, linux, profile=""):
     require(len(NAMES) == len(ELFS), "duplicate catalog name")
     index = INDEX_PATH.read_bytes()
     distro.digest(index, INDEX, "Arch operand index")
     annotations = json.loads(index)
     sources = {p.name: (ROOT, p) for p in ELFS}
-    if niri:
+    graphs, extra = desktop_objects(profile)
+    if profile:
         import desktop
         encoded = desktop.INDEX_PATH.read_bytes()
         distro.digest(encoded, desktop.INDEX, "desktop operand index")
         positions = json.loads(encoded)
-        extra = niri_objects()
-        for name, elf in extra:
+        for name, elf in extra.items():
             if elf.name in sources:
                 require(sources[elf.name][1] == name and ELFS[name] == desktop.ELFS[name] and
                         annotations[elf.name] == positions[elf.name], "conflicting desktop object")
             else:
                 sources[elf.name] = desktop.ROOT, name
                 annotations[elf.name] = positions[elf.name]
-        folder = Path("build/objects-niri-root")
+        folder = Path("build", "objects-" + profile + "-root")
         folder.mkdir(exist_ok=True)
     objects = []
     ids = {}
     programs = []
-    for program in PROGRAM_ORDER + (("niri",) if niri else ()):
-        graph = [elf for _, elf in extra] if program == "niri" else closure(program)
+    for program in PROGRAM_ORDER + tuple(graphs):
+        graph = graphs[program] if program in graphs else closure(program)
         for elf in graph:
             if elf.name not in ids:
                 ids[elf.name] = len(objects)
                 args = elf, len(objects), linux, annotations[elf.name]
-                objects.append(desktop.DesktopImage(*args, folder) if niri else ThreadImage(*args))
+                objects.append(desktop.DesktopImage(*args, folder) if profile else ThreadImage(*args))
         layout = [ids[elf.name] for elf in graph]
         require(layout[1] == 1 and len(objects) <= MAX_IMAGES, "unexpected interpreter or image count")
         app = graph[0]
@@ -144,7 +152,7 @@ def generate(path, linux, niri=False):
                          *([0] * (MAX_IMAGES - len(layout)))])
     modules = [(p, data) for p, (_, data) in python_files().items() if data]
     with path.open("w") as target:
-        emit(objects, linux, target, adjacent=niri)
+        emit(objects, linux, target, adjacent=bool(profile))
         print(".p2align 3\n.globl _bundle_count\n_bundle_count:\n.quad", len(programs), file=target)
         print(".globl _bundle_programs\n_bundle_programs:", file=target)
         for record in programs:
@@ -177,12 +185,10 @@ def generate(path, linux, niri=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    niri = args[:1] == ["--niri"]
-    if niri:
-        args.pop(0)
+    profile = args.pop(0)[2:] if args[:1] in (["--niri"], ["--desktop"]) else ""
     if args in (["--images"], ["--materialize"]):
-        roots(args[0] == "--images", niri)
+        roots(args[0] == "--images", profile)
     elif len(args) in (1, 2) and args[1:] in ([], ["--linux"]):
-        generate(Path(args[0]), "--linux" in args[1:], niri)
+        generate(Path(args[0]), "--linux" in args[1:], profile)
     else:
-        raise SystemExit("Use [--niri] --images, --materialize or output.s [--linux]")
+        raise SystemExit("Use [--niri|--desktop] --images, --materialize or output.s [--linux]")

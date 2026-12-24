@@ -1,0 +1,20 @@
+{
+  "extra/lua-filesystem-1.9.0-3-aarch64.pkg.tar.xz": [
+    "94d4824e31f58b6cb4d68336d7150d4e766bac2ad2b9e3d1c79ca77851b5aba2",
+    "3e3597c3b856ba84060dcff5f21541871f4f7ded180f7b90be64a1dc7331c434",
+    [
+      "usr/lib/lua/5.5/lfs.so",
+      "lfs.so",
+      "8cb3844fc25146a21dc35633623ca5971f1e19191833adaff426df83803d6dee"
+    ]
+  ],
+  "extra/lua-lpeg-1.1.0-5-aarch64.pkg.tar.xz": [
+    "625c55a8ed8588a0c8fbb28de22226aef30645373046bdbf8d5a34014a8ab648",
+    "d0186830146b90abe3f358ba1c558edd8a0e3adce3f97ec4d8b8c57eb9be5573",
+    [
+      "usr/lib/lua/5.5/lpeg.so",
+      "lpeg.so",
+      "2bee6874798071be97c9e4790fea4d54519201d2b9a2560454be1ef72fb068af"
+    ]
+  ]
+}

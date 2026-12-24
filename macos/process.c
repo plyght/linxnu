@@ -566,6 +566,17 @@ long session_call(const slot *r) {
     case 220: return clone_process(r);
     case 221: return execute(r);
     case 260: return wait_for_child(r);
+    case 279: {
+        if (y & ~3ul) return -22;
+        int n = capture_string(x, (char *)packet.bytes, 250);
+        if (n < 0) return n == -36 ? -22 : n;
+        int i = free_slot(0);
+        if (i < 0) return i;
+        long fd = rpc(nr, y, 0, 0, n);
+        if (fd < 0) return fd;
+        files[i] = (struct handle){(int)fd, 0, (int)(y & 1)};
+        return i;
+    }
     case 278: {
         if (z & ~3ul) return -22;
         slot n = y < SESSION_IO ? y : SESSION_IO;

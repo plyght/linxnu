@@ -13,7 +13,7 @@ struct packet {
     unsigned char bytes[SESSION_IO];
 };
 #ifdef BUNDLE
-enum { BUNDLE_LIMIT = 128 };
+enum { BUNDLE_LIMIT = 256 };
 struct program {
     slot count, entry, begin, end, objects[BUNDLE_LIMIT];
 };

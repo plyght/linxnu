@@ -223,6 +223,9 @@ class Image:
         suffix = "" if self.linux else "@PAGE"
         return f"adrp x{reg}, {name}{suffix}+{offset}"
 
+    def call(self, name):
+        return "bl " + name
+
     def low(self, name):
         return ":lo12:" + name if self.linux else name + "@PAGEOFF"
 
@@ -306,7 +309,7 @@ class Image:
         elif op & 0xffe0001f == 0xd4000001:
             require(op == 0xd4000001, "unknown SVC")
             self.stats["syscalls"] += 1
-            self.adapt_site(pc, ["str x30,[sp,#-16]!", "bl _ash_service", "ldr x30,[sp],#16"])
+            self.adapt_site(pc, ["str x30,[sp,#-16]!", self.call("_ash_service"), "ldr x30,[sp],#16"])
         elif op & ~31 in (0xd53bd040, 0xd51bd040):
             reg = op & 31
             low = self.low("Ltls")
@@ -370,7 +373,7 @@ class Image:
 
 def emit_images(objects, out, adjacent=False):
     if adjacent:
-        section = '.section .linxnu,"ax",%progbits' if objects[0].linux else '.section __TEXT,__linxnu,regular,pure_instructions'
+        section = '.section .linxnu,"ax",%progbits' if objects[0].linux else '.section __TEXT,__const'
         print(section, file=out)
     else:
         print(".text", file=out)

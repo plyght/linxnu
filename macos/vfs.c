@@ -270,6 +270,11 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     int fd = lookup(s, x);
     if (nr == 220) return replicate(s, passed);
     if (passed >= 0) return -22;
+    if (nr == 279) {
+        if (x & ~3ul || !p->size || p->size > 250 || p->bytes[p->size - 1] ||
+            strlen(name) + 1 != p->size) return -22;
+        return remember(s, call(nr, path, x, 0, 0, 0));
+    }
     if (nr == 166) {
         int previous = s->mask;
         s->mask = x & 0777;

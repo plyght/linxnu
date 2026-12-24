@@ -1,0 +1,69 @@
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from niri_root import EXPECTED, FRESH, SCRIPT, change, session
+
+BASE = Path("build/desktop-roots")
+SIZE = 256 << 20
+ADDITIONAL = rb"""set -eu
+python3.14 -I -B -S -c '
+import posix as os
+for name, flags in (("x" * 250, 0), ("bad", 4)):
+    try:
+        os.memfd_create(name, flags)
+    except OSError as error:
+        assert error.errno == 22
+    else:
+        raise RuntimeError("memfd_create accepted invalid arguments")
+fd = os.memfd_create("session", 1)
+assert not os.get_inheritable(fd)
+os.ftruncate(fd, 0)
+assert os.fstat(fd).st_size == 0
+assert os.write(fd, b"abcdef") == 6
+assert os.lseek(fd, 0, 0) == 0
+other = os.dup(fd)
+assert os.read(other, 3) == b"abc"
+os.close(other)
+assert os.read(fd, 3) == b"def"
+os.close(fd)
+print("memfd ready", flush=True)'
+/usr/bin/quickshell --version
+output=$(/usr/bin/quickshell --help)
+case "$output" in *shell.qml*ipc*|*ipc*shell.qml*) echo 'help ready';; *) exit 9;; esac
+if /usr/bin/quickshell --linxnu-invalid 2>/tmp/error; then exit 10; else code=$?; fi
+case "$(cat /tmp/error)" in *--linxnu-invalid*--help*) echo invalid=$code;; *) exit 11;; esac
+"""
+VERSION = b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n"
+DENIED = {
+    "niri": ("bin/niri", "lib/libinput.so.10"),
+    "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
+}
+
+
+def test(command):
+    with tempfile.TemporaryDirectory() as folder:
+        cwd = Path(folder) / "work"
+        cwd.mkdir()
+        disk = Path(folder) / "changed.img"
+        for kind in ("ext4", "btrfs-16"):
+            image = BASE / (kind + ".img")
+            full = session(command, cwd, image, ADDITIONAL + SCRIPT, VERSION + EXPECTED, 1, SIZE)
+            shell = session(command, cwd, image, b"test ! -e /tmp/error && " + FRESH, b"fresh\n", 0, SIZE)
+            if full < shell + 170000000:
+                raise SystemExit("Desktop dependencies were not read on demand")
+            print(f"PASS {kind} Bash, Python, memfd, Quickshell and Niri validation, {full} bytes read")
+            for program, files in DENIED.items():
+                script = b"echo ready\n/usr/bin/" + program.encode() + b" --version\n"
+                for name in files:
+                    shutil.copyfile(image, disk)
+                    change(disk, name)
+                    session(command, cwd, disk, script, b"ready\n", 126, SIZE)
+            print(f"PASS {kind} altered desktop programs and dependencies refused")
+
+
+if __name__ == "__main__":
+    if not sys.argv[1:]:
+        raise SystemExit("Missing desktop root command")
+    test([str(Path(a).absolute()) if Path(a).exists() else a for a in sys.argv[1:]])

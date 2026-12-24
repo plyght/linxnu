@@ -29,7 +29,7 @@ jobs:
       - name: Prepare ARM64 binaries and verified filesystem recipes
         run: |
           . tools/fixtures.sh
-          make distro-index glibc-index canvas wayland arch-index arch-images thread-fixture egl-index
+          make distro-index glibc-index canvas wayland arch-index arch-images thread-fixture module-index egl-index
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
@@ -39,6 +39,8 @@ jobs:
             build/arch-index.json
             build/arch-roots/*.json
             build/thread-fixture/*.s
+            build/events-fixture/*.s
+            build/module-index.json
             build/canvas.s
             build/canvas.sha256
             build/wayland-index.json
@@ -311,6 +313,9 @@ jobs:
       - name: Check Linux thread creation, thread-local storage, futex waits and exit
         if: success() || failure()
         run: make mac-threads
+      - name: Exercise Linux event loops and runtime loading of signed modules
+        if: success() || failure()
+        run: make mac-modules
       - name: Test Linux child processes, pipes and shared files
         if: success() || failure()
         run: make mac-session
@@ -344,7 +349,7 @@ jobs:
       - name: Repeat the hosted tests on ARM Linux and check the filesystems offline
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch arm-threads ARM_RUN= CC=gcc
+          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch arm-threads arm-modules ARM_RUN= CC=gcc
   desktop-index:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop]')
     runs-on: ubuntu-24.04
@@ -357,13 +362,13 @@ jobs:
       - name: Verify signed packages and run the original Arch desktop tools
         run: |
           . tools/fixtures.sh
-          make desktop-reference desktop-index niri-images
+          make desktop-reference desktop-index desktop-images
       - uses: actions/upload-artifact@v6
         with:
           name: desktop-index
           path: |
             build/desktop-index.json
-            build/niri-roots/*.json
+            build/desktop-roots/*.json
           retention-days: 1
   desktop:
     needs: [desktop-index, el1, programs, linux-root]
@@ -397,9 +402,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-desktop mac-niri-root
+          make mac-desktop mac-desktop-root
+      - name: Check a real client nested inside Arch Niri with Mesa and the EGL bridge
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri libwayland-client0 libwayland-cursor0 libwayland-egl1 fonts-dejavu-core xkb-data libwayland-server0 gnupg
+          make arm-nested CC=gcc ARM_RUN=
       - name: Repeat the adapted desktop commands on ARM Linux
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/kernel.s -o build/root.s arm-desktop arm-niri-root ARM_RUN= CC=gcc
+          make -o build/kernel.s -o build/root.s arm-desktop arm-desktop-root ARM_RUN= CC=gcc
