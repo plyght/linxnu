@@ -18,7 +18,13 @@
 typedef unsigned long word;
 enum {
     PAGE = 16384, STACK = 4 << 20, LIMIT = 128 << 20,
-    CHANNEL = 3, LIBRARY = 4, LIBRARIES = 2, HANDLE = 6, HANDLES = 16, FILES = 3
+#ifdef WAYLAND_EGL
+    LIBRARIES = 4,
+#else
+    LIBRARIES = 2,
+#endif
+    CHANNEL = 3, LIBRARY = 4, HANDLE = LIBRARY+LIBRARIES, HANDLES = 16, FILES = 3,
+    KEYMAP = HANDLE+HANDLES
 };
 extern unsigned char ash_text[] __asm__("_ash_text");
 extern unsigned char ash_text_end[] __asm__("_ash_text_end");
@@ -28,6 +34,13 @@ extern unsigned char client[] __asm__("_wayland_client");
 extern unsigned char client_data[] __asm__("_wayland_client_data");
 extern unsigned char ffi[] __asm__("_wayland_ffi");
 extern unsigned char ffi_data[] __asm__("_wayland_ffi_data");
+#ifdef WAYLAND_EGL
+#include "egl.h"
+extern unsigned char win[] __asm__("_wayland_window");
+extern unsigned char win_data[] __asm__("_wayland_window_data");
+extern unsigned char cursor[] __asm__("_wayland_cursor");
+extern unsigned char cursor_data[] __asm__("_wayland_cursor_data");
+#endif
 extern const struct {
     word text, offset, size, pages;
 } layout[LIBRARIES] __asm__("_wayland_layout");
@@ -42,19 +55,24 @@ static struct library {
     enum { NEW, OPEN, TEXT, DATA, CLOSED, PROTECTED } state;
 } libraries[LIBRARIES] = {
     {"/usr/lib/libwayland-client.so.0", "libwayland-client.so.0", client, client_data, -1, NEW},
-    {"/usr/lib/libffi.so.8", "libffi.so.8", ffi, ffi_data, -1, NEW}
+    {"/usr/lib/libffi.so.8", "libffi.so.8", ffi, ffi_data, -1, NEW},
+#ifdef WAYLAND_EGL
+    {"/usr/lib/libwayland-egl.so.1", "libwayland-egl.so.1", win, win_data, -1, NEW},
+    {"/usr/lib/libwayland-cursor.so.0", "libwayland-cursor.so.0", cursor, cursor_data, -1, NEW}
+#endif
 };
 
 static struct backing {
     int fd;
     dev_t device;
     ino_t inode;
-    word size;
+    word size, mapped;
     void *mapping;
     int used, sealed;
 } files[FILES], *handles[HANDLES];
 
-static int pair[2], closed, sent;
+static int pair[2], closed, sent, keymap;
+static const char *option;
 static struct lx_output output;
 static int compositor_result;
 static unsigned char *stack;
@@ -79,7 +97,7 @@ static int valid(word p, word n, int write_access) {
     }
     if (!write_access && inside(p, n, (word)ash_text, (word)ash_text_end - (word)ash_text)) return 1;
     for (int i = 0; i < FILES; ++i)
-        if (files[i].mapping && inside(p, n, (word)files[i].mapping, files[i].size)) return 1;
+        if (files[i].mapping && inside(p, n, (word)files[i].mapping, files[i].mapped)) return 1;
     return memory_valid(p,n,write_access);
 }
 
@@ -191,12 +209,13 @@ static long shared_op(const word *r, struct backing *file) {
     if (r[8] == 25) {
         if (r[1] == 1030) return duplicate(file,r[2]);
         if (r[1] == 2 && r[2] == 1) return 0;
-        if (r[1] == 1033 && r[2] == 2) {
-            file->sealed = 1;
+        if (r[1] == 1033 && (r[2] == 2 || r[2] == 3)) {
+            if (file->sealed & 1) return -1;
+            file->sealed |= r[2];
             return 0;
         }
     }
-    if (r[8] == 47 && !r[1] && !r[2] && r[3] && r[3] <= LIMIT && !file->mapping) {
+    if (r[8] == 47 && !r[1] && !r[2] && r[3] && r[3] <= LIMIT) {
         static const unsigned char zero[16384];
         while (file->size < r[3]) {
             word n = r[3]-file->size;
@@ -217,10 +236,11 @@ static long map(const word *r) {
     if (r[0] || !size || size > LIMIT || r[5]) return -22;
     if ((int)r[4] == -1) return memory_call(r);
     struct backing *file = backing(r[4]);
-    if (file && r[2] == 3 && r[3] == 1 && file->sealed && file->size == size && !file->mapping) {
+    if (file && r[2] == 3 && r[3] == 1 && (file->sealed & 2) && file->size == size && !file->mapping) {
         void *p = mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,file->fd,0);
         if (p == MAP_FAILED) return -12;
         file->mapping = p;
+        file->mapped = size;
         return (long)p;
     }
     return -13;
@@ -230,7 +250,7 @@ static long unmap(const word *r) {
     word p = r[0], n = r[1];
     if (!p || !n) return -22;
     for (int i = 0; i < FILES; ++i) {
-        if ((word)files[i].mapping != p || files[i].size != n) continue;
+        if ((word)files[i].mapping != p || files[i].mapped != n) continue;
         if (munmap((void *)p,n)) return -22;
         files[i].mapping = NULL;
         return 0;
@@ -244,6 +264,36 @@ static long io_error(void) {
     if (errno == EPIPE) return -32;
     if (errno == ECONNRESET) return -104;
     return -5;
+}
+
+static int receive_keymap(struct msghdr *msg, word control, word *bytes) {
+    int bad = msg->msg_flags & (MSG_TRUNC|MSG_CTRUNC), count = 0;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg,c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
+            bad = 1;
+            continue;
+        }
+        size_t length = c->cmsg_len - CMSG_LEN(0);
+        if (length != sizeof(int)) bad = 1;
+        for (size_t pos = 0; pos+sizeof(int) <= length; pos += sizeof(int)) {
+            int fd;
+            struct stat expected, actual;
+            memcpy(&fd,(unsigned char *)CMSG_DATA(c)+pos,sizeof fd);
+            if (++count != 1 || !output.key || keymap || fstat(output.keymap,&expected) ||
+                fstat(fd,&actual) || expected.st_dev != actual.st_dev ||
+                expected.st_ino != actual.st_ino || actual.st_size || actual.st_nlink) bad = 1;
+            close(fd);
+        }
+    }
+    if (bad) return 0;
+    if (count) {
+        uint32_t rights[] = {20,0,1,1,KEYMAP,0};
+        if (*bytes < sizeof rights || !valid(control,sizeof rights,1)) return 0;
+        memcpy((void *)control,rights,sizeof rights);
+        *bytes = sizeof rights;
+        keymap = 1;
+    } else *bytes = 0;
+    return 1;
 }
 
 static long messages(const word *r) {
@@ -275,7 +325,10 @@ static long messages(const word *r) {
         unsigned char bytes[CMSG_SPACE(HANDLES*sizeof(int))];
     } control;
     struct msghdr msg = {.msg_iov = iov, .msg_iovlen = header.count};
-    if (!reading && header.bytes) {
+    if (reading) {
+        msg.msg_control = control.bytes;
+        msg.msg_controllen = sizeof control.bytes;
+    } else if (header.bytes) {
         struct {
             word length;
             uint32_t level, type;
@@ -310,8 +363,7 @@ static long messages(const word *r) {
     ssize_t count = reading ? recvmsg(pair[0],&msg,flags) : sendmsg(pair[0],&msg,flags);
     if (count < 0) return io_error();
     if (reading) {
-        if (msg.msg_flags & (MSG_TRUNC|MSG_CTRUNC)) return -5;
-        header.bytes = 0;
+        if (!receive_keymap(&msg,header.control,&header.bytes)) return -5;
         header.flags = 0;
         memcpy((void *)r[1],&header,sizeof header);
     } else if (header.bytes && count) ++sent;
@@ -335,7 +387,7 @@ static long wait_socket(const word *r) {
 }
 
 static long log_vectors(const word *r) {
-    if (r[0] != 2 || r[2] > 16 || !valid(r[1],r[2]*16,0)) return -9;
+    if ((r[0] != 1 && r[0] != 2) || r[2] > 16 || !valid(r[1],r[2]*16,0)) return -9;
     long total = 0;
     for (word i = 0; i < r[2]; ++i) {
         word v[2];
@@ -351,6 +403,42 @@ static long log_vectors(const word *r) {
 long ash_syscall(const word *r) {
     switch (r[8]) {
     case 56: return open_library(r);
+    case 64:
+        if (r[0] != 1 && r[0] != 2) return -9;
+        if (r[2] > 4096 || !valid(r[1],r[2],0)) return -14;
+        return (long)fwrite((void *)r[1],1,r[2],stderr);
+    case 135: {
+        static word blocked;
+        if (r[3] != sizeof(word)) return -22;
+        word mask=0;
+        if (r[1]) {
+            if (!valid(r[1],sizeof mask,0)) return -14;
+            memcpy(&mask,(void *)r[1],sizeof mask);
+            if (r[0] > 2) return -22;
+        }
+        if (r[2]) {
+            if (!valid(r[2],sizeof blocked,1)) return -14;
+            memcpy((void *)r[2],&blocked,sizeof blocked);
+        }
+        if (r[1]) {
+            if (r[0] == 0) blocked |= mask;
+            if (r[0] == 1) blocked &= ~mask;
+            if (r[0] == 2) blocked = mask;
+            blocked &= ~((1ul<<8)|(1ul<<18));
+        }
+        return 0;
+    }
+    case 101: {
+        if (!valid(r[0],16,0) || (r[1] && !valid(r[1],16,1))) return -14;
+        struct timespec ts;
+        memcpy(&ts,(void*)r[0],sizeof ts);
+        if (ts.tv_sec || ts.tv_nsec < 0 || ts.tv_nsec > 100000000) return -22;
+        struct timespec left;
+        if (!nanosleep(&ts,&left)) return 0;
+        if (errno != EINTR) return -22;
+        if (r[1]) memcpy((void *)r[1],&left,sizeof left);
+        return -4;
+    }
     case 66: return log_vectors(r);
     case 73: return wait_socket(r);
     case 96: case 113: case 172: case 178: return dispatch(r,valid,NULL,NULL);
@@ -361,6 +449,10 @@ long ash_syscall(const word *r) {
     case 226: return protect(r);
     case 279: return shared_file(r);
     case 25: case 47: case 57: case 63: case 80:
+        if (r[0] == KEYMAP && keymap == 1 && r[8] == 57) {
+            keymap = 2;
+            return 0;
+        }
         if (r[0] >= LIBRARY && r[0] < LIBRARY+LIBRARIES) return library_fd(r);
         if (backing(r[0])) return shared_op(r,backing(r[0]));
         if (closed || r[0] != CHANNEL) return -9;
@@ -382,23 +474,32 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     invoke = linux_call;
     unsigned char *top = stack+STACK, *cursor = top-16;
     arc4random_buf(cursor,16);
-    const char *strings[] = {"/usr/bin/weston-simple-shm","WAYLAND_SOCKET=3","XDG_RUNTIME_DIR=/","HOME=/"};
-    word a[4];
-    for (int i = 0; i < 4; ++i) {
+#ifdef WAYLAND_EGL
+    const char *name = "/usr/bin/weston-simple-egl";
+#else
+    const char *name = "/usr/bin/weston-simple-shm";
+#endif
+    const char *strings[] = {name,"WAYLAND_SOCKET=3","XDG_RUNTIME_DIR=/","HOME=/",option};
+    word a[5] = {0};
+    for (int i = 0; i < 5 && strings[i]; ++i) {
         size_t n = strlen(strings[i])+1;
         cursor -= n;
         memcpy(cursor,strings[i],n);
         a[i] = (word)cursor;
     }
     const word initial[] = {
-        1,a[0],0,a[1],a[2],a[3],0,
+        option ? 2u : 1u,a[0],a[4],0,a[1],a[2],a[3],0,
         3,(word)ash_text+64,4,56,5,ash_text[56],6,PAGE,7,(word)distro_ld,9,(word)distro_entry,
         11,0,12,0,13,0,14,0,16,3,17,100,23,0,25,(word)top-16,31,a[0],0,0
     };
     word *sp = (word *)(((word)cursor-sizeof initial) & ~15ul);
-    memcpy(sp,initial,sizeof initial);
+    if (option) memcpy(sp,initial,sizeof initial);
+    else {
+        memcpy(sp,initial,2*sizeof(word));
+        memcpy(sp+2,initial+3,sizeof initial-3*sizeof(word));
+    }
     long status = enter_ash(sp);
-    int ok = !status && closed && sent && distro_relro == 3;
+    int ok = !status && closed && sent && distro_relro == 3 && (!output.key || keymap == 2);
     for (int i = 0; i < LIBRARIES; ++i) {
         if (libraries[i].fd >= 0) call(57,libraries[i].fd,0,0,0);
         if (libraries[i].state != PROTECTED) ok = 0;
@@ -436,11 +537,27 @@ static void log_line(const char *s, int n) {
     if (n > 0) fwrite(s,1,(size_t)n,stderr);
 }
 
-int lx_run(const struct lx_output *target) {
+static int private_file(void) {
+    char path[] = "/tmp/.linxnu-wayland.XXXXXX";
+    int fd = mkstemp(path);
+    struct stat st;
+    if (fd < 0) return -1;
+    if (unlink(path) || fcntl(fd,F_SETFD,FD_CLOEXEC) || fstat(fd,&st) ||
+        !S_ISREG(st.st_mode) || st.st_nlink || st.st_uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int lx_run(const struct lx_output *target, const char *argument) {
     if (!target || !target->present || target->allowed || output.present) return -1;
+    if (argument && strcmp(argument,"-v") && strcmp(argument,"-f")) return -1;
+    option = argument;
     if (socketpair(AF_UNIX,SOCK_STREAM,0,pair)) return -1;
     output = *target;
     output.allowed = allowed;
+    output.keymap = -1;
     int result = -1;
     word bytes = 96ul << 20;
     void *arena = calloc(1,bytes);
@@ -450,13 +567,15 @@ int lx_run(const struct lx_output *target) {
     stack = (unsigned char *)(((word)region+2*PAGE-1) & ~(word)(PAGE-1));
     if (mprotect(stack,STACK,PROT_READ|PROT_WRITE)) goto done;
     for (int i = 0; i < FILES; ++i) {
-        char path[] = "/tmp/.linxnu-wayland.XXXXXX";
-        int fd = files[i].fd = mkstemp(path);
         struct stat st;
-        if (fd < 0 || unlink(path) || fcntl(fd,F_SETFD,FD_CLOEXEC) || fstat(fd,&st) ||
-            !S_ISREG(st.st_mode) || st.st_nlink || st.st_uid != geteuid()) goto done;
+        files[i].fd = private_file();
+        if (files[i].fd < 0 || fstat(files[i].fd,&st)) goto done;
         files[i].device = st.st_dev;
         files[i].inode = st.st_ino;
+    }
+    if (output.key) {
+        output.keymap = private_file();
+        if (output.keymap < 0) goto done;
     }
     if (fcntl(pair[0],F_SETFD,FD_CLOEXEC) || fcntl(pair[1],F_SETFD,FD_CLOEXEC)) goto done;
 #ifdef SO_NOSIGPIPE
@@ -472,8 +591,9 @@ int lx_run(const struct lx_output *target) {
 done:
     close(pair[0]);
     close(pair[1]);
+    if (output.keymap >= 0) close(output.keymap);
     for (int i = 0; i < FILES; ++i) {
-        if (files[i].mapping) munmap(files[i].mapping,files[i].size);
+        if (files[i].mapping) munmap(files[i].mapping,files[i].mapped);
         if (files[i].fd >= 0) close(files[i].fd);
     }
     memory_reset();
@@ -481,3 +601,31 @@ done:
     free(arena);
     return result;
 }
+
+#ifdef WAYLAND_EGL
+void lx_drop_connection(void) {
+    shutdown(pair[0],SHUT_RDWR);
+}
+
+int lx_frame_pool(size_t bytes, void **mapping) {
+    struct backing *file = files+FILES-1;
+    if (!bytes || bytes > LIMIT || file->used || file->mapping || ftruncate(file->fd,bytes)) return -1;
+    void *p = mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,file->fd,0);
+    if (p == MAP_FAILED) return -1;
+    file->used = 1;
+    file->sealed = 3;
+    file->size = file->mapped = bytes;
+    file->mapping = p;
+    *mapping = p;
+    return duplicate(file,0);
+}
+
+int lx_release_pool(int fd) {
+    struct backing *file=files+FILES-1;
+    if (backing(fd) != file || !file->mapping || munmap(file->mapping,file->mapped)) return -1;
+    handles[fd-HANDLE] = NULL;
+    file->mapping = NULL;
+    file->used = 0;
+    return 0;
+}
+#endif

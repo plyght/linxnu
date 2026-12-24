@@ -9,7 +9,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "bind.h"
+#ifdef WAYLAND_EGL
+#include "../wayland/egl.h"
+#else
 #include "draw.h"
+#endif
 
 static PFNEGLGETPLATFORMDISPLAYEXTPROC platform_display;
 static PFNEGLQUERYSTRINGPROC query_string;
@@ -50,18 +54,19 @@ static int metal_device(EGLDisplay display) {
 
 static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLint *bounds) {
     EGLint target = 0;
-    if (output || !bounds || bounds[0] != EGL_WIDTH || bounds[1] != WIDTH ||
-        bounds[2] != EGL_HEIGHT || bounds[3] != HEIGHT || bounds[4] != EGL_NONE ||
+    if (output || !bounds || bounds[0] != EGL_WIDTH || bounds[1] <= 0 || bounds[1] > 8192 ||
+        bounds[2] != EGL_HEIGHT || bounds[3] <= 0 || bounds[3] > 8192 || bounds[4] != EGL_NONE ||
+        (size_t)bounds[1]*bounds[3]*4 > (128u<<20) ||
         !extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_iosurface_client_buffer") ||
         !config_attribute(display,config,EGL_BIND_TO_TEXTURE_TARGET_ANGLE,&target) ||
         !metal_device(display)) return EGL_NO_SURFACE;
     selected = 1;
-    NSDictionary *spec = @{(id)kIOSurfaceWidth:@(WIDTH), (id)kIOSurfaceHeight:@(HEIGHT),
+    NSDictionary *spec = @{(id)kIOSurfaceWidth:@(bounds[1]), (id)kIOSurfaceHeight:@(bounds[3]),
         (id)kIOSurfaceBytesPerElement:@4, (id)kIOSurfacePixelFormat:@((uint32_t)'BGRA')};
     output = IOSurfaceCreate((__bridge CFDictionaryRef)spec);
     if (!output) return EGL_NO_SURFACE;
     const EGLint settings[] = {
-        EGL_WIDTH, WIDTH, EGL_HEIGHT, HEIGHT, EGL_IOSURFACE_PLANE_ANGLE, 0,
+        EGL_WIDTH, bounds[1], EGL_HEIGHT, bounds[3], EGL_IOSURFACE_PLANE_ANGLE, 0,
         EGL_TEXTURE_TARGET, target, EGL_TEXTURE_FORMAT, EGL_TEXTURE_RGBA,
         EGL_TEXTURE_INTERNAL_FORMAT_ANGLE, GL_BGRA_EXT, EGL_TEXTURE_TYPE_ANGLE, GL_UNSIGNED_BYTE,
         EGL_NONE
@@ -69,16 +74,31 @@ static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLi
     return create_buffer(display,EGL_IOSURFACE_ANGLE,(EGLClientBuffer)output,config,settings);
 }
 
-static int matches(const unsigned char *src, const unsigned char *expected, size_t stride, int invert) {
-    for (int y = 0; y < HEIGHT; ++y) {
-        const unsigned char *row = src+stride*(invert ? HEIGHT-1-y : y);
-        for (int x = 0; x < WIDTH; ++x, row += 4, expected += 4)
+static int matches(const unsigned char *src, const unsigned char *expected, size_t stride,
+                   size_t width, size_t height, int invert) {
+    for (size_t y = 0; y < height; ++y) {
+        const unsigned char *row = src+stride*(invert ? height-1-y : y);
+        for (size_t x = 0; x < width; ++x, row += 4, expected += 4)
             if (row[2] != expected[0] || row[1] != expected[1] ||
                 row[0] != expected[2] || row[3] != expected[3]) return 0;
     }
     return 1;
 }
 
+#ifdef WAYLAND_EGL
+int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, size_t height) {
+    if (!selected || !output || !width || !height || IOSurfaceGetWidth(output) != width ||
+        IOSurfaceGetHeight(output) != height || IOSurfaceGetPixelFormat(output) != 'BGRA') return 0;
+    size_t stride = IOSurfaceGetBytesPerRow(output);
+    if (stride < width*4 || stride > IOSurfaceGetAllocSize(output)/height ||
+        IOSurfaceLock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess) return 0;
+    const unsigned char *base = IOSurfaceGetBaseAddress(output);
+    int ok = base && (!rgba || matches(base,rgba,stride,width,height,0));
+    for (size_t y = 0; ok && y < height; ++y)
+        memcpy((unsigned char *)pixels+4*width*y,base+stride*(height-1-y),4*width);
+    return IOSurfaceUnlock(output,kIOSurfaceLockReadOnly,NULL) == kIOReturnSuccess && ok;
+}
+#else
 static int readback(const unsigned char *pixels) {
     if (!output || IOSurfaceGetWidth(output) != WIDTH || IOSurfaceGetHeight(output) != HEIGHT ||
         IOSurfaceGetPixelFormat(output) != 'BGRA') return 0;
@@ -86,18 +106,24 @@ static int readback(const unsigned char *pixels) {
     if (stride < WIDTH*4 || stride > IOSurfaceGetAllocSize(output)/HEIGHT ||
         IOSurfaceLock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess) return 0;
     const unsigned char *base = IOSurfaceGetBaseAddress(output);
-    int normal = base && matches(base,pixels,stride,0);
-    int flipped = base && matches(base,pixels,stride,1);
+    int normal = base && matches(base,pixels,stride,WIDTH,HEIGHT,0);
+    int flipped = base && matches(base,pixels,stride,WIDTH,HEIGHT,1);
     if (IOSurfaceUnlock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess || normal == flipped)
         return 0;
     fprintf(stderr,"PASS IOSurface and glReadPixels match with %s row order\n",normal ? "same" : "reversed");
     return 1;
 }
 
+#endif
+
 static int load(void) {
     struct lx_library lib = {dlopen("@executable_path/angle/libEGL.dylib",RTLD_NOW|RTLD_LOCAL),
                              dlopen("@executable_path/angle/libGLESv2.dylib",RTLD_NOW|RTLD_LOCAL)};
+#ifdef WAYLAND_EGL
+    if (!lx_egl_init(lib,metal_display,shared_buffer)) return 0;
+#else
     if (!lx_bind(lib,metal_display,shared_buffer)) return 0;
+#endif
     platform_display = dlsym(lib.egl,"eglGetPlatformDisplayEXT");
     query_string = dlsym(lib.egl,"eglQueryString");
     config_attribute = dlsym(lib.egl,"eglGetConfigAttrib");
@@ -110,18 +136,37 @@ static int load(void) {
            extension(query_string(EGL_NO_DISPLAY,EGL_EXTENSIONS),"EGL_ANGLE_platform_angle");
 }
 
+static int prepare(void) {
+    if (!load()) {
+        const char *error = dlerror();
+        fprintf(stderr,"Cannot load ANGLE imports (%s)\n",error ? error : "extension unavailable");
+        return 1;
+    }
+    fprintf(stderr,"PASS loaded ANGLE and bound Linux EGL/GLES imports\n");
+    if (!MTLCreateSystemDefaultDevice() && !MTLCopyAllDevices().count) {
+        fprintf(stderr,"SKIP Metal rendering, no Metal device available\n");
+        return 77;
+    }
+    return 0;
+}
+
+#ifdef WAYLAND_EGL
+int lx_metal_start(void) {
+    return prepare();
+}
+
+int lx_metal_finish(void) {
+    int ok = selected && output && lx_egl_ok();
+    if (!ok) fprintf(stderr,"Metal Wayland render failed (EGL %#x)\n",egl_error());
+    if (output) CFRelease(output);
+    output = NULL;
+    return ok;
+}
+#else
 int main(void) {
     @autoreleasepool {
-        if (!load()) {
-            const char *error = dlerror();
-            fprintf(stderr,"Cannot load ANGLE imports (%s)\n",error ? error : "extension unavailable");
-            return 1;
-        }
-        fprintf(stderr,"PASS loaded ANGLE and bound Linux EGL/GLES imports\n");
-        if (!MTLCreateSystemDefaultDevice() && !MTLCopyAllDevices().count) {
-            fprintf(stderr,"SKIP Metal rendering, no Metal device available\n");
-            return 77;
-        }
+        int ready = prepare();
+        if (ready) return ready;
         unsigned char pixels[BYTES*COUNT];
         char renderer[RENDERER] = {0};
         int status = linux_draw(pixels,renderer);
@@ -136,3 +181,4 @@ int main(void) {
         return fwrite(pixels,BYTES,COUNT,stdout) != COUNT;
     }
 }
+#endif

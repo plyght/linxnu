@@ -12,7 +12,10 @@ struct lx_output {
     int (*allowed)(void *, int);
     int (*present)(void *, const struct lx_frame *);
     uint32_t (*timestamp)(void *);
+    uint32_t (*key)(void *);
+    void (*fullscreen)(void *, int);
+    int keymap;
 };
 
 int lx_serve(int, const struct lx_output *);
-int lx_run(const struct lx_output *);
+int lx_run(const struct lx_output *, const char *);

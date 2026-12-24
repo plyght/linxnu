@@ -42,3 +42,11 @@ fetch main libffi-3.8.3-r0 15e5b21fb91a80fca9c42101dc8289bc58ce9e176353b8c030f9a
     usr/lib/libffi.so.8.5.3 ffi usr/lib/libffi.so.8
 fetch community weston-clients-14.0.2-r1 6abf86b9d6ac0677931a942acd9207c910fb25a2f3ec11ca29cc8e50adf4eb72 \
     usr/bin/weston-simple-shm weston usr/bin/weston-simple-shm
+if [ "${1:-}" = egl ]; then
+    fetch community weston-clients-14.0.2-r1 6abf86b9d6ac0677931a942acd9207c910fb25a2f3ec11ca29cc8e50adf4eb72 \
+        usr/bin/weston-simple-egl triangle usr/bin/weston-simple-egl
+    fetch main wayland-libs-egl-1.23.1-r3 dad019588a636c5e7a632db8f62e8d5a2c760da91eef8b75b08ab3842c276875 \
+        usr/lib/libwayland-egl.so.1.23.1 window usr/lib/libwayland-egl.so.1
+    fetch main wayland-libs-cursor-1.23.1-r3 c12e4c90ea1fa95d51c940d407405685ff25100bd63efabb71cd3dc067e070f6 \
+        usr/lib/libwayland-cursor.so.0.23.1 cursor usr/lib/libwayland-cursor.so.0
+fi

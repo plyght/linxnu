@@ -17,7 +17,7 @@ enum {
 
 enum kind {
     FREE, DISPLAY, REGISTRY, CALLBACK, COMPOSITOR, SURFACE, REGION, SHM, POOL,
-    BUFFER, WM, ROLE, TOP, OUTPUT
+    BUFFER, WM, ROLE, TOP, OUTPUT, CURSOR, SEAT, KEYBOARD
 };
 
 static const struct {
@@ -28,7 +28,8 @@ static const struct {
     {COMPOSITOR, "wl_compositor", 4},
     {SHM, "wl_shm", 1},
     {WM, "xdg_wm_base", 1},
-    {OUTPUT, "wl_output", 3}
+    {OUTPUT, "wl_output", 3},
+    {SEAT, "wl_seat", 1}
 };
 
 struct pool {
@@ -58,7 +59,8 @@ struct session {
     struct pool pools[MAX_FDS];
     uint32_t wm, surface, role, top, serial, configure, scale;
     uint32_t callbacks[MAX_CALLBACKS], count;
-    uint32_t attached;
+    uint32_t attached, cursor, keyboard;
+    int focused, fullscreen;
     struct buffer pending;
     int dirty, configured, mapped, closing, disconnected;
     uint32_t *pixels;
@@ -112,7 +114,7 @@ static int receive(struct session *s, void *data, size_t size) {
     return 1;
 }
 
-static int emit(struct session *s, uint32_t id, unsigned op, const uint32_t *data, size_t n) {
+static int send_event(struct session *s, uint32_t id, unsigned op, const uint32_t *data, size_t n, int fd) {
     if (n > MAX_EVENT) return 0;
     uint32_t message[MAX_EVENT+2] = {id, ((uint32_t)(2+n)<<18) | op};
     if (n) memcpy(message+2, data, n*4);
@@ -122,7 +124,24 @@ static int emit(struct session *s, uint32_t id, unsigned op, const uint32_t *dat
 #ifdef MSG_NOSIGNAL
         flags = MSG_NOSIGNAL;
 #endif
-        ssize_t written = send(s->socket, (const char *)message+pos, size-pos, flags);
+        struct iovec iov = {.iov_base = (char *)message+pos, .iov_len = size-pos};
+        struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1};
+        union {
+            struct cmsghdr align;
+            unsigned char bytes[CMSG_SPACE(sizeof(int))];
+        } control;
+        if (!pos && fd >= 0) {
+            memset(&control,0,sizeof control);
+            msg.msg_control = control.bytes;
+            msg.msg_controllen = sizeof control.bytes;
+            struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+            if (!c) return 0;
+            c->cmsg_level = SOL_SOCKET;
+            c->cmsg_type = SCM_RIGHTS;
+            c->cmsg_len = CMSG_LEN(sizeof fd);
+            memcpy(CMSG_DATA(c),&fd,sizeof fd);
+        }
+        ssize_t written = sendmsg(s->socket,&msg,flags);
         if (written < 0 && errno == EINTR) continue;
         if (written <= 0) {
             if (s->closing && written < 0 && (errno == ECONNRESET || errno == EPIPE))
@@ -132,6 +151,10 @@ static int emit(struct session *s, uint32_t id, unsigned op, const uint32_t *dat
         pos += written;
     }
     return 1;
+}
+
+static int emit(struct session *s, uint32_t id, unsigned op, const uint32_t *data, size_t n) {
+    return send_event(s,id,op,data,n,-1);
 }
 
 static int value(struct session *s, uint32_t id, unsigned op, uint32_t v) {
@@ -181,6 +204,7 @@ static int callback(struct session *s, uint32_t id, uint32_t data) {
 
 static int announce(struct session *s, uint32_t id) {
     for (unsigned i = 0; i < sizeof globals / sizeof globals[0]; ++i) {
+        if (globals[i].kind == SEAT && !s->output->key) continue;
         uint32_t p[MAX_EVENT] = {i+1};
         unsigned n = 1+string(p+1,globals[i].name);
         p[n++] = globals[i].version;
@@ -196,6 +220,7 @@ static int bind_global(struct session *s, uint32_t *p, unsigned n) {
     uint32_t version = p[n-2], id = p[n-1];
     if (strcmp((char *)(p+2),globals[i].name) || !version || version > globals[i].version ||
         !create(s,id,globals[i].kind,version)) return 0;
+    if (globals[i].kind == SEAT) return s->output->key && value(s,id,0,2);
     if (globals[i].kind == SHM) return value(s,id,0,0) && value(s,id,0,1);
     if (globals[i].kind == OUTPUT) {
         uint32_t geom[MAX_EVENT] = {0};
@@ -271,19 +296,51 @@ static int copy_pixels(struct session *s, const struct buffer *b) {
     return 1;
 }
 
+static int configure(struct session *s) {
+    if (s->configure) return 0;
+    uint32_t cfg[] = {0,0,s->fullscreen ? 4u : 0u,2};
+    if (s->output->key) {
+        cfg[0] = s->output->width;
+        cfg[1] = s->output->height;
+    }
+    s->configure = ++s->serial;
+    return emit(s,s->top,0,cfg,s->fullscreen ? 4 : 3) && value(s,s->role,0,s->configure);
+}
+
+static int keyboard(struct session *s, uint32_t ms) {
+    if (!s->keyboard || s->closing || s->configure) return 1;
+    if (!s->focused) {
+        uint32_t enter[] = {++s->serial,s->surface,0};
+        uint32_t modifiers[] = {++s->serial,0,0,0,0};
+        if (!emit(s,s->keyboard,1,enter,3) || !emit(s,s->keyboard,4,modifiers,5)) return 0;
+        s->focused = 1;
+    }
+    uint32_t key = s->output->key(s->output->context);
+    if (!key) return 1;
+    if (key > 767) return 0;
+    uint32_t event[] = {++s->serial,ms,key,1};
+    if (!emit(s,s->keyboard,3,event,4)) return 0;
+    event[0] = ++s->serial;
+    event[3] = 0;
+    return emit(s,s->keyboard,3,event,4);
+}
+
 static int commit(struct session *s) {
     if (!s->top) return 0;
     if (!s->configured) {
-        if (s->pending.pool || s->configure) return 0;
-        uint32_t cfg[3] = {0};
-        s->configure = ++s->serial;
+        if (s->pending.pool) return 0;
         s->dirty = 0;
-        return emit(s,s->top,0,cfg,3) && value(s,s->role,0,s->configure);
+        return configure(s);
     }
     if (s->dirty) {
         s->dirty = 0;
         struct buffer *b = &s->pending;
         if (!b->pool) {
+            if (s->focused) {
+                uint32_t leave[] = {++s->serial,s->surface};
+                if (!emit(s,s->keyboard,2,leave,2)) return 0;
+                s->focused = 0;
+            }
             s->configured = s->mapped = 0;
             return 1;
         }
@@ -301,7 +358,7 @@ static int commit(struct session *s) {
             s->closing = 1;
         }
     }
-    if (s->mapped && !s->closing) {
+    if (s->mapped) {
         uint32_t ms;
         if (s->output->timestamp) ms = s->output->timestamp(s->output->context);
         else {
@@ -309,6 +366,7 @@ static int commit(struct session *s) {
             if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
             ms = (uint32_t)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000);
         }
+        if (!keyboard(s,ms)) return 0;
         for (uint32_t i = 0; i < s->count; ++i)
             if (!callback(s,s->callbacks[i],ms)) return 0;
         s->count = 0;
@@ -378,6 +436,7 @@ static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p,
         }
     } else if (is(s,id,TOP)) {
         if (!op && !n) {
+            s->focused = s->fullscreen = 0;
             s->mapped = s->configured = 0;
             s->configure = s->top = s->attached = 0;
             unref(s->pending.pool);
@@ -387,8 +446,14 @@ static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p,
         if (op == 1 && n == 1 && !p[0]) return 1;
         if ((op == 2 || op == 3) && valid_string(p,n)) return 1;
         if ((op == 7 || op == 8) && n == 2 && (int32_t)p[0] >= 0 && (int32_t)p[1] >= 0) return 1;
-        if ((op == 9 || op == 10 || op == 12 || op == 13) && !n) return 1;
-        if (op == 11 && n == 1 && (!p[0] || is(s,p[0],OUTPUT))) return 1;
+        if ((op == 9 || op == 10 || op == 13) && !n) return 1;
+        if ((op == 11 && n == 1 && (!p[0] || is(s,p[0],OUTPUT))) || (op == 12 && !n)) {
+            if (!s->output->key) return 1;
+            if (s->configure) return 0;
+            s->fullscreen = op == 11;
+            if (s->output->fullscreen) s->output->fullscreen(s->output->context,s->fullscreen);
+            return !s->configured || configure(s);
+        }
     }
     return 0;
 }
@@ -410,7 +475,24 @@ static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, uns
             s->scale = 1;
             return 1;
         }
+        if (!op && n == 1 && s->output->key && s->surface && s->top && !s->cursor && create(s,p[0],CURSOR,o->version)) {
+            s->cursor = p[0];
+            return 1;
+        }
         if (op == 1 && n == 1) return create(s,p[0],REGION,1);
+        break;
+    case SEAT:
+        if (op == 1 && n == 1 && !s->keyboard && create(s,p[0],KEYBOARD,1)) {
+            s->keyboard = p[0];
+            uint32_t map[] = {0,0};
+            return send_event(s,s->keyboard,0,map,2,s->output->keymap);
+        }
+        break;
+    case CURSOR:
+        if (!op && !n) {
+            s->cursor = 0;
+            return destroy(s,id);
+        }
         break;
     case REGION:
         if (!op && !n) return destroy(s,id);
@@ -482,6 +564,11 @@ int lx_serve(int fd, const struct lx_output *output) {
     int on = 1;
     if (setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)) return -1;
 #endif
+    if (output->key) {
+        struct stat st;
+        if (fstat(output->keymap,&st) || st.st_size || st.st_uid != geteuid() ||
+            st.st_nlink || !S_ISREG(st.st_mode)) return -1;
+    }
     struct session *s = calloc(1,sizeof *s);
     if (!s) return -1;
     s->socket = fd;

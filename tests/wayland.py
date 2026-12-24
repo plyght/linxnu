@@ -32,7 +32,8 @@ def message(oid, op, *args):
 
 
 class Session:
-    def __init__(self, program):
+    def __init__(self, program, *arguments):
+        self.arguments = arguments
         self.program = program
         self.fds = []
         self.output = bytearray()
@@ -42,7 +43,7 @@ class Session:
         self.pipe, fd = socket.socketpair()
         self.pipe.settimeout(5)
         with fd:
-            self.proc = subprocess.Popen([self.program], stdin=fd, stdout=subprocess.PIPE)
+            self.proc = subprocess.Popen([self.program, *self.arguments], stdin=fd, stdout=subprocess.PIPE)
         return self
 
     def __exit__(self, error, *unused):

@@ -34,3 +34,10 @@ arm-glibc: build/ref-kernel.o build/ref-storage.o build/glibc-index.json
 	python3 -B tests/glibc.py $(ARM_RUN)
 	$(ARM_CC) -DDISTRO -DGLIBC $(MAC_SH) $(MAC_VOLUME) build/ref-cat.s build/ref-storage.o $(ARM_DELTAS) -Wl,--defsym,_libc_delta=_distro_libc_data-_distro_libc -o build/ref-cat
 	python3 -B tests/glibc.py --volume $(ARM_RUN) build/ref-cat
+
+.PHONY: arm-egl
+arm-egl: build/ref-kernel.o build/egl-index.json
+	sh wayland/fetch.sh egl
+	python3 -B wayland/render.py build/ref-egl.s --linux
+	$(filter-out -static,$(ARM_CC)) -pthread -ffunction-sections -Wl,--gc-sections -DHOSTED_WAYLAND $(EGL_COMMON) wayland/check.c build/ref-egl.s $(ARM_KERNEL) $(ARM_DELTAS) -Wl,--defsym,_client_delta=_wayland_client_data-_wayland_client,--defsym,_ffi_delta=_wayland_ffi_data-_wayland_ffi,--defsym,_window_delta=_wayland_window_data-_wayland_window,--defsym,_cursor_delta=_wayland_cursor_data-_wayland_cursor -ldl -o build/ref-egl
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 MESA_SHADER_CACHE_DISABLE=true python3 -B tests/wayland_egl.py hosted build/egl-reference.bin $(ARM_RUN) build/ref-egl

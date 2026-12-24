@@ -3,13 +3,31 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import "server.h"
+#ifdef WAYLAND_EGL
+#include "egl.h"
+#include "keys.h"
+#endif
 
 @interface LXWestonView : NSView
+#ifdef WAYLAND_EGL
+@property (nonatomic, copy) void (^keyHandler)(uint32_t);
+#endif
 @end
 
 @implementation LXWestonView
 - (BOOL)acceptsFirstResponder { return YES; }
+#ifdef WAYLAND_EGL
+- (void)cancelOperation:(id)sender {
+    if (_keyHandler) _keyHandler(LX_ESCAPE);
+}
+#endif
 - (void)keyDown:(NSEvent *)event {
+#ifdef WAYLAND_EGL
+    if (_keyHandler && (event.keyCode == 53 || event.keyCode == 103 || event.keyCode == 3)) {
+        if (!event.isARepeat) _keyHandler(event.keyCode == 53 ? LX_ESCAPE : LX_F11);
+        return;
+    }
+#endif
     if (event.keyCode == 53 || [event.charactersIgnoringModifiers.lowercaseString isEqual:@"q"])
         [NSApp terminate:nil];
     else [super keyDown:event];
@@ -31,7 +49,18 @@
     int _status;
     BOOL _check, _pending, _closing, _terminated, _finished;
     unsigned _frames;
+#ifdef WAYLAND_EGL
+    BOOL _triangle, _requestedFullscreen;
+    unsigned _toggles, _read, _written;
+    uint32_t _keys[16];
+#endif
 }
+#ifdef WAYLAND_EGL
+- (void)enqueue:(uint32_t)key;
+- (uint32_t)dequeue;
+- (void)fullscreen:(BOOL)enabled;
+- (void)showTriangle;
+#endif
 - (instancetype)initForCheck:(BOOL)check;
 - (int)submit:(const struct lx_frame *)frame;
 - (int)run;
@@ -48,18 +77,67 @@ static uint32_t timestamp(void *p) {
     return [(__bridge LXWeston *)p timestamp];
 }
 
+#ifdef WAYLAND_EGL
+static uint32_t key(void *p) {
+    return [(__bridge LXWeston *)p dequeue];
+}
+
+static void fullscreen(void *p, int enabled) {
+    @autoreleasepool {
+        [(__bridge LXWeston *)p fullscreen:enabled != 0];
+    }
+}
+#endif
+
 @implementation LXWeston
+#ifdef WAYLAND_EGL
+- (void)showTriangle { _triangle = YES; }
+- (void)enqueue:(uint32_t)key {
+    @synchronized (self) {
+        if (_written-_read < 16) _keys[_written++%16] = key;
+    }
+}
+- (uint32_t)dequeue {
+    if (_check) return lx_check_key(_frames);
+    @synchronized (self) {
+        if (_read != _written) return _keys[_read++%16];
+    }
+    return 0;
+}
+- (void)fullscreen:(BOOL)enabled {
+    if (_check) {
+        if ((!_toggles) != enabled) _toggles = 99;
+        ++_toggles;
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_closing || self->_requestedFullscreen == enabled) return;
+        self->_requestedFullscreen = enabled;
+        [self->_window toggleFullScreen:nil];
+    });
+}
+#endif
 - (instancetype)initForCheck:(BOOL)check {
     self = [super init];
     if (!self) return nil;
     _check = check;
     _released = dispatch_semaphore_create(0);
-    _output = (struct lx_output){800,600,60000,(__bridge void *)self,NULL,present,check ? timestamp : NULL};
+    _output = (struct lx_output){800,600,60000,(__bridge void *)self,NULL,present,
+                                 check ? timestamp : NULL,NULL,NULL,-1};
+#ifdef WAYLAND_EGL
+    _output.width = 256;
+    _output.height = 192;
+    _output.key = key;
+    _output.fullscreen = fullscreen;
+#endif
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (device) {
         _queue = [device newCommandQueue];
         if (!_queue) return nil;
     } else if (!check) return nil;
+#ifdef WAYLAND_EGL
+    if (!_queue) return nil;
+#endif
     return self;
 }
 - (void)dealloc {
@@ -150,7 +228,11 @@ static uint32_t timestamp(void *p) {
         for (size_t y = 0; y < h; ++y) memcpy(dst+y*stride,frame->pixels+y*w,4*w);
     }
     if (IOSurfaceUnlock(_surface,0,NULL) != kIOReturnSuccess || !dst) return -1;
+#ifdef WAYLAND_EGL
+    if (_check) return [self verify:frame] && ++_frames <= LX_CHECK_FRAMES ? 0 : -1;
+#else
     if (_check) return [self verify:frame] ? ++_frames == 3 : -1;
+#endif
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_closing) { [self complete:1]; return; }
         if (!CGSizeEqualToSize(self->_size,CGSizeMake(w,h))) {
@@ -178,13 +260,23 @@ static uint32_t timestamp(void *p) {
     [command commit];
 }
 - (int)run {
-    if (lx_run(&_output)) return 1;
+#ifdef WAYLAND_EGL
+    const char *option = _check ? (_triangle ? NULL : "-v") : "-f";
+    int result = lx_run(&_output,option);
+    if (!lx_metal_finish() || result) return 1;
+    if (_check) {
+        if (_frames != LX_CHECK_FRAMES || _toggles != 2 || fflush(stdout)) return 1;
+        fprintf(stderr,"PASS Weston ARM64 EGL via ANGLE Metal, IOSurface and Wayland keyboard input\n");
+    }
+#else
+    if (lx_run(&_output,NULL)) return 1;
     if (_check) {
         if (_frames != 3 || fflush(stdout)) return 1;
         fprintf(stderr,"PASS Weston ARM64, shared buffers and IOSurface readback\n");
         if (_queue) fprintf(stderr,"PASS Metal blit and readback\n");
         else fprintf(stderr,"SKIP Metal blit, no Metal device available\n");
     }
+#endif
     return 0;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -193,10 +285,19 @@ static uint32_t timestamp(void *p) {
         backing:NSBackingStoreBuffered defer:NO];
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
+#ifdef WAYLAND_EGL
+    _window.title = @"linxnu • Weston simple-egl";
+#else
     _window.title = @"linxnu • Weston simple-shm";
+#endif
     _window.backgroundColor = NSColor.blackColor;
     _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
     _view = [[LXWestonView alloc] initWithFrame:_window.contentView.bounds];
+#ifdef WAYLAND_EGL
+    __weak LXWeston *weakSelf = self;
+    _view.keyHandler = ^(uint32_t key) { [weakSelf enqueue:key]; };
+    _requestedFullscreen = YES;
+#endif
     _layer = [CAMetalLayer layer];
     _layer.device = _queue.device;
     _layer.framebufferOnly = NO;
@@ -252,12 +353,26 @@ static uint32_t timestamp(void *p) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         BOOL check = argc == 2 && !strcmp(argv[1],"--check");
+#ifdef WAYLAND_EGL
+        BOOL triangle = argc == 2 && !strcmp(argv[1],"--triangle-check");
+        check = check || triangle;
+        if (argc != 1 && !check) {
+            fprintf(stderr,"Usage: egl-window [--check|--triangle-check]\n");
+            return 2;
+        }
+        int ready = lx_metal_start();
+        if (ready) return ready;
+#else
         if (argc != 1 && !check) {
             fprintf(stderr,"Usage: wayland-window [--check]\n");
             return 2;
         }
+#endif
         __attribute__((objc_precise_lifetime)) LXWeston *app = [[LXWeston alloc] initForCheck:check];
         if (!app) { fprintf(stderr,"Cannot initialize Metal output\n"); return 1; }
+#ifdef WAYLAND_EGL
+        if (triangle) [app showTriangle];
+#endif
         if (check) return [app run];
         NSApplication *shared = NSApplication.sharedApplication;
         [shared setActivationPolicy:NSApplicationActivationPolicyRegular];

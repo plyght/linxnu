@@ -214,7 +214,7 @@ mac-session: build/busybox.s
 	python3 -B tests/session.py --volume build/volume-session
 
 .PHONY: wayland mac-wayland
-build/wayland-check: wayland/server.c wayland/check.c wayland/server.h | build
+build/wayland-check: wayland/server.c wayland/check.c wayland/server.h wayland/keys.h | build
 	$(HOSTCC) -O2 -std=gnu11 -Wall -Wextra -Werror wayland/server.c wayland/check.c -o $@
 wayland: build/wayland-check
 	sh wayland/fetch.sh
@@ -330,3 +330,17 @@ mac-threads: build/arch-index.json arch-packages
 	python3 -B threads/emit.py build/thread-app.s
 	$(MAC_CC) $(THREADS_HOST) build/thread-app.s -o build/threads
 	python3 -B tests/threads.py build/threads
+
+EGL_COMMON = -DWAYLAND_EGL wayland/host.c wayland/server.c wayland/egl.c gpu/bind.c macos/address.c macos/ash_entry.S
+.PHONY: egl-index egl-reference mac-egl
+egl-index: | build
+	sh wayland/fetch.sh egl
+	python3 -B wayland/render.py --index build/egl-index.json
+egl-reference: build/wayland-check
+	python3 -B tests/wayland_egl.py linux build/wayland-check build/egl-reference.bin $(EGL_RUNNER)
+mac-egl: build/egl-index.json
+	sh wayland/fetch.sh egl
+	python3 -B gpu/angle.py
+	python3 -B wayland/render.py build/egl.s
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMON) gpu/metal.m wayland/window.m build/egl.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/egl-window
+	python3 -B tests/wayland_egl.py native build/egl-reference.bin build/egl-window

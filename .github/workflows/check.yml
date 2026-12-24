@@ -29,7 +29,7 @@ jobs:
       - name: Prepare ARM64 binaries and verified filesystem recipes
         run: |
           . tools/fixtures.sh
-          make distro-index glibc-index canvas wayland arch-index arch-images thread-fixture
+          make distro-index glibc-index canvas wayland arch-index arch-images thread-fixture egl-index
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
@@ -42,6 +42,7 @@ jobs:
             build/canvas.s
             build/canvas.sha256
             build/wayland-index.json
+            build/egl-index.json
             build/wayland.sha256
           retention-days: 1
   linux-gles:
@@ -51,15 +52,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri libwayland-client0 libwayland-cursor0 libwayland-egl1
       - name: Compare ARM64 Mesa rendering before and after import rebinding
-        run: make gpu-linux
+        run: make gpu-linux egl-reference
       - uses: actions/upload-artifact@v6
         with:
           name: linux-gles
           path: |
             build/draw.s
             build/draw.sha256
+            build/egl-reference.bin
           retention-days: 1
   mac-gles:
     runs-on: macos-15
@@ -77,6 +79,41 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           make gpu-mac
+  wayland-egl:
+    needs: [el1, programs, linux-gles]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: program-data
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: darwin-assembly
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-gles
+          path: build
+      - name: Run Weston EGL and test keyboard events with ANGLE Metal
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          make mac-egl
+      - name: Compare hosted Weston with the ARM64 Mesa reference
+        if: runner.os == 'Linux'
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update && sudo apt-get install -y gcc libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+          make -o build/kernel.s arm-egl CC=gcc ARM_RUN=
   ash:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
