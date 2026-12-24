@@ -19,7 +19,8 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { CWD = -100, CLOSE_EXEC = 02000000 };
+enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
+enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3 };
 struct handle {
     int fd, local, cloexec;
 };
@@ -80,7 +81,12 @@ static long release(slot i) {
     if (!allocated(i)) return -9;
     struct handle h = files[i];
     files[i].fd = -1;
-    if (h.local) return close(h.fd) ? error_code() : 0;
+    if (h.local) {
+#ifdef LINXNU_THREADS
+        thread_interrupt_io(h.fd);
+#endif
+        return close(h.fd) ? error_code() : 0;
+    }
     return rpc(57, h.fd, 0, 0, 0);
 }
 
@@ -276,7 +282,11 @@ static long suspend_for_child(const slot *r) {
 }
 
 static long new_pipe(slot dst, slot flags) {
+#ifdef LINXNU_THREADS
+    if (flags & ~(slot)(CLOSE_EXEC | LINUX_NONBLOCK)) return -22;
+#else
     if (flags & ~(slot)CLOSE_EXEC) return -22;
+#endif
     if (!valid(dst, 2 * sizeof(int), 1)) return -14;
     int indices[2], fds[2];
     indices[0] = free_slot(0);
@@ -284,8 +294,18 @@ static long new_pipe(slot dst, slot flags) {
     indices[1] = free_slot(indices[0] + 1);
     if (indices[1] < 0) return -24;
     if (pipe(fds)) return error_code();
+    int kind = EXTERNAL;
+#ifdef LINXNU_THREADS
+    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) || fcntl(fds[1], F_SETFL, O_NONBLOCK)) {
+        long error = error_code();
+        close(fds[0]);
+        close(fds[1]);
+        return error;
+    }
+    kind = flags & LINUX_NONBLOCK ? NONBLOCKING_PIPE : BLOCKING_PIPE;
+#endif
     for (int i = 0; i < 2; ++i)
-        files[indices[i]] = (struct handle){fds[i], 1, !!flags};
+        files[indices[i]] = (struct handle){fds[i], kind, !!(flags & CLOSE_EXEC)};
     memcpy((void *)dst, indices, sizeof indices);
     return 0;
 }
@@ -355,6 +375,64 @@ static long path_call(const slot *r) {
     return rpc(nr, dir, r[2], r[3], n);
 }
 
+#ifdef LINXNU_THREADS
+static long local_transfer(struct handle h, int reading, unsigned char *data, size_t n) {
+    if (h.local == NONBLOCKING_PIPE) {
+        ssize_t result = reading ? read(h.fd, data, n) : write(h.fd, data, n);
+        return result < 0 ? error_code() : result;
+    }
+    if (h.local == EXTERNAL) {
+        ssize_t result = thread_stream(h.fd, reading, data, n);
+        return result < 0 ? error_code() : result;
+    }
+    size_t used = 0;
+    while (used < n) {
+        ssize_t part = reading ? read(h.fd, data, n) : write(h.fd, data + used, n - used);
+        if (part >= 0) {
+            if (reading || !part) return (long)(used + part);
+            used += (size_t)part;
+            continue;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return used ? (long)used : error_code();
+        struct pollfd p = {h.fd, reading ? POLLIN : POLLOUT, 0};
+        if (thread_poll(&p, 1, -1) < 0) return used ? (long)used : error_code();
+        if (p.revents & POLLNVAL) return used ? (long)used : -9;
+    }
+    return (long)used;
+}
+
+static long local_segments(const slot *r, int vector) {
+    struct segment { slot address, length; } parts[1024];
+    slot count = vector ? r[2] : 1;
+    int reading = r[8] == 63 || r[8] == 65;
+    unsigned char data[SESSION_IO];
+    if (vector) memcpy(parts, (void *)r[1], count * sizeof *parts);
+    else parts[0] = (struct segment){r[1], r[2]};
+    slot size = 0;
+    for (slot i = 0; i < count && size < SESSION_IO; ++i) {
+        struct segment *p = &parts[i];
+        if (!p->length) continue;
+        if (p->length > SESSION_IO - size) p->length = SESSION_IO - size;
+        if (!valid(p->address, p->length, reading)) return -14;
+        if (!reading) memcpy(data + size, (void *)p->address, p->length);
+        size += p->length;
+    }
+    long rc = local_transfer(files[r[0]], reading, data, size);
+    if (reading && rc > 0) {
+        slot copied = 0;
+        for (slot i = 0; i < count && copied < (slot)rc; ++i) {
+            const struct segment *p = &parts[i];
+            if (!p->length) continue;
+            slot bytes = p->length < (slot)rc - copied ? p->length : (slot)rc - copied;
+            if (!valid(p->address, bytes, 1)) return -14;
+            memcpy((void *)p->address, data + copied, bytes);
+            copied += bytes;
+        }
+    }
+    return rc;
+}
+#endif
+
 static long io(const slot *r) {
     slot nr = r[8], dst = r[1], n = r[2] < SESSION_IO ? r[2] : SESSION_IO;
     struct handle h = files[r[0]];
@@ -363,8 +441,12 @@ static long io(const slot *r) {
     if (h.local) {
         if (nr == 61) return -20;
         if (nr == 67 || nr == 68) return -29;
+#ifdef LINXNU_THREADS
+        return local_segments(r, 0);
+#else
         ssize_t rc = reading ? read(h.fd, (void *)dst, n) : write(h.fd, (void *)dst, n);
         return rc < 0 ? error_code() : rc;
+#endif
     }
     if (reading) return receive(dst, n, rpc(nr, h.fd, n, r[3], 0));
     if (n) memcpy(packet.bytes, (void *)dst, n);
@@ -373,7 +455,11 @@ static long io(const slot *r) {
 
 static long vectors(const slot *r) {
     if (r[2] > 1024) return -22;
+    if (!r[2]) return 0;
     if (!valid(r[1], r[2] * 16, 0)) return -14;
+#ifdef LINXNU_THREADS
+    if (files[r[0]].local) return local_segments(r, 1);
+#endif
     long total = 0;
     for (slot i = 0; i < r[2]; ++i) {
         slot one[9] = {r[0],0,0,0,0,0,0,0,r[8] - 2};
@@ -413,7 +499,12 @@ static long wait_input(const slot *r) {
         else entries[i].ready = events;
         if (entries[i].ready) ++ready;
     }
+#ifdef LINXNU_THREADS
+    if (thread_poll(local, (nfds_t)count, ready ? 0 : delay) < 0) return error_code();
+    if (count && !valid(r[0], count * sizeof *entries, 1)) return -14;
+#else
     if (poll(local, (nfds_t)count, ready ? 0 : delay) < 0) return error_code();
+#endif
     for (slot i = 0; i < count; ++i) {
         if (!local[i].revents) continue;
         entries[i].ready = local[i].revents & 61;
@@ -427,9 +518,8 @@ long session_call(const slot *r) {
     slot nr = r[8], x = r[0], y = r[1], z = r[2];
 #ifdef LINXNU_THREADS
     if (thread_concurrent()) {
-        if (nr == 73 || nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
+        if (nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
         if (nr == 221) return -16;
-        if (nr >= 63 && nr <= 68 && allocated(x) && files[x].local) return -11;
     }
 #endif
     switch (nr) {
@@ -501,7 +591,8 @@ long session_call(const slot *r) {
         if (y == 2) { files[x].cloexec = z & 1; return 0; }
         if (y == 3 && h.local) {
             int flags = fcntl(h.fd, F_GETFL);
-            return flags < 0 ? error_code() : flags & 3;
+            if (flags < 0) return error_code();
+            return (flags & 3) | (h.local == NONBLOCKING_PIPE ? LINUX_NONBLOCK : 0);
         }
         if (y != 3) return -22;
         break;
@@ -532,7 +623,7 @@ int session_begin(int fd, int console, range_fn check) {
     for (int i = 0; i < 3; ++i) {
         int copy = dup(i);
         if (copy < 0) return -1;
-        files[i] = (struct handle){copy, 1, 0};
+        files[i] = (struct handle){copy, EXTERNAL, 0};
     }
 #ifdef LINXNU_ROOT
     char runtime[64];

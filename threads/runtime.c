@@ -73,6 +73,126 @@ static word inherited_mask;
 extern long enter_thread(struct thread *, word, const struct frame *) __asm__("_enter_thread");
 long thread_service(struct frame *) __asm__("_thread_service");
 
+#ifdef LINXNU_THREADS
+struct poll_wait {
+    struct poll_wait *next;
+    struct pollfd *fds;
+    nfds_t count;
+    int signal;
+};
+
+struct stream_wait {
+    struct stream_wait *next;
+    pthread_t worker;
+    pthread_cond_t finished;
+    int original, fd, reading, done, error;
+    unsigned char *bytes;
+    size_t count;
+    ssize_t result;
+};
+
+static struct poll_wait *polling;
+static struct stream_wait *streams;
+
+void thread_interrupt_io(int fd) {
+    for (struct poll_wait *p = polling; p; p = p->next) {
+        int notify = fd < 0;
+        for (nfds_t i = 0; fd >= 0 && i < p->count; ++i) {
+            if (p->fds[i].fd != fd) continue;
+            p->fds[i].revents = POLLNVAL;
+            notify = 1;
+        }
+        if (notify && p->signal >= 0) {
+            unsigned char byte = 1;
+            while (write(p->signal, &byte, 1) < 0 && errno == EINTR) {}
+            p->signal = -1;
+        }
+    }
+    for (struct stream_wait *s = streams; s; s = s->next)
+        if (!s->done && (fd < 0 || fd == s->original)) pthread_cancel(s->worker);
+}
+
+int thread_poll(struct pollfd *fds, nfds_t count, int timeout) {
+    if (!active || !timeout) return poll(fds, count, timeout);
+    enum { LIMIT = 256 };
+    if (count > LIMIT) {
+        errno = EINVAL;
+        return -1;
+    }
+    int wake[2];
+    if (pipe(wake)) return -1;
+    struct pollfd copy[LIMIT + 1];
+    for (nfds_t i = 0; i < count; ++i) {
+        fds[i].revents = 0;
+        copy[i] = fds[i];
+    }
+    copy[count] = (struct pollfd){wake[0], POLLIN, 0};
+    struct poll_wait wait = {polling, fds, count, wake[1]};
+    polling = &wait;
+    pthread_mutex_unlock(&lock);
+    int rc = poll(copy, count + 1, timeout);
+    int error = errno;
+    pthread_mutex_lock(&lock);
+    struct poll_wait **p = &polling;
+    while (*p != &wait) p = &(*p)->next;
+    *p = wait.next;
+    close(wake[0]);
+    close(wake[1]);
+    if (exiting || (rc < 0 && wait.signal >= 0)) {
+        errno = exiting ? EINTR : error;
+        return -1;
+    }
+    int ready = 0;
+    for (nfds_t i = 0; i < count; ++i) {
+        if (!fds[i].revents && rc > 0) fds[i].revents = copy[i].revents;
+        if (fds[i].revents) ++ready;
+    }
+    return ready;
+}
+
+static void stream_finished(void *context) {
+    struct stream_wait *s = context;
+    pthread_mutex_lock(&lock);
+    s->done = 1;
+    pthread_cond_signal(&s->finished);
+    pthread_mutex_unlock(&lock);
+}
+
+static void *stream_worker(void *context) {
+    struct stream_wait *s = context;
+    pthread_cleanup_push(stream_finished, s);
+    s->result = s->reading ? read(s->fd, s->bytes, s->count) : write(s->fd, s->bytes, s->count);
+    s->error = errno;
+    pthread_cleanup_pop(1);
+    return NULL;
+}
+
+ssize_t thread_stream(int fd, int reading, unsigned char *bytes, size_t count) {
+    if (!active || !count) return reading ? read(fd, bytes, count) : write(fd, bytes, count);
+    struct stream_wait s = {.next = streams, .original = fd, .fd = dup(fd), .reading = reading,
+                            .bytes = bytes, .count = count};
+    if (s.fd < 0) return -1;
+    int error = pthread_cond_init(&s.finished, NULL);
+    if (!error) {
+        error = pthread_create(&s.worker, NULL, stream_worker, &s);
+        if (!error) {
+            streams = &s;
+            while (!s.done) pthread_cond_wait(&s.finished, &lock);
+            struct stream_wait **p = &streams;
+            while (*p != &s) p = &(*p)->next;
+            *p = s.next;
+            void *status;
+            error = pthread_join(s.worker, &status);
+            if (!error && status == PTHREAD_CANCELED) error = exiting ? EINTR : EBADF;
+        }
+        pthread_cond_destroy(&s.finished);
+    }
+    close(s.fd);
+    errno = error ? error : s.error;
+    return error ? -1 : s.result;
+}
+#endif
+
 static long wake(word address, int count, uint32_t bits) {
     int woken = 0;
     for (struct waiter *w = waiters; w && woken < count; w = w->next) {
@@ -302,10 +422,13 @@ static long signal_mask(const word *r) {
 
 static long syscall_locked(const word *r, const struct frame *frame) {
     switch (r[8]) {
-    case 93: return (long)r[0];
+    case 93: return (long)(r[0] & 255);
     case 94:
         exiting = 1;
-        group_status = (long)r[0];
+#ifdef LINXNU_THREADS
+        thread_interrupt_io(-1);
+#endif
+        group_status = (long)(r[0] & 255);
         for (struct waiter *w = waiters; w; w = w->next) pthread_cond_signal(&w->cond);
         return group_status;
     case 96:
