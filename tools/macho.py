@@ -37,9 +37,19 @@ def emit(image, out, symbol="linxnu_run"):
     require(not any(r[2] & 4 and r[5] and r != sections[".text"] for r in rows),
             "extra executable code")
     strings = buf(sections[".strtab"])
-    entry, = [sym[4] for sym in struct.iter_unpack("<IBBHQQ",buf(sections[".symtab"]))
-              if string(strings, sym[0]) == symbol]
+    wanted = {symbol, "__start_rodata", "__end_rodata"}
+    symbols = {}
+    for sym in struct.iter_unpack("<IBBHQQ", buf(sections[".symtab"])):
+        name = string(strings, sym[0])
+        if name in wanted:
+            require(name not in symbols, "duplicate symbol " + name)
+            symbols[name] = sym[4]
+    require(wanted == symbols.keys(), "missing payload symbol")
+    entry = symbols[symbol]
     text, data = sections[".text"], sections[".data"]
+    require(text[3] <= entry < text[3] + text[5] and not entry % 4, "invalid entry point")
+    require(data[3] <= symbols["__start_rodata"] < symbols["__end_rodata"] <= data[3] + data[5],
+            "invalid Linux read-only data boundaries")
     for s in (text, data):
         require(s[3] % 16384 == 0 and s[5] % 4 == 0, "section alignment")
 
@@ -100,6 +110,6 @@ def emit(image, out, symbol="linxnu_run"):
 
 
 if __name__ == "__main__":
-    require(sys.argv[3:] in ([], ["--ext4"]), "unknown build target")
+    require(sys.argv[3:] in ([], ["--volume"]), "unknown build target")
     with open(sys.argv[2],"w") as output:
-        emit(Path(sys.argv[1]).read_bytes(), output, "linxnu_ext4" if len(sys.argv) == 4 else "linxnu_run")
+        emit(Path(sys.argv[1]).read_bytes(), output, "linxnu_volume" if len(sys.argv) == 4 else "linxnu_run")

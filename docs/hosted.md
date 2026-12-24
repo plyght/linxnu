@@ -22,7 +22,7 @@ The [fixture](../macos/fixture.c) checks the order of ten operations. It gets a 
 
 ### Why the return address matters
 
-A direct BL writes x30, the return address. Linux leaf functions can put RET immediately after SVC. Blindly substituting BL could make RET jump to itself. In the disassembly of [Debian arm64 busybox-static](https://packages.debian.org/trixie/arm64/busybox-static) version 1:1.37.0-6+b9, 12 of 249 SVC #0 sites are immediately followed by RET. This is a static count from GNU objdump, independent of how many paths run. BusyBox itself has not run in linxnu.
+A direct BL writes x30, the return address. Linux leaf functions can put RET immediately after SVC. Blindly substituting BL could make RET jump to itself. In the disassembly of [Debian arm64 busybox-static](https://packages.debian.org/trixie/arm64/busybox-static) version 1:1.37.0-6+b9, 12 of 249 SVC #0 sites are immediately followed by RET. This is a static count from GNU objdump, independent of how many paths run. The original fixed-address Debian BusyBox runs in the board test. The Mac tests use separate shell builds.
 
 The test program now uses that exact leaf pattern for getpid and checks live condition flags, x1 and x17 across it. A branch without link reaches a short routine which saves x30 before calling the shared service, restores it on return and branches to the next instruction. The service preserves x1 through x17 and NZCV. The fixture avoids the Apple platform register x18 and SIMD.
 
@@ -33,6 +33,10 @@ The Mac shell test extends the same idea to a separate build of BusyBox ash. The
 [The build adapter](../tools/ash.py) accepts that static shell layout. It resolves addresses for the Darwin linker, routes Linux system calls to ordinary functions and gives the single Linux thread its own thread pointer in data memory. The [entry code](../macos/ash_entry.S) saves the outer application context, switches to a separate stack and restores the caller when ash exits. The Mac never runs the Linux kernel at EL1. There is no runtime code generation or writable executable memory.
 
 [The shell process](../macos/shell.c) provides a 4 MiB stack and up to 16 MiB of anonymous mappings. Standard input and output go to the terminal. Flat file names use LKL ramfs, with no host path forwarding. Commands can use shell builtins, redirection and sourced scripts. Threads, child processes, signal delivery, job control, external applications and pipes are unsupported. This is one trusted program in the same address space as LKL. A bug could crash the Mac process. Treat scripts as trusted code.
+
+The [Alpine package adapter](../tools/distro.py) instead starts with existing position-independent `dash`, `busybox` and `ld-musl-aarch64.so.1` executables. It checks the exact versions, ELF layout and relocation types. A Linux build records disassembly offsets that use x18. The converter relocates address references for the Darwin linker and replaces those instructions with calls to short routines that keep the Linux x18 value in private data. Linux syscall sites and thread pointer operations have similar adapters. The code is signed by the standard local build process. No kernel patch, executable memory allocator or VM is used.
+
+The Mac enters the packaged dynamic loader with the program entry and interpreter addresses on the initial stack. The loader finishes its relocations, and the runtime requires read-only protection of both RELRO pages. Both programs still run one thread in the same address space as LKL. Additional shared libraries, new processes and most application system calls need further work. Tests accept only the checksum-pinned packages. They never pass in an installation path.
 
 ## Existing approaches worth comparing
 

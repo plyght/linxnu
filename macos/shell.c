@@ -26,7 +26,14 @@ static int inside(word p, word n, word base, word length) {
     return p >= base && n <= length && p - base <= length - n;
 }
 
+#ifdef DISTRO
+#include "distro.h"
+#endif
+
 static int valid(word p, word n, int write_access) {
+#ifdef DISTRO
+    if (write_access && distro_readonly(p, n)) return 0;
+#endif
     if (inside(p, n, (word)stack, STACK) ||
         inside(p, n, (word)ash_data, (word)ash_data_end - (word)ash_data)) return 1;
     if (!write_access && inside(p, n, (word)ash_text, (word)ash_text_end - (word)ash_text)) return 1;
@@ -39,6 +46,9 @@ static int valid(word p, word n, int write_access) {
 
 static long memory(const word *r) {
     if (!r[1] || r[1] > POOL) return -22;
+#ifdef DISTRO
+    if (r[8] == 226 && r[2] == 1) return distro_protect(r[0], r[1]);
+#endif
     word count = (r[1] + PAGE - 1) / PAGE;
     word index = 0, nr = r[8];
     word prot = nr == 215 ? 0 : r[2];
@@ -125,7 +135,12 @@ static int execute(linux_uname_fn identity, service_fn service) {
     arc4random_buf(top - 16, 16);
     const word initial[] = {
         2, address[0], address[1], 0, address[2], address[3], address[4], 0,
-        3, (word)ash_text + 64, 4, 56, 5, ash_text[56], 6, PAGE, 9, (word)ash_start,
+        3, (word)ash_text + 64, 4, 56, 5, ash_text[56], 6, PAGE,
+#ifdef DISTRO
+        7, (word)distro_ld, 9, (word)distro_entry,
+#else
+        9, (word)ash_start,
+#endif
         11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, (word)top - 16,
         31, address[0], 0, 0
     };
@@ -174,5 +189,8 @@ int main(int argc, char **argv) {
         fwrite(log_buffer, 1, used, stderr);
         return 125;
     }
+#ifdef DISTRO
+    if (distro_relro != 3) return 125;
+#endif
     return exit_status;
 }

@@ -8,8 +8,10 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 | Experiment | What runs | Evidence |
 | --- | --- | --- |
+| Linux packages | A build-time adapter accepts two pinned Alpine ARM64 shell executables and their musl loader. | [Conversion](tools/distro.py) and [package tests](tests/distro.py) |
+| Graphics client | A Linux drawing client responds to input and renders into shared memory. | [Client](graphics/canvas.c) and [frame comparison](tests/canvas.py) |
 | Mac shell | A separate ARM64 build of BusyBox ash runs as part of a native process. Its Linux file operations use LKL. | [Build adapter](tools/ash.py) and [shell regression](tests/native_shell.py) |
-| Read-only storage | A separate build runs the Mac shell in the `etc` directory of a disposable ext4 filesystem. | [Linux storage test](lab/ext4.c) and [shell assertions](tests/ext4.py) |
+| Read-only storage | Linux reads ext4 and Btrfs on demand, including a partition inside a GPT image. | [Block driver](linux/volume.c) and [read-only tests](tests/volumes.py) |
 | Board shell | The ARM board runs an unchanged Debian arm64 BusyBox executable at EL0. The shell can run builtins and source scripts from Linux ramfs. | [Loader](lab/image.c) and [shell tests](tests/terminal.py) |
 | Peer CPU and page handoff | Two EL1 images with separate Linux instances exchange an emulated ARM CPU and one 16 KiB page. Both can refuse. The two injected stalls leave the resources unavailable. | [Board tests](tests/peers.py) |
 | Native peer protocol | Two Mac processes negotiate use of a shared scratch page while XNU retains scheduling control. | [Mac test](macos/peers.c) |
@@ -91,13 +93,23 @@ The smoke test exits after Linux shuts down. The transcript window opened by `./
 
 For a separate optional check on macOS, run `python3 tools/storage.py`. It asks `diskutil list` for internal physical disks and prints counts of recognized Linux partition types. It omits disk names, identifiers, labels and sizes. The partition type is a hint. It cannot tell us whether Aurora uses ext4, Btrfs or encryption. The check never mounts a volume or reads files from it.
 
-## Test a disposable ext4 filesystem
+## Test storage on disposable images
 
-On Linux with the lab toolchain and e2fsprogs, run `make linux-storage` followed by `make build/storage.s build/sample.ext4 build/ash.s`. This uses a separate LKL tree with ext4 and one Linux RAM disk. The regular kernel tests still use the smaller configuration with block support disabled. The [image generator](tools/ext4.py) uses a new temporary directory, `mke2fs` and a read-only `e2fsck` check. It never mounts a host volume.
+On Linux with the lab toolchain, e2fsprogs and btrfs-progs 6.14, run `make linux-storage` followed by `make build/storage.s build/sample.ext4 build/sample.btrfs build/ash.s`. This builds a separate LKL with a synchronous [read-only block driver](linux/volume.c). It lives in the library, with no module installed in the host kernel. Use the matching assembly and the two generated test images on the Apple silicon runner with `make mac-storage`.
 
-On the Apple silicon runner, `make mac-storage` links the generated assembly and the 16 MiB sample into a dedicated test executable. Only use the generated fixture. It accepts no disk path. Linux copies that fixture to its RAM disk, sets block-level read-only mode, checks the flag, and mounts ext4 read-only with journal replay disabled. It verifies a file under `/etc` and all 65,537 bytes of a file under `/usr/lib/linxnu`. The shell reads `os-release`, tries to overwrite it and create another file, then reads it again. Linux unmounts the filesystem and checks the entire RAM disk against the original bytes.
+The [host](macos/storage.c) accepts an inherited, locked read-only descriptor for a regular test file. No device paths or raw disks are accepted. It checks the filesystem before booting LKL. The [partition parser](core/partition.c) checks both GPT copies, rejects overlapping ranges and requires a matching Linux partition type and unique test identity. The shell sees Linux files. Linux requests individual blocks through the driver. There is no full-image load at startup.
 
-This copy is confined to a test fixture. The intended physical storage path still requires direct, bounded access to an exclusively claimed partition. No device access or mount of the user's installation is implemented. The test does not identify the filesystem, encryption, subvolumes or boot requirements of an installed distribution.
+[Tests](tests/volumes.py) exercise whole filesystem images and partitions on 512-byte and 4096-byte logical sectors. The 16 MiB ext4 sample uses an internal journal. The 128 MiB single-device Btrfs sample has an `@` subvolume, 4 KiB sectors, 16 KiB nodes and a Zstd-compressed marker. Both mounts disable replay. Tests check nested reads, denied writes and the entire image digest after unmount. Hashing and partition construction happen in the test harness.
+
+These are trusted, generated inputs. Filesystem checks are intentionally narrow. Device ownership, encryption, other subvolume layouts, physical writes and crash recovery on a real Mac are unresolved. The advisory file lock is sufficient only for the cooperating test processes.
+
+## Test released programs and frame presentation
+
+On Linux with the cross toolchain and qemu-user, run `make distro-index canvas`. The first target downloads specific ARM64 packages from Alpine 3.22 and indexes the instructions that use register x18. It checks both package and executable hashes. Only the offsets are passed to the Mac job. The second target builds the [ARM64 drawing client](graphics/canvas.c), runs its ELF with Linux input events and a shared buffer, and records hashes of 20 frames. CI sends the adapted client assembly and reference hashes to the Mac.
+
+With the corresponding artifacts in `build`, `make mac-distro-storage` fetches those same Alpine packages, adapts their machine code at build time, and tests both dash and BusyBox on ramfs and the read-only filesystems. These are the released executables and their own musl loader as input. The adapter changes ELF addresses, calls, thread-pointer access and use of Apple's reserved register. It rejects other packages. This is a compatibility test for trusted code. See [how the adapter works](docs/hosted.md).
+
+`make mac-canvas` runs the graphics client in an ARM64 Mac process. The Linux client uses the CPU for drawing. On the Mac it writes directly into a shared IOSurface. The test checks the pixels against every Linux reference frame. It also checks Metal texture transfer when the runner provides a Metal device. `./build/canvas-window --canvas` opens the interactive version. Drag to draw, use 1 through 5 for colors, square brackets for brush size, Z to undo, C to clear and Esc to close. The test covers neither Linux GPU rendering nor a complete Wayland compositor.
 
 ## Source layout
 

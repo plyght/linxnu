@@ -6,6 +6,9 @@
 #import <IOSurface/IOSurface.h>
 
 #include "port.h"
+#ifdef LINXNU_CANVAS
+#include "canvas.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -129,6 +132,20 @@ static int checkShell(void) {
     return 0;
 }
 
+id<MTLTexture> LXSurfaceTexture(id<MTLDevice> device, IOSurfaceRef surface) {
+    if (!surface || IOSurfaceGetPixelFormat(surface)!='BGRA' ||
+        IOSurfaceGetBytesPerElement(surface)!=4) return nil;
+    size_t w=IOSurfaceGetWidth(surface), h=IOSurfaceGetHeight(surface);
+    if (!w || !h || w>8192 || h>8192 || IOSurfaceGetBytesPerRow(surface)<4*w ||
+        IOSurfaceGetBytesPerRow(surface)>IOSurfaceGetAllocSize(surface)/h) return nil;
+    MTLTextureDescriptor *td=[MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:w height:h mipmapped:NO];
+    td.storageMode=MTLStorageModeShared;
+    return [device newTextureWithDescriptor:td
+                  iosurface:surface plane:0];
+}
+
 // Main-thread only. One pending frame. Metal retains submitted textures
 // until completion. The current producer sends immutable one-shot surfaces.
 @interface Scanout : NSView
@@ -137,6 +154,9 @@ static int checkShell(void) {
 @property(nonatomic,strong) CADisplayLink *link;
 @property(nonatomic,copy) NSString *report;
 @property(nonatomic,strong) Shell *shell;
+#ifdef LINXNU_CANVAS
+@property(nonatomic,strong) LXCanvas *canvas;
+#endif
 @property(nonatomic,strong) NSMutableString *line;
 @property(nonatomic) BOOL dirty;
 @property(nonatomic) NSUInteger presented;
@@ -158,6 +178,20 @@ static int checkShell(void) {
     }
     return [super performKeyEquivalent:event];
 }
+#ifdef LINXNU_CANVAS
+- (void)mouseDown:(NSEvent *)event {
+    if (self.canvas) [self.canvas input:event view:self];
+    else [super mouseDown:event];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (self.canvas) [self.canvas input:event view:self];
+    else [super mouseDragged:event];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (self.canvas) [self.canvas input:event view:self];
+    else [super mouseUp:event];
+}
+#endif
 - (void)keyDown:(NSEvent *)event {
     NSString *key=event.charactersIgnoringModifiers.lowercaseString;
     BOOL command=(event.modifierFlags & NSEventModifierFlagCommand)!=0;
@@ -165,6 +199,9 @@ static int checkShell(void) {
         [NSApp terminate:nil];
         return;
     }
+#ifdef LINXNU_CANVAS
+    if (self.canvas) { [self.canvas input:event view:self]; return; }
+#endif
     if (!self.shell || self.shell.finished) { [super keyDown:event]; return; }
     if (event.keyCode==36 || event.keyCode==76) {
         if (![self.shell submit:self.line]) { NSBeep(); return; }
@@ -215,17 +252,7 @@ static int checkShell(void) {
         [rows[i] drawAtPoint:NSMakePoint(36,60+22*(i-start)) withAttributes:style];
 }
 - (BOOL)enqueueSurface:(IOSurfaceRef)surface {
-    if (!surface || IOSurfaceGetPixelFormat(surface)!='BGRA' ||
-        IOSurfaceGetBytesPerElement(surface)!=4) return NO;
-    size_t w=IOSurfaceGetWidth(surface), h=IOSurfaceGetHeight(surface);
-    if (!w || !h || w>8192 || h>8192 || IOSurfaceGetBytesPerRow(surface)<4*w ||
-        IOSurfaceGetBytesPerRow(surface)>IOSurfaceGetAllocSize(surface)/h) return NO;
-    MTLTextureDescriptor *td=[MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-        width:w height:h mipmapped:NO];
-    td.storageMode=MTLStorageModeShared;
-    id<MTLTexture> texture=[self.queue.device newTextureWithDescriptor:td
-                                                       iosurface:surface plane:0];
+    id<MTLTexture> texture=LXSurfaceTexture(self.queue.device,surface);
     if (!texture) return NO;
     self.pending=texture;
     self.link.paused=NO;
@@ -244,6 +271,15 @@ static int checkShell(void) {
     }
     id<MTLCommandBuffer> cmd=[self.queue commandBuffer];
     id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+#ifdef LINXNU_CANVAS
+    LXCanvas *canvas=self.canvas;
+    if (canvas) {
+        if (!blit) { [canvas complete:NO]; return; }
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+            [canvas complete:finished.status==MTLCommandBufferStatusCompleted];
+        }];
+    }
+#endif
     [blit copyFromTexture:self.pending toTexture:drawable.texture];
     [blit endEncoding];
     [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
@@ -261,9 +297,15 @@ static int checkShell(void) {
     size_t w=(size_t)pixels.size.width, h=(size_t)pixels.size.height;
     if (!w || !h || w>8192 || h>8192) return;
     CAMetalLayer *layer=(CAMetalLayer *)self.layer;
-    layer.drawableSize=CGSizeMake(w,h);
     float hz=MIN(120,MAX(1,self.window.screen.maximumFramesPerSecond));
     self.link.preferredFrameRateRange=CAFrameRateRangeMake(MIN(30,hz),hz,hz);
+#ifdef LINXNU_CANVAS
+    if (self.canvas) {
+        layer.drawableSize=self.canvas.size;
+        return;
+    }
+#endif
+    layer.drawableSize=CGSizeMake(w,h);
     NSDictionary *attrs=@{(id)kIOSurfaceWidth:@(w), (id)kIOSurfaceHeight:@(h),
         (id)kIOSurfacePixelFormat:@((uint32_t)'BGRA'), (id)kIOSurfaceBytesPerElement:@4};
     IOSurfaceRef surface=IOSurfaceCreate((__bridge CFDictionaryRef)attrs);
@@ -303,6 +345,9 @@ static int checkShell(void) {
 
 @interface Controller : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @property(nonatomic) BOOL interactive;
+#ifdef LINXNU_CANVAS
+@property(nonatomic) BOOL drawing;
+#endif
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,strong) Scanout *view;
 @end
@@ -339,11 +384,28 @@ static int checkShell(void) {
         [self.view.shell start];
     }
     [self.window center];
+#ifdef LINXNU_CANVAS
+    if (self.drawing) {
+        self.window.title=@"linxnu • Linux canvas • 1–5 color, [ ] size, Z undo, C clear";
+        NSScreen *screen=self.window.screen ?: NSScreen.mainScreen;
+        CGSize size=[screen convertRectToBacking:screen.frame].size;
+        CGFloat ratio=MIN(1.0,CANVAS_MAX_EDGE/MAX(1.0,MAX(size.width,size.height)));
+        size=CGSizeMake(floor(size.width*ratio),floor(size.height*ratio));
+        __weak Scanout *view=self.view;
+        self.view.canvas=[[LXCanvas alloc] initWithSize:size submit:^BOOL(IOSurfaceRef frame) {
+            return [view enqueueSurface:frame];
+        }];
+        if (!self.view.canvas) { NSLog(@"Cannot initialize IOSurface"); [NSApp terminate:nil]; return; }
+    }
+#endif
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self.view];
     [NSApp activate];
     [self.window toggleFullScreen:nil];
     [self.view redraw];
+#ifdef LINXNU_CANVAS
+    if (self.drawing) { [self.view.canvas start]; return; }
+#endif
     if (self.interactive) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         transcript=[NSMutableData data];
@@ -363,6 +425,9 @@ static int checkShell(void) {
 - (void)windowDidChangeScreen:(NSNotification *)note { [self.view redraw]; }
 - (void)windowWillClose:(NSNotification *)note { [NSApp terminate:nil]; }
 - (void)applicationWillTerminate:(NSNotification *)note {
+#ifdef LINXNU_CANVAS
+    [self.view.canvas stop];
+#endif
     [self.view.shell stop];
     [self.view.link invalidate];
     fprintf(stderr,"Metal frames presented: %lu, screen maximum: %ld Hz\n",
@@ -373,14 +438,27 @@ static int checkShell(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc==2 && !strcmp(argv[1],"--shell-check")) return checkShell();
-        if (argc!=1 && (argc!=2 || strcmp(argv[1],"--shell"))) {
+        BOOL shell=argc==2 && !strcmp(argv[1],"--shell");
+#ifdef LINXNU_CANVAS
+        if (argc==2 && !strcmp(argv[1],"--canvas-check")) return canvas_check();
+        BOOL drawing=argc==2 && !strcmp(argv[1],"--canvas");
+        if (argc!=1 && !shell && !drawing) {
+            fprintf(stderr,"Usage: display [--shell | --shell-check | --canvas | --canvas-check]\n");
+            return 2;
+        }
+#else
+        if (argc!=1 && !shell) {
             fprintf(stderr,"Usage: display [--shell | --shell-check]\n");
             return 2;
         }
+#endif
         NSApplication *app=NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) Controller *controller=[Controller new];
-        controller.interactive=argc==2;
+        controller.interactive=shell;
+#ifdef LINXNU_CANVAS
+        controller.drawing=drawing;
+#endif
         app.delegate=controller;
         [app run];
         (void)controller;

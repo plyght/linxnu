@@ -1,7 +1,7 @@
 .PHONY: format-check lint typecheck quality blood-quality
 
-QUALITY_FILES := Makefile $(wildcard tools/*.mk tools/*.sh tools/*.py tests/*.py .github/workflows/*.yml experiments/blood/*.blood experiments/blood/*.c)
-QUALITY_FILES += $(foreach dir,core lab macos peer tests xnu,$(wildcard $(dir)/*.c $(dir)/*.h $(dir)/*.S $(dir)/*.m $(dir)/*.ld))
+QUALITY_FILES := Makefile linux/Kbuild $(wildcard tools/*.mk tools/*.sh tools/*.py tests/*.py .github/workflows/*.yml experiments/blood/*.blood experiments/blood/*.c)
+QUALITY_FILES += $(foreach dir,core graphics lab linux macos peer tests xnu,$(wildcard $(dir)/*.c $(dir)/*.h $(dir)/*.S $(dir)/*.m $(dir)/*.ld))
 
 format-check:
 	@LC_ALL=C awk '/[[:space:]]$$/ {print FILENAME ":" FNR ": trailing whitespace"; bad=1} END {exit bad}' $(QUALITY_FILES)
@@ -13,12 +13,13 @@ lint:
 	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py
 
 typecheck:
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c core/partition.c lab/btrfs.c
+	$(HOSTCC) -std=gnu11 -DDISTRO -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
 quality: format-check lint typecheck check
 else
-	$(CC) $(CFLAGS) -Wformat=2 -Wstrict-prototypes -fsyntax-only core/*.c lab/*.c peer/*.c macos/payload.c macos/fixture.c
+	$(CC) $(CFLAGS) -Wformat=2 -Wstrict-prototypes -fsyntax-only core/*.c graphics/*.c lab/*.c peer/*.c macos/payload.c macos/fixture.c
 quality: format-check lint typecheck test peers build/kernel.s
 endif
 

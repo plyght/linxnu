@@ -127,13 +127,43 @@ linux-storage:
 	bash tools/build-linux.sh "$(STORAGE_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" storage
 build/sample.ext4: tools/ext4.py | build
 	python3 tools/ext4.py
+build/sample.btrfs: tools/btrfs.py | build
+	python3 tools/btrfs.py
 build/storage-host.o: core/host.c core/host.h $(STORAGE_LKL)/lkl.o | build
 	$(CC) $(CFLAGS) -I$(STORAGE_LKL)/arch/lkl/include/uapi -c $< -o $@
-build/ext4.o: macos/port.h
-build/storage.elf: build/storage-host.o build/switch.o build/stream.o build/ext4.o $(STORAGE_LKL)/lkl.o macos/payload.ld
+build/volume.o: macos/port.h core/volume.h
+build/storage.elf: build/storage-host.o build/switch.o build/stream.o build/volume.o $(STORAGE_LKL)/lkl.o macos/payload.ld
 	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
 build/storage.s: build/storage.elf tools/macho.py
-	python3 tools/macho.py $< $@ --ext4
+	python3 tools/macho.py $< $@ --volume
 mac-storage:
-	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/ash_entry.S macos/storage.c macos/sample.S build/ash.s build/storage.s -o build/storage-test
-	python3 tests/ext4.py build/storage-test
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/ash_entry.S macos/storage.c core/partition.c lab/btrfs.c build/ash.s build/storage.s -o build/storage-test
+	python3 -B tests/volumes.py build/storage-test
+	python3 -B tests/btrfs.py build/storage-test
+
+.PHONY: distro-index mac-distro canvas mac-canvas
+distro-index: | build
+	sh tools/distro.sh
+	python3 tools/distro.py --index build/distro-index.json
+mac-distro:
+	sh tools/distro.sh
+	@set -e; for name in dash busybox; do \
+		python3 tools/distro.py "$$name" "build/$$name.s"; \
+		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/ash_entry.S "build/$$name.s" build/kernel.s -o "build/distro-$$name"; \
+		python3 tests/distro.py "build/distro-$$name"; \
+	done
+build/canvas.elf: graphics/canvas.c core/canvas.h | build
+	$(CC) $(CFLAGS) -fpie -static -nostdlib -Wl,--emit-relocs,--no-relax,--build-id=none,-z,noseparate-code,-z,max-page-size=16384 $< -o $@
+canvas: build/canvas.elf
+	python3 tools/canvas.py $< build/canvas.s
+	python3 tests/canvas.py linux $< build/canvas.sha256
+mac-canvas:
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -fobjc-arc -DLINXNU_CANVAS -Wall -Werror -Icore macos/display.m macos/canvas_ui.m macos/canvas.c macos/ash_entry.S build/canvas.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/canvas-window
+	python3 tests/canvas.py native build/canvas.sha256 build/canvas-window --canvas-check
+
+.PHONY: mac-distro-storage
+mac-distro-storage: mac-distro
+	@set -e; for name in dash busybox; do \
+		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/ash_entry.S macos/storage.c core/partition.c lab/btrfs.c "build/$$name.s" build/storage.s -o "build/volume-$$name"; \
+		python3 -B tests/volumes.py "build/volume-$$name"; \
+	done

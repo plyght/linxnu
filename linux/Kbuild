@@ -1,0 +1,2 @@
+obj-y += volume.o
+CFLAGS_volume.o += -Werror
