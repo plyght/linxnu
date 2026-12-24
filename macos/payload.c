@@ -2,6 +2,7 @@
 // Unprivileged native ABI test, using the same host and LKL as the EL1 lab.
 // Only fixed-prototype, integer-only calls cross the AAPCS64/Darwin boundary.
 #include "gate.h"
+#include "port.h"
 static void (*log_fn)(const char *, int);
 static unsigned long long (*now_fn)(void);
 void console(const char *s,int n) { log_fn(s,n); }
@@ -13,8 +14,12 @@ static int copy_out(const void *s,word dst,word n) {
     for (word i=0;i<n;i++) uts[i]=((const char *)s)[i];
     return 0;
 }
-long linxnu_smoke(void *arena,word bytes,void (*output)(const char *,int),
-                  unsigned long long (*now)(void)) {
+static long linux_uname(char *dst) {
+    long args[6]={(long)dst,0,0,0,0,0};
+    return lkl_syscall(160,args);
+}
+long linxnu_run(void *arena,word bytes,void (*output)(const char *,int),
+                  unsigned long long (*now)(void), exercise_fn exercise) {
     log_fn=output;
     now_fn=now;
     linux_start(arena,bytes);
@@ -24,8 +29,9 @@ long linxnu_smoke(void *arena,word bytes,void (*output)(const char *,int),
     puts_host("LKL uname: ");
     console(uts,5);
     puts_host("\n");
+    int error=exercise ? exercise(linux_uname) : 0;
     linux_stop();
-    if (pid!=1 || rc || uts[0]!='L' || uts[1]!='i' || uts[2]!='n' ||
+    if (error || pid!=1 || rc || uts[0]!='L' || uts[1]!='i' || uts[2]!='n' ||
         uts[3]!='u' || uts[4]!='x') return -1;
     return (long)switch_count();
 }

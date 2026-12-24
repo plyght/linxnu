@@ -1,5 +1,7 @@
 # Can Linux run beside XNU at EL1?
 
+This document covers the original hosted design. The [peer transfer work](peers.md) tests a different allocation model in the same project.
+
 **Working hypothesis.** Keep XNU in charge of the machine. Port Linux to a host interface that uses XNU threads, memory mappings and device services. A native Linux process runs at EL0. XNU owns the exception vectors and forwards calls for specifically enrolled Linux threads. The Linux core and XNU would then both execute at EL1, with no guest hypervisor. Sharing that privilege level means a Linux kernel bug could corrupt XNU and the real filesystem. This is research on a trusted kernel, with no isolation guarantee.
 
 No public interface found on stock macOS supplies all the operations below. A custom development kernel on an independent test system is the plausible route. This would involve an initial boot and likely more during development. Launching Linux later without restarting macOS is a design goal. No change to an existing boot policy, volume or security setting is part of this repository.

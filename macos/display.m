@@ -5,8 +5,7 @@
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
 
-extern long linxnu_smoke(void *,unsigned long,void (*)(const char *,int),
-                         unsigned long long (*)(void));
+#include "port.h"
 
 static unsigned long long now(void) {
     struct timespec t;
@@ -156,7 +155,7 @@ static void logLine(const char *s, int n) {
         transcript=[NSMutableData data];
         size_t size=96ul<<20;
         void *arena=calloc(1,size);
-        long result=arena ? linxnu_smoke(arena,size,logLine,now) : -1;
+        long result=arena ? linxnu_run(arena,size,logLine,now,NULL) : -1;
         free(arena);
         NSString *text=[[NSString alloc] initWithData:transcript encoding:NSUTF8StringEncoding];
         dispatch_async(dispatch_get_main_queue(), ^{

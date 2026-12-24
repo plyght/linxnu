@@ -28,6 +28,8 @@ check: | build
 	./build/test-svc
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/elf.c lab/elf.c -o build/test-elf
 	./build/test-elf
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -pthread -Icore tests/peer.c core/peer.c -o build/test-peer
+	./build/test-peer
 test: check build/lab.elf
 	python3 tests/boot.py
 clean:
@@ -50,3 +52,24 @@ mac-check: | build
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
 mac-display: mac-check
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 build/display.o build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/display
+
+# Three emulated cores, two independently linked kernels. No host disk.
+PEER_OBJS = build/entry.o build/board.o build/peer.o build/host.o build/switch.o
+vpath %.S peer
+vpath %.c peer
+build/board.o build/peer.o: core/peer.h
+build/a.elf: BASE=0x40000000
+build/b.elf: BASE=0x48000000
+build/a.elf build/b.elf: $(PEER_OBJS) $(LKL)/lkl.o peer/layout.ld
+	$(LD) -s --defsym=base=$(BASE) -T peer/layout.ld -o $@ $(PEER_OBJS) $(LKL)/lkl.o
+build/%.bin: build/%.o
+	$(CROSS_COMPILE)objcopy -O binary -j .text $< $@
+.PHONY: peers
+peers: build/reset.bin build/transfer.bin build/a.elf build/b.elf
+	python3 tests/peers.py
+
+build/payload.o: macos/port.h
+.PHONY: mac-peers
+mac-peers: | build
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -Icore macos/peers.c core/peer.c build/kernel.s -o build/mac-peers
+	./build/mac-peers

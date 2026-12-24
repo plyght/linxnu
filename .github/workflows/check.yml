@@ -15,6 +15,8 @@ jobs:
           test "$(uname -m)" = arm64
           make check
           make mac-check
+          sh tools/xnu-audit.sh
+          xcrun clang -arch arm64e -ffreestanding -O2 -Wall -Werror -c core/peer.c -o build/peer-mac.o
           file build/gate-mac.o
   el1:
     runs-on: ubuntu-24.04
@@ -29,6 +31,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-system-arm flex bison bc libelf-dev libssl-dev
       - run: make linux
       - run: make test
+      - run: make peers
       - run: make build/kernel.s
       - uses: actions/upload-artifact@v6
         with:
@@ -53,3 +56,4 @@ jobs:
           xcrun clang -arch arm64 -O2 macos/smoke.c build/kernel.s -o build/smoke
           python3 -c "import subprocess; subprocess.run(['build/smoke'], check=True, timeout=45)"
           make mac-display
+          make mac-peers

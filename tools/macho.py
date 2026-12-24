@@ -38,7 +38,7 @@ def emit(image, out):
             "extra executable code")
     strings = buf(sections[".strtab"])
     entry, = [sym[4] for sym in struct.iter_unpack("<IBBHQQ",buf(sections[".symtab"]))
-              if string(strings, sym[0]) == "linxnu_smoke"]
+              if string(strings, sym[0]) == "linxnu_run"]
     text, data = sections[".text"], sections[".data"]
     for s in (text, data):
         require(s[3] % 16384 == 0 and s[5] % 4 == 0, "section alignment")
@@ -86,7 +86,7 @@ def emit(image, out):
                 print(".long "+",".join(hex(x) for x, in words),file=out)
             cursor=end
             if pc==entry:
-                print(".globl _linxnu_smoke\n_linxnu_smoke:",file=out)
+                print(".globl _linxnu_run\n_linxnu_run:",file=out)
             if pc in refs:
                 size, directive=refs[pc]
                 print(directive,file=out)
