@@ -7,8 +7,16 @@
 _start:
  sub sp,sp,#1024
  mov x19,sp
- mov x8,#172 // getpid
- LINUX_CALL
+ // Exercise a leaf syscall followed by RET, with live flags and registers.
+ mov x1,#231
+ mov x17,#802
+ cmp x1,#231
+ bl pid_leaf
+ b.ne bad
+ cmp x1,#231
+ b.ne bad
+ cmp x17,#802
+ b.ne bad
  cmp x0,#0
  b.le bad
  mov x0,x19
@@ -78,6 +86,10 @@ done:
  mov x8,#93
  LINUX_CALL
  b .
+pid_leaf:
+ mov x8,#172 // getpid
+ LINUX_CALL
+ ret
 .balign 8
 message: .ascii "linxnu!\n"
 path: .asciz "linxnu.probe"

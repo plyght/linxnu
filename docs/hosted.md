@@ -16,11 +16,23 @@ A hypervisor can be built into a host kernel. It can also use threads. The relev
 
 The ARM64 [Linux test program](../lab/probe.S) places a Linux call number in x8, issues SVC and checks the result. On the test board our exception handler receives the trap. On a Mac, [XNU handles SVC](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/arm64/sleh.c#L940-L946) and [dispatches platform, Mach and Unix calls](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/arm64/sleh.c#L2743-L2787). A Linux number in x8 gives no instruction to select LKL.
 
-The [Mac build](../macos/hosted.S) assembles that same source with direct branch-and-link calls at the eleven explicit syscall sites. The [comparison](../tests/hosted.py) checks the entire original 309-byte program body including its literals. It verifies all eleven branch destinations and rejects any other difference. The Mac image adds a small entry and return wrapper and the service code. Everything is linked before launch. There is no runtime instruction rewriting.
+The [Mac build](../macos/hosted.S) assembles that same source with direct branches at the eleven explicit syscall sites. The [comparison](../tests/hosted.py) checks the entire original 349-byte program body including its literals. It verifies all eleven branch destinations, the link register save and restore, and the resume path at each site and rejects any other difference. The Mac image adds a small entry and return wrapper and the service code. Everything is linked before launch. There is no runtime instruction rewriting.
 
 The [fixture](../macos/fixture.c) checks the order of ten operations. It gets a PID, reads Linux identity, checks a rejected address and an unsupported exec, then opens, writes, seeks, reads, closes and unlinks a file. The final exit returns to the caller. Both builds use the [same bounded file handler](../core/ramfs.c) and Linux ramfs. No Mac file descriptor, mounted volume or disk device is passed in. Run the smoke test in the [README](../README.md) or use the Mac peer test to exercise it twice.
 
-This works for one trusted program with known registers and a fixed stack frame. BL changes the link register. A general program can depend on the original link register, flags and other registers, have its own dynamic loader or make inline system calls. LKL and the fixture share one address space. The wrapper provides no isolation from untrusted code. It cannot load arbitrary ELF programs or start Pond.
+### Why the return address matters
+
+A direct BL writes x30, the return address. Linux leaf functions can put RET immediately after SVC. Blindly substituting BL could make RET jump to itself. In the disassembly of [Debian arm64 busybox-static](https://packages.debian.org/trixie/arm64/busybox-static) version 1:1.37.0-6+b9, 12 of 249 SVC #0 sites are immediately followed by RET. This is a static count from GNU objdump, independent of how many paths run. BusyBox itself has not run in linxnu.
+
+The test program now uses that exact leaf pattern for getpid and checks live condition flags, x1 and x17 across it. A branch without link reaches a short routine which saves x30 before calling the shared service, restores it on return and branches to the next instruction. The service preserves x1 through x17 and NZCV. The fixture avoids the Apple platform register x18 and SIMD.
+
+This works for one trusted program with a known stack frame. General programs also need thread-local storage, full register conventions, process creation, signals, memory mappings and often a dynamic loader. LKL and the fixture share one address space. The wrapper provides no isolation from untrusted code. It cannot load arbitrary ELF programs or start Pond.
+
+## Existing approaches worth comparing
+
+[elfuse](https://github.com/sysprog21/elfuse) and [mSL/NABI](https://github.com/mslxnu/native_abi) already use Apple's Hypervisor framework to run Linux programs with syscall translation. [vee](https://github.com/Benehiko/vee) documents a full VM approach with [graphics acceleration on macOS](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md). These are project descriptions. No independent performance or compatibility measurements were made here.
+
+The question for linxnu is how much existing ARM64 code can run with direct calls into a real Linux implementation, without a virtual CPU. Even a successful answer leaves the desktop, GPU and exclusive filesystem access to prove.
 
 ## What would justify more work
 
