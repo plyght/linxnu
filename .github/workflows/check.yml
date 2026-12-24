@@ -7,7 +7,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Run host tests and compile the syscall gate for arm64e
@@ -20,9 +20,32 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-system-arm flex bison bc libelf-dev libssl-dev
       - run: make linux
       - run: make test
+      - run: make build/kernel.s
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-assembly
+          path: build/kernel.s
+          retention-days: 1
+  darwin-smoke:
+    needs: el1
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-assembly
+          path: build
+      - name: Link and run the hosted Linux kernel in a normal arm64 test process
+        run: |
+          test "$(uname -m)" = arm64
+          xcrun clang -arch arm64 -O2 macos/smoke.c build/kernel.s -o build/smoke
+          python3 -c "import subprocess; subprocess.run(['build/smoke'], check=True, timeout=45)"

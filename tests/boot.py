@@ -30,7 +30,7 @@ def test():
                     if re.search(rb"PASS Linux halted, EL1 fiber switches 0x[0-9a-f]{16}\n",result):
                         assert b"Linux version" in result
                         assert b"16 KiB stage 1 active" in result
-                        assert result.count(b"EL0 SVC")==4
+                        assert result.count(b"EL0 SVC")==10
                         return
             raise SystemExit("No clean EL1 shutdown marker")
         finally:

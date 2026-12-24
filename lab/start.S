@@ -83,36 +83,9 @@ svc:
  add sp,sp,#256
  eret
 
-// Ordinary AArch64 Linux syscall sequence. All data is in a single user page.
-.section .probe,"ax"
- mov x19,sp
- sub x19,x19,#4096
- mov x8,#172 // getpid
- svc #0
- cmp x0,#0
- b.le bad
- mov x0,x19
- mov x8,#160 // uname
- svc #0
- cbnz x0,bad
- ldr w1,[x19]
- mov w2,#0x694c
- movk w2,#0x756e,lsl #16
- cmp w1,w2
- b.ne bad
- mov x0,#1  // outside user memory
- svc #0
- cmn x0,#14
- b.ne bad
- mov x8,#221 // execve is intentionally absent
- svc #0
- cmn x0,#38
- b.ne bad
- mov x0,#0
- b done
-bad:
- mov x0,#1
-done:
- mov x8,#93
- svc #0
- b .
+.section .rodata.probe,"a"
+.balign 8
+.global image_start,image_end
+image_start:
+.incbin "build/probe.elf"
+image_end:

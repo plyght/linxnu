@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "gate.h"
+#include "elf.h"
+extern unsigned char image_start[],image_end[];
 #define PAGE 16384ul
 #define RAM 0x40000000ul
 #define UART 0x09000000ul
@@ -46,8 +48,8 @@ static void lab_mmu(void) {
     l2[RAM>>25]=(word)l3|3;
     for (int i=0; i<2048; ++i) {
         word p=RAM+PAGE*i;
-        word mode=p<(word)user_rx ? RO|UXN : p<(word)user_rw ? USER|RO|PXN :
-                  p<(word)kernel_rw ? USER|PXN|UXN : PXN|UXN;
+        word mode=p==(word)user_rx ? USER|RO|PXN : p==(word)user_rw ? USER|PXN|UXN :
+                  p<(word)kernel_rw ? RO|UXN : PXN|UXN;
         l3[i]=p|mode|NORMAL|3;
     }
     WRITE_REG(mair_el1,0xff00);
@@ -64,19 +66,64 @@ static int copy_out(const void *src, word dst, word n) {
     for (word i=0;i<n;i++) ((char *)dst)[i]=((const char *)src)[i];
     return 0;
 }
+static int copy_in(void *dst, word src, word n) {
+    if (n>16384 || (src-(word)user_rw>16384-n && src-(word)user_rx>16384-n)) return -1;
+    for (word i=0;i<n;i++) ((char *)dst)[i]=((const char *)src)[i];
+    return 0;
+}
 static const struct gate gate={lkl_syscall,copy_out};
+// Lab-only file experiment. Never expose arbitrary paths or host descriptors.
+static long vfs_call(word *r) {
+    static long fd=-1;
+    char path[]="linxnu.probe", buf[128];
+    long a[6]={0};
+    long n;
+    if (r[8]==56 || r[8]==35) {
+        if (fd!=-1 || r[0]!=(word)-100 || copy_in(buf,r[1],sizeof path)) return -14;
+        for (unsigned i=0;i<sizeof path;i++) if (buf[i]!=path[i]) return -13;
+        a[0]=-100; a[1]=(long)path;
+        if (r[8]==35 && !r[2]) return lkl_syscall(35,a);
+        if (r[8]!=56 || r[2]!=194 || r[3]!=384) return -22;
+        a[2]=194; a[3]=384;
+        n=lkl_syscall(56,a);
+        if (n>=0) fd=n;
+        return n;
+    }
+    if (fd<0 || r[0]!=(word)fd) return -9;
+    a[0]=fd;
+    switch (r[8]) {
+    case 57:
+        fd=-1;
+        return lkl_syscall(57,a);
+    case 62:
+        if (r[1] || r[2]) return -22;
+        return lkl_syscall(62,a);
+    case 63: case 64:
+        if (r[2]>sizeof buf) return -22;
+        a[1]=(long)buf; a[2]=r[2];
+        if (r[8]==64 && copy_in(buf,r[1],r[2])) return -14;
+        n=lkl_syscall(r[8],a);
+        if (n>a[2]) fail("invalid VFS length");
+        if (n>0 && r[8]==63 && copy_out(buf,r[1],n)) return -14;
+        return n;
+    default: return -38;
+    }
+}
 void trap(word *r, word esr) {
     if ((esr>>26)!=0x15 || (esr&0xffff)) fail("not Linux svc 0");
     if (r[8]==93) {
-        if (r[0] || calls!=4 || !switch_count()) fail("probe assertions");
-        puts_host("EL0 probe passed, halting Linux\n");
+        if (r[0] || calls!=10 || !switch_count()) fail("probe assertions");
+        puts_host("EL0 ELF and RAM filesystem passed, halting Linux\n");
         linux_stop();
         puts_host("PASS Linux halted, EL1 fiber switches 0x");
         hex(switch_count()); puts_host("\n");
         for (;;) __asm__ volatile("wfe");
     }
     ++calls;
-    r[0]=dispatch(&gate,r[8],r[0]);
+    if (r[8]==160 || r[8]==172 || r[8]==221)
+        r[0]=dispatch(&gate,r[8],r[0]);
+    else
+        r[0]=vfs_call(r);
     puts_host("EL0 SVC x8=0x"); hex(r[8]); puts_host(" result=0x"); hex(r[0]);
     puts_host("\n");
 }
@@ -85,6 +132,9 @@ void lab_start(void) {
     READ_REG(CurrentEL,el);
     if (el!=4) fail("requires EL1");
     puts_host("EL1 host online\n");
+    if ((word)user_rx!=PROBE_ADDR ||
+        load_probe(image_start,(word)image_end-(word)image_start,(void *)user_rx))
+        fail("invalid embedded ELF");
     lab_mmu();
     puts_host("16 KiB stage 1 active\n");
     linux_start((void *)0x42000000,96ul<<20);

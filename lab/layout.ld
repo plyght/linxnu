@@ -3,15 +3,12 @@ SECTIONS {
   . = 0x40080000;
   .text : { KEEP(*(.start)) *(.text .text.*) }
   . = ALIGN(16384);
-  user_rx = .;
-  .probe : { *(.probe) }
-  . = ALIGN(16384);
-  . = ALIGN(65536);
-  user_rw = .;
-  .result (NOLOAD) : { . += 16384; }
-  kernel_rw = .;
+  kernel_rw = ALIGN(65536);
+  . = kernel_rw;
+  user_rx = 0x41000000;
+  user_rw = user_rx + 16384;
   .data : { *(.init.data*) *(.data*) *(.rodata*) *(.got*) *(.notes) }
   .bss (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(16384); . += 131072; stack_top = .; }
-  ASSERT(. <= 0x42000000, "EL1 image exceeds first RAM block")
+  ASSERT(. <= user_rx, "EL1 image exceeds probe base address")
   /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }
