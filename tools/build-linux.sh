@@ -12,9 +12,10 @@ cd "$1"
 geometry=4k
 if [ "${4:-}" = root ]; then geometry=16k; fi
 python3 "$source_dir/../tools/page-size.py" "$geometry"
+python3 "$source_dir/../tools/empty-memfd.py"
 export ARCH=lkl CROSS_COMPILE="$2" KCFLAGS="$3"
 make defconfig
-scripts/config -d NET -d BLOCK -d PCI -d KALLSYMS -d DEBUG_KERNEL -d DEBUG_INFO -d SLUB_DEBUG -d SECURITY -d NLS -d VIRTIO_MMIO -d STACKPROTECTOR -d LKL_HOST_MEMCPY -d LKL_HOST_MEMMOVE -d LKL_HOST_MEMSET -e PRINTK -e PROC_FS -e TMPFS
+scripts/config -d NET -d BLOCK -d PCI -d KALLSYMS -d DEBUG_KERNEL -d DEBUG_INFO -d SLUB_DEBUG -d SECURITY -d NLS -d VIRTIO_MMIO -d STACKPROTECTOR -d LKL_HOST_MEMCPY -d LKL_HOST_MEMMOVE -d LKL_HOST_MEMSET -e PRINTK -e PROC_FS -e TMPFS -e MEMFD_CREATE
 driver=()
 if [ "${4:-}" = storage ] || [ "${4:-}" = durability ] || [ "${4:-}" = root ]; then
     mkdir -p linxnu

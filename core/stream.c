@@ -61,10 +61,30 @@ static long file_at(const word *r, int (*valid)(word, word, int)) {
     return -36;
 }
 
+static long memory_file(word address, word flags, int (*valid)(word, word, int)) {
+    if (flags & ~3ul) return -22;
+    char name[250];
+    for (word i = 0; i < sizeof name; ++i) {
+        if (address + i < address || !valid(address + i, 1, 0)) return -14;
+        name[i] = *(const char *)(address + i);
+        if (name[i]) continue;
+        word dst = 0;
+        while (dst < LIMIT && slots[dst]) ++dst;
+        if (dst == LIMIT) return -24;
+        long fd = invoke(279, (word)name, flags, 0, 0);
+        if (fd < 0) return fd;
+        slots[dst] = fd + 1;
+        cloexec[dst] = flags & 1;
+        return dst;
+    }
+    return -22;
+}
+
 long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsigned char *),
                 void (*send)(int, const char *, int)) {
     word nr = r[8], x = r[0], y = r[1], z = r[2];
     unsigned char buf[CAP];
+    if (nr == 279) return memory_file(x, y, valid);
     if (nr == 96) return invoke(172, 0, 0, 0, 0);
     if (nr >= 172 && nr <= 178) return invoke(nr, 0, 0, 0, 0);
     if (nr == 35 || nr == 56) return file_at(r, valid);
@@ -127,6 +147,7 @@ long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsi
         if (y == 3) return source > 0 ? invoke(25, source - 1, 3, 0, 0) : source != INPUT;
         return -22;
     case 29: return -25;
+    case 46: return source < 0 ? -22 : invoke(46, source - 1, y, 0, 0);
     case 57: return release(x);
     case 62: return source < 0 ? -29 : invoke(62, source - 1, y, z, 0);
     case 61: case 67: case 80: {

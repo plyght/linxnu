@@ -32,7 +32,17 @@ static int check_poll(word out) {
 int check_stream(void) {
     word path = (word)region;
     word src = path + 32, out = path + 64;
-    if (check_poll(out) || request(56, -100, path + 12, 577) != -13 ||
+    if (check_poll(out) ||
+        request(279, ~0ul, 0, 0) != -14 ||
+        request(279, path, 4, 0) != -22 ||
+        request(279, path, 1, 0) != 3 ||
+        request(25, 3, 1, 0) != 1 ||
+        request(64, 3, src, 9) != 9 ||
+        request(46, 3, 7, 0) ||
+        request(62, 3, 0, 0) ||
+        request(63, 3, out, 9) != 7 ||
+        request(57, 3, 0, 0) ||
+        request(56, -100, path + 12, 577) != -13 ||
         request(56, -100, path + 22, 577) != -13 ||
         request(56, -100, ~0ul, 577) != -14 ||
         request(56, -100, path, 194) != 3 ||
