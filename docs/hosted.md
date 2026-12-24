@@ -54,6 +54,8 @@ The [Arch session](../loader/compose.py) stores a single prepared copy of each d
 
 For the supported glibc fork sequence, the child starts with its own thread ID. A vfork-style call suspends the parent until exec or exit. The child has a private copy-on-write address space. The adapter cannot reproduce programs that deliberately modify the parent’s memory through vfork. Full job control and arbitrary signal handlers remain open.
 
+A [thread experiment](../threads/host.c) gives each Linux thread its own thread pointer, x18 value and host stack. The packaged glibc starts host pthreads using either of the observed Linux clone layouts. The [test](../tests/threads.py) checks return values, clear-TID notifications, mutexes, conditions, barriers, timeouts, selective wakeups and requeue. This implementation accepts 16 simultaneous child threads. Group exit takes effect at syscall boundaries. It lacks priority inheritance, robust futex recovery and asynchronous signal delivery. The experiment is separate from the single-threaded fork and filesystem runtime.
+
 ## Existing approaches worth comparing
 
 [elfuse](https://github.com/sysprog21/elfuse) and [mSL/NABI](https://github.com/mslxnu/native_abi) already use Apple's Hypervisor framework to run Linux programs with syscall translation. [vee](https://github.com/Benehiko/vee) documents a full VM approach with [graphics acceleration on macOS](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md). These are project descriptions. No independent performance or compatibility measurements were made here.

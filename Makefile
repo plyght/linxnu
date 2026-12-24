@@ -315,3 +315,18 @@ mac-large: mac-root
 	python3 -B tests/large.py --small build/root-shell
 arm-large: arm-root
 	python3 -B tests/large.py $(ARM_RUN) build/ref-root
+
+THREADS_HOST = -pthread threads/host.c threads/entry.S macos/address.c
+.PHONY: thread-fixture arm-threads mac-threads
+thread-fixture: arch-packages
+	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none threads/guest.c -o build/thread-guest.elf
+	python3 -B threads/emit.py --prepare
+	python3 -B tests/threads.py --reference $(ARM_RUN)
+arm-threads: build/arch-index.json arch-packages
+	python3 -B threads/emit.py build/ref-thread-app.s --linux > build/thread-plan.log
+	$(ARM_CC) $(THREADS_HOST) build/ref-thread-app.s $$(tail -1 build/thread-plan.log) -o build/threads
+	python3 -B tests/threads.py $(ARM_RUN) build/threads
+mac-threads: build/arch-index.json arch-packages
+	python3 -B threads/emit.py build/thread-app.s
+	$(MAC_CC) $(THREADS_HOST) build/thread-app.s -o build/threads
+	python3 -B tests/threads.py build/threads

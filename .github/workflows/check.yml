@@ -25,11 +25,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user liblzo2-2 e2fsprogs gnupg
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user libc6-dev-arm64-cross liblzo2-2 e2fsprogs gnupg
       - name: Prepare ARM64 binaries and verified filesystem recipes
         run: |
           . tools/fixtures.sh
-          make distro-index glibc-index canvas wayland arch-index arch-images
+          make distro-index glibc-index canvas wayland arch-index arch-images thread-fixture
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
@@ -38,6 +38,7 @@ jobs:
             build/glibc-index.json
             build/arch-index.json
             build/arch-roots/*.json
+            build/thread-fixture/*.s
             build/canvas.s
             build/canvas.sha256
             build/wayland-index.json
@@ -270,6 +271,9 @@ jobs:
       - name: Run four Arch Linux ARM programs with their packaged libraries
         if: success() || failure()
         run: make mac-arch
+      - name: Check Linux thread creation, thread-local storage, futex waits and exit
+        if: success() || failure()
+        run: make mac-threads
       - name: Test Linux child processes, pipes and shared files
         if: success() || failure()
         run: make mac-session
@@ -303,4 +307,4 @@ jobs:
       - name: Repeat the hosted tests on ARM Linux and check the filesystems offline
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch ARM_RUN= CC=gcc
+          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch arm-threads ARM_RUN= CC=gcc

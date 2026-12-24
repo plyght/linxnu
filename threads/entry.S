@@ -1,0 +1,171 @@
+.text
+.p2align 4
+.globl _enter_thread
+_enter_thread:
+    sub sp,sp,#176
+    stp x19,x20,[sp,#0]
+    stp x21,x22,[sp,#16]
+    stp x23,x24,[sp,#32]
+    stp x25,x26,[sp,#48]
+    stp x27,x28,[sp,#64]
+    stp x29,x30,[sp,#80]
+    stp d8,d9,[sp,#96]
+    stp d10,d11,[sp,#112]
+    stp d12,d13,[sp,#128]
+    stp d14,d15,[sp,#144]
+    mrs x9,fpcr
+    mrs x10,fpsr
+    stp x9,x10,[sp,#160]
+    mov x9,sp
+    str x9,[x0,#16]
+    mov x16,x2
+    cbnz x16,Lrestore
+    mov sp,x1
+    mov x0,#0
+    b _ash_start
+
+.globl _ash_service
+_ash_service:
+    stp x0,x30,[sp,#-16]!
+    stp x16,x17,[sp,#-16]!
+    bl _thread_resolve
+    mov x16,sp
+    ldr x17,[x0,#16]
+    mov sp,x17
+    sub sp,sp,#784
+    ldp x0,x30,[x16,#16]
+    stp x0,x1,[sp,#0]
+    stp x2,x3,[sp,#16]
+    stp x4,x5,[sp,#32]
+    stp x6,x7,[sp,#48]
+    stp x8,x9,[sp,#64]
+    stp x10,x11,[sp,#80]
+    stp x12,x13,[sp,#96]
+    stp x14,x15,[sp,#112]
+    ldp x9,x10,[x16]
+    stp x9,x10,[sp,#128]
+    stp x19,x20,[sp,#144]
+    stp x21,x22,[sp,#160]
+    stp x23,x24,[sp,#176]
+    stp x25,x26,[sp,#192]
+    stp x27,x28,[sp,#208]
+    stp x29,x30,[sp,#224]
+    mrs x9,nzcv
+    mrs x10,fpcr
+    stp x9,x10,[sp,#240]
+    mrs x9,fpsr
+    add x10,x16,#32
+    stp x9,x10,[sp,#256]
+    stp q0,q1,[sp,#272]
+    stp q2,q3,[sp,#304]
+    stp q4,q5,[sp,#336]
+    stp q6,q7,[sp,#368]
+    stp q8,q9,[sp,#400]
+    stp q10,q11,[sp,#432]
+    stp q12,q13,[sp,#464]
+    stp q14,q15,[sp,#496]
+    stp q16,q17,[sp,#528]
+    stp q18,q19,[sp,#560]
+    stp q20,q21,[sp,#592]
+    stp q22,q23,[sp,#624]
+    stp q24,q25,[sp,#656]
+    stp q26,q27,[sp,#688]
+    stp q28,q29,[sp,#720]
+    stp q30,q31,[sp,#752]
+    ldr x29,[sp,#864]
+    ldr x9,[sp,#944]
+    ldr x10,[sp,#952]
+    msr fpcr,x9
+    msr fpsr,x10
+    mov x0,sp
+    bl _thread_service
+    ldr x8,[sp,#64]
+    cmp x8,#93
+    b.eq Lexit
+    cmp x8,#94
+    b.eq Lexit
+    str x0,[sp]
+    mov x16,sp
+Lrestore:
+    ldp q0,q1,[x16,#272]
+    ldp q2,q3,[x16,#304]
+    ldp q4,q5,[x16,#336]
+    ldp q6,q7,[x16,#368]
+    ldp q8,q9,[x16,#400]
+    ldp q10,q11,[x16,#432]
+    ldp q12,q13,[x16,#464]
+    ldp q14,q15,[x16,#496]
+    ldp q16,q17,[x16,#528]
+    ldp q18,q19,[x16,#560]
+    ldp q20,q21,[x16,#592]
+    ldp q22,q23,[x16,#624]
+    ldp q24,q25,[x16,#656]
+    ldp q26,q27,[x16,#688]
+    ldp q28,q29,[x16,#720]
+    ldp q30,q31,[x16,#752]
+    ldp x9,x10,[x16,#240]
+    msr nzcv,x9
+    msr fpcr,x10
+    ldp x9,x17,[x16,#256]
+    msr fpsr,x9
+    ldp x0,x1,[x16,#0]
+    ldp x2,x3,[x16,#16]
+    ldp x4,x5,[x16,#32]
+    ldp x6,x7,[x16,#48]
+    ldp x8,x9,[x16,#64]
+    ldp x10,x11,[x16,#80]
+    ldp x12,x13,[x16,#96]
+    ldp x14,x15,[x16,#112]
+    ldp x19,x20,[x16,#144]
+    ldp x21,x22,[x16,#160]
+    ldp x23,x24,[x16,#176]
+    ldp x25,x26,[x16,#192]
+    ldp x27,x28,[x16,#208]
+    ldp x29,x30,[x16,#224]
+    mov sp,x17
+    ldp x16,x17,[x16,#128]
+    ret
+Lexit:
+    add sp,sp,#784
+    ldp x9,x10,[sp,#160]
+    msr fpcr,x9
+    msr fpsr,x10
+    ldp x19,x20,[sp,#0]
+    ldp x21,x22,[sp,#16]
+    ldp x23,x24,[sp,#32]
+    ldp x25,x26,[sp,#48]
+    ldp x27,x28,[sp,#64]
+    ldp x29,x30,[sp,#80]
+    ldp d8,d9,[sp,#96]
+    ldp d10,d11,[sp,#112]
+    ldp d12,d13,[sp,#128]
+    ldp d14,d15,[sp,#144]
+    add sp,sp,#176
+    ret
+
+.globl _thread_resolve
+_thread_resolve:
+#ifdef __APPLE__
+    stp x16,x17,[sp,#-48]!
+    mrs x16,nzcv
+    stp x16,x30,[sp,#16]
+    mrs x16,fpcr
+    mrs x17,fpsr
+    stp x16,x17,[sp,#32]
+    adrp x0,_thread_owner@TLVPPAGE
+    ldr x0,[x0,_thread_owner@TLVPPAGEOFF]
+    ldr x16,[x0]
+    blr x16
+    ldr x0,[x0]
+    ldp x16,x17,[sp,#32]
+    msr fpcr,x16
+    msr fpsr,x17
+    ldp x16,x30,[sp,#16]
+    msr nzcv,x16
+    ldp x16,x17,[sp],#48
+#else
+    mrs x0,tpidr_el0
+    add x0,x0,:tprel_hi12:_thread_owner
+    ldr x0,[x0,:tprel_lo12_nc:_thread_owner]
+#endif
+    ret

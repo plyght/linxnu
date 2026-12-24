@@ -11,6 +11,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 | Linux packages | The build adapts two Alpine ARM64 shells with musl and five Debian ARM64 programs with glibc. | [Alpine](tests/distro.py) and [Debian](tests/glibc.py) |
 | Arch Linux ARM | A dependency scan follows the interpreter and linked libraries of dash, GNU cat, Lua and GNU awk. | [Loader](loader/plan.py) and [tests](tests/loader.py) |
 | Linux processes | One BusyBox image supports shell child processes, command pipelines, scripts and shared Linux files. | [Process tests](tests/session.py) |
+| Linux threads | A separate ARM64 pthread program uses Arch glibc to start and join native host threads through clone3 or clone. | [Thread runtime](threads/host.c) and [tests](tests/threads.py) |
 | Arch session | The signed Bash, dash, GNU cat, GNU awk and Lua packages can share one Linux filesystem and pass data through pipes. | [Assembly plan](loader/compose.py) and [Arch session tests](tests/arch_root.py) |
 | Linux root | The Alpine ARM64 release supplies the shell, interpreter, commands and files on a read-only ext4 or Btrfs test image. | [Root discovery](lab/root.c) and [end-to-end tests](tests/root.py) |
 | Persistence | A separate test writes an unlinked disposable file and reads it after shutdown and restart. | [Durability tests](tests/durability.py) |
@@ -127,6 +128,8 @@ With the corresponding artifacts in `build`, `make mac-distro-storage` fetches t
 `make glibc-index` on Linux prepares a second index for the Debian packages. The Mac job uses `make mac-glibc` to test their loader, `true`, `cat`, `echo`, `uname` and `dash`. Only the prelinked libc mapping sequence for those packages is implemented.
 
 `make arch-index` on Linux scans the signed Arch Linux ARM packages with GNU objdump. `make mac-arch` and `make arm-arch` use the same index and pinned packages. Both hosts need GnuPG and Python with XZ support. [These tests](tests/loader.py) exercise up to eight ELF objects together, including glibc, libm, libedit, ncurses, GMP and MPFR across the four programs. A package update requires new pins and a new index.
+
+`make thread-fixture` builds a Linux [pthread test](threads/guest.c) and checks it with the original Arch glibc. CI passes assembly fragments for that test to the two ARM runners. With the matching Arch index, `make arm-threads` and `make mac-threads` check independent thread-local state, register preservation, wait queues, timeouts, wakeups, joins and process exit with a blocked thread. These tests use a separate runtime with no filesystem.
 
 `make mac-session` tests the separate process runtime on Apple silicon with the Alpine index, kernel and storage assembly, and sample filesystems. To run a pipeline manually after that test, use `printf 'seq 1 50000 | grep 7 | wc -l\n' | build/session`. Expect `17195`. This program supports only the trusted BusyBox image, its applets and compatible shell scripts. It has no host filesystem path passthrough. The test checks shared file offsets, directory changes, child exit status, background wait and pipelines. See the [process implementation](macos/process.c) and [filesystem service](macos/vfs.c).
 
