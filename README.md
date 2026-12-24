@@ -71,7 +71,7 @@ make mac-shell
 ./build/native-shell
 ```
 
-Wait for the ready message. Run the shell example above, ending with `exit`. The shell reads from standard input with no prompt. It has its own empty RAM filesystem on each launch. Only enter trusted commands. The [Mac shell design](docs/hosted.md) uses a purpose-built BusyBox test executable. It cannot run an installed distribution or arbitrary external programs.
+Wait for the `linxnu>` prompt. Run the shell example above, ending with `exit`. Piped input runs without a prompt. It has its own empty RAM filesystem on each launch. Only enter trusted commands. The [Mac shell design](docs/hosted.md) uses a purpose-built BusyBox test executable. It cannot run an installed distribution or arbitrary external programs.
 
 The smoke test exits after Linux shuts down. The console window remains open for inspection. Press Q or Esc to close. The display requires a Metal device. The Linux message about an unavailable initial console is expected because LKL has no real tty here. This trusted test build has no Linux kernel memory protection. Do not load untrusted code, run with sudo, supply a partition or use the lab image as a boot kernel.
 

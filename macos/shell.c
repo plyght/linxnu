@@ -1,6 +1,4 @@
 #include "port.h"
-#include <errno.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,19 +112,27 @@ static int execute(linux_uname_fn identity, service_fn service) {
     (void)identity;
     dispatch = service;
     unsigned char *top = stack + STACK;
-    memcpy(top - 128, "/bin/sh\0-s\0HOME=/\0PATH=/bin\0", 28);
+    int interactive = isatty(STDIN_FILENO);
+    const char *strings[] = {"/bin/sh", interactive ? "-i" : "-s", "HOME=/", "PATH=/bin", "PS1=linxnu> "};
+    word address[5];
+    unsigned char *cursor = top - 16;
+    for (size_t i = 0; i < sizeof strings / sizeof *strings; ++i) {
+        size_t n = strlen(strings[i]) + 1;
+        cursor -= n;
+        memcpy(cursor, strings[i], n);
+        address[i] = (word)cursor;
+    }
     arc4random_buf(top - 16, 16);
-    word path = (word)(top - 128);
     const word initial[] = {
-        2, path, path + 8, 0, path + 11, path + 18, 0,
+        2, address[0], address[1], 0, address[2], address[3], address[4], 0,
         3, (word)ash_text + 64, 4, 56, 5, ash_text[56], 6, PAGE, 9, (word)ash_start,
         11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, (word)top - 16,
-        31, path, 0, 0
+        31, address[0], 0, 0
     };
-    word *sp = (word *)(top - 512);
+    word *sp = (word *)(((word)cursor - sizeof initial) & ~15ul);
     memcpy(sp, initial, sizeof initial);
-    if (isatty(STDIN_FILENO))
-        fputs("Linux ash ready. Enter builtins or type exit to quit. Files stay in RAM.\n", stderr);
+    if (interactive)
+        fputs("Files stay in Linux RAM until you type exit. Only shell builtins are available.\n", stderr);
     exit_status = (int)(enter_ash(sp) & 255);
     return 0;
 }
@@ -137,8 +143,14 @@ static unsigned long long now(void) {
     return 1000000000ull * t.tv_sec + t.tv_nsec;
 }
 
+static char log_buffer[16384];
+static size_t used;
+
 static void log_message(const char *p, int n) {
-    if (n > 0) fwrite(p, 1, n, stderr);
+    if (n > 0 && (size_t)n <= sizeof log_buffer - used) {
+        memcpy(log_buffer + used, p, n);
+        used += n;
+    }
 }
 
 int main(void) {
@@ -153,5 +165,9 @@ int main(void) {
     long switches = linxnu_run(arena, size, log_message, now, execute);
     munmap(mapping, total);
     free(arena);
-    return switches > 0 ? exit_status : 125;
+    if (switches <= 0) {
+        fwrite(log_buffer, 1, used, stderr);
+        return 125;
+    }
+    return exit_status;
 }

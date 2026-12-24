@@ -1,3 +1,5 @@
+import os
+import pty
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,26 @@ def check(command, cwd, script, expected, status):
         raise SystemExit("A Linux shell file reached the host filesystem")
     sys.stdout.buffer.write(result.stdout)
     sys.stdout.flush()
+
+
+def interactive(command, cwd):
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(command, cwd=cwd, stdin=slave, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as shell:
+            try:
+                os.write(master, b'echo "terminal=$((7*6))"\nexit 0\n')
+                out, err = shell.communicate(timeout=45)
+            finally:
+                if shell.poll() is None:
+                    shell.kill()
+            if (shell.returncode or b"BusyBox v1.37.0" not in out or
+                    b"terminal=42\n" not in out or err.count(b"linxnu> ") < 2):
+                raise SystemExit(f"Terminal session failed: {out!r} {err!r}")
+            print("PASS interactive BusyBox ash, prompt, arithmetic and exit")
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test(command):
@@ -43,6 +65,7 @@ exit 21
         check(command, cwd, first,
               b"ash ready\ninput=hello Aurora\nsquare=4\nsquare=9\nsquare=16\nsaved=alpha beta\nanswer=51\nstdout restored\n", 0)
         check(command, cwd, second, b"fresh ramfs\n", 21)
+        interactive(command, cwd)
     print("PASS native shell, ramfs redirection, scripts, path rejection, EOF and exit status")
 
 
