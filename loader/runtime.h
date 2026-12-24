@@ -5,7 +5,7 @@ struct image_spec {
 extern const struct image_spec glibc_layout[] __asm__("_glibc_layout");
 extern const word glibc_count __asm__("_glibc_count");
 extern const char glibc_program[] __asm__("_glibc_program");
-enum { MAX_ARGS = 32, MAX_IMAGES = 32, FILE_BASE = 1024, HAVE_RX = 1, HAVE_RW = 2, HAVE_BSS = 4, SEALED = 8 };
+enum { MAX_ARGS = 32, MAX_IMAGES = 128, FILE_BASE = 1024, HAVE_RX = 1, HAVE_RW = 2, HAVE_BSS = 4, SEALED = 8 };
 struct mapped_image {
     const struct image_spec *spec;
     word text, text_end, data, file_end, mem_end;
@@ -54,7 +54,7 @@ static int glibc_init(int argc, char **argv) {
         const struct image_spec *s = &glibc_layout[index];
         word text_bytes = (word)ash_text_end - (word)ash_text;
         word data_bytes = (word)ash_data_end - (word)ash_data;
-        if (s->offset_rx % PAGE || s->offset_rw % PAGE || !s->relro || s->relro % PAGE ||
+        if (s->offset_rx % PAGE || s->offset_rw % PAGE || (!s->relro && i < 2) || s->relro % PAGE ||
             s->displacement != s->data_offset % PAGE || s->code_size > s->size ||
             s->file_data > s->mem_data || s->mem_data > data_bytes ||
             !inside(s->data_offset, s->file_data, 0, s->size) ||
@@ -163,7 +163,10 @@ static int glibc_path(word address, const char *name) {
 }
 
 static int lookup_library(word address) {
-    static const char *dirs[] = {"/lib/", "/usr/lib/", "/lib/aarch64-linux-gnu/", "/usr/lib/aarch64-linux-gnu/"};
+    static const char *dirs[] = {
+        "/lib/", "/usr/lib/", "/lib/aarch64-linux-gnu/", "/usr/lib/aarch64-linux-gnu/",
+        "/usr/bin/../lib/", "/usr/lib/libproxy/"
+    };
     for (word j = 0; j < sizeof dirs / sizeof *dirs; ++j) {
         size_t n = strlen(dirs[j]);
         if (!valid(address, n, 0) || memcmp((const void *)address, dirs[j], n)) continue;
@@ -195,7 +198,10 @@ static long image_op(struct library_fd *f, const word *r) {
     struct mapped_image *m = f->image;
     const struct image_spec *s = m->spec;
     switch (r[8]) {
-    case 57: f->image = NULL; return 0;
+    case 57:
+        if (!s->relro && (m->state & m->required) == m->required) m->state |= SEALED;
+        f->image = NULL;
+        return 0;
     case 63: {
         long rc = read_image(m, r[1], r[2], f->pos);
         if (rc > 0) f->pos += (word)rc;

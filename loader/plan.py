@@ -1,5 +1,6 @@
 import json
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,31 +19,44 @@ INDEX_PATH = Path("build/arch-index.json")
 
 def annotations(elf, path):
     path.write_bytes(elf.data)
-    lines = subprocess.check_output(
-        ["aarch64-linux-gnu-objdump", "-dz", "-M", "no-aliases", str(path)], text=True)
+    command = ["aarch64-linux-gnu-objdump", "-dz", "-M", "no-aliases", str(path)]
+    sections = {r[3]: (r[4] - r[3], r[3] + r[5]) for r in elf.sections.values() if r[2] & 4 and r[5]}
+    count = sum(r[5] for r in elf.sections.values() if r[2] & 4)
     shadow = []
     calls = tls = words = 0
-    for line in lines.splitlines():
-        item = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]{8})\s+(.*)$", line)
-        if not item:
-            continue
-        asm = item[3].split("//", 1)[0].split(" <", 1)[0].strip()
-        pc, op = int(item[1], 16), int(item[2], 16)
-        require(elf.at("I", pc)[0] == op, "disassembler mismatch")
-        words += 1
-        refs = re.findall(r"\b[wx]18\b", asm)
-        if refs:
-            fields = [n for n in distro.register_fields(op) if (op >> n) & 31 == 18]
-            stack = distro.stack_pair(op) or distro.stack_single(op) or distro.stack_add(op)
-            require(len(fields) == len(refs) and ("sp" in asm) == stack and
-                    op & 0xfe000000 != 0xd6000000 and op & 0x9f000000 != 0x10000000,
-                    "unsupported platform register operation " + asm)
-            shadow.append(pc)
-        if "tpidr_el0" in asm:
-            tls += 1
-        if asm.startswith("svc"):
-            calls += 1
-    require(words * 4 == sum(r[5] for r in elf.sections.values() if r[2] & 4), "incomplete disassembly")
+    cursor = end = shift = 0
+    pattern = re.compile(rb"^\s*([0-9a-f]+):\s+([0-9a-f]{8})\s+(.*)$")
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        for line in proc.stdout:
+            item = pattern.match(line)
+            if not item:
+                continue
+            pc, op = int(item[1], 16), int(item[2], 16)
+            if cursor == end:
+                require(pc in sections, "unknown disassembly section")
+                cursor = pc
+                shift, end = sections.pop(pc)
+            require(cursor == pc and struct.unpack_from("<I", elf.data, pc + shift)[0] == op,
+                    "disassembler mismatch")
+            cursor += 4
+            words += 1
+            if b"x18" not in line and b"w18" not in line and b"tpidr_el0" not in line and b"svc" not in line:
+                continue
+            asm = item[3].split(b"//", 1)[0].split(b" <", 1)[0].strip().decode("ascii")
+            refs = re.findall(r"\b[wx]18\b", asm)
+            if refs:
+                fields = [n for n in distro.register_fields(op) if (op >> n) & 31 == 18]
+                stack = distro.uses_stack(op)
+                require(len(fields) == len(refs) and ("sp" in asm) == stack and
+                        (op & 0xfe000000 != 0xd6000000 or op == 0xd63f0240),
+                        "unsupported platform register operation " + asm)
+                shadow.append(pc)
+            if "tpidr_el0" in asm:
+                tls += 1
+            if asm.startswith("svc"):
+                calls += 1
+        require(proc.wait() == 0, "disassembly failed")
+    require(not sections and cursor == end and words * 4 == count, "incomplete disassembly")
     return sorted(shadow), calls, tls
 
 
@@ -60,8 +74,8 @@ class LinkedImage(distro.Image):
         self.elf = elf
         self.name = f"img{ordinal}"
         self.linux = linux
-        self.image = elf.data
-        self.sections, self.ph = elf.sections, elf.ph
+        self.image, self.sections = elf.prepared()
+        self.ph = elf.ph
         self.rx, self.rw = elf.rx, elf.rw
         self.entry, self.base, self.end = elf.entry, elf.base, elf.end
         if ordinal == 0:
@@ -87,7 +101,7 @@ class LinkedImage(distro.Image):
 
     def descriptor(self, out):
         elf = self.elf
-        layout = (len(elf.data), elf.rx[5], elf.rw[2], elf.rw[3] - elf.base,
+        layout = (len(self.image), elf.rx[5], elf.rw[2], elf.rw[3] - elf.base,
                   elf.rw[5], elf.rw[6], elf.relro)
         print(f".quad {self.text} - _ash_text, {self.data} - _ash_data", file=out)
         print(".quad " + ",".join(map(str, layout)), file=out)
@@ -101,8 +115,8 @@ def build(program, linux):
     return [LinkedImage(elf, i, linux, index[elf.name]) for i, elf in enumerate(closure(program))]
 
 
-def emit(objects, linux, out):
-    distro.emit_images(objects, out)
+def emit(objects, linux, out, adjacent=False):
+    distro.emit_images(objects, out, adjacent)
     print(".section .rodata" if linux else ".section __TEXT,__const", file=out)
     print(".p2align 3\n.globl _glibc_count\n_glibc_count:", file=out)
     print(".quad", len(objects), file=out)

@@ -9,8 +9,8 @@ from catalog import ELFS, PROGRAMS, ROOT
 
 PAGE = 16384
 MAX_FILE = 32 << 20
-MAX_PLAN = 64 << 20
-MAX_IMAGES = 32
+MAX_PLAN = 256 << 20
+MAX_IMAGES = 128
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 
 
@@ -19,8 +19,8 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def load(path, expected):
-    require(ELFS.get(path.relative_to(ROOT)) == expected, "image is not in the signed package catalog")
+def load(path, expected, root=ROOT, catalog=ELFS):
+    require(catalog.get(path.relative_to(root)) == expected, "image is not in the signed package catalog")
     require(not any(p.is_symlink() for p in path.parents), "unexpected image directory link")
     before = path.lstat()
     require(stat.S_ISREG(before.st_mode), "image must be a regular file")
@@ -49,7 +49,14 @@ class Elf:
         for p in self.ph:
             require(p[2] + p[5] <= len(data), "segment outside file")
             require(p[0] != 0x6474e551 or not p[1] & 1, "executable stack")
-        self.rx, self.rw = self.phdr(1)
+        self.loads = self.phdr(1)
+        self.split = len(self.loads) == 4
+        if self.split:
+            self.rx, self.rw = self.split_layout()
+        else:
+            require(len(self.loads) == 2, "unsupported number of load segments")
+            self.rx, self.rw = self.loads
+        self.code = self.loads[int(self.split)]
         rx, rw = self.rx, self.rw
         self.base = rw[3] & -PAGE
         self.end = rw[3] + rw[6]
@@ -57,11 +64,15 @@ class Elf:
                 phoff + phnum * phsize <= rx[5], "invalid RX image")
         require(rw[1] == 6 and rw[5] <= rw[6] <= MAX_FILE and self.end < 1 << 31 and
                 rw[2] % PAGE == rw[3] - self.base, "invalid RW image")
-        require(self.entry < rx[5] and self.entry % 4 == 0, "entry outside RX")
+        require((not self.entry or self.code[3] <= self.entry < rx[5]) and self.entry % 4 == 0,
+                "entry outside RX")
         relro, = self.phdr(0x6474e552)
-        self.relro = relro[3] + relro[6] - self.base
-        require(relro[3] == rw[3] and 0 < self.relro <= self.end - self.base and self.relro % PAGE == 0,
-                "RELRO must cover complete pages")
+        protected_end = relro[3] + relro[6]
+        first_writable = next(p for p in self.loads if p[1] == 6)
+        require(relro[3] == rw[3] and relro[6] and relro[6] <= first_writable[6]
+                and protected_end % 4096 == 0, "invalid RELRO span")
+        self.relro = (protected_end & -PAGE) - self.base
+        require(self.relro or not self.phdr(3), "executable has no full RELRO page")
         if self.phdr(7):
             tls, = self.phdr(7)
             require(rw[3] <= tls[3] and tls[3] + tls[6] <= self.end and tls[5] <= tls[6], "invalid TLS")
@@ -74,6 +85,47 @@ class Elf:
         rows = [self.at("IIQQQQIIQQ", shoff + i * shsize) for i in range(shnum)]
         self.read_sections(rows, self.read(rows[names]))
         self.read_dynamic()
+
+    def split_layout(self):
+        ro, code, relro, data = self.loads
+        require(self.phdr(3) and [p[1] for p in self.loads] == [4, 5, 6, 6] and
+                ro[2] == ro[3] == 0 and ro[5] == ro[6] and code[5] == code[6],
+                "unsupported split executable")
+        for i, segment in enumerate(self.loads):
+            _, _, offset, address, _, length, size, align = segment
+            require(align >= PAGE and not align & (align - 1) and offset % align == address % align
+                    and 0 < length <= size and address + size <= MAX_FILE, "bad segment geometry")
+            if i:
+                prev = self.loads[i - 1]
+                require(prev[2] + prev[5] <= offset and prev[3] + prev[6] <= (address & -PAGE),
+                        "overlapping load segments")
+        text_end = code[3] + code[5]
+        start = relro[3]
+        stored = data[3] + data[5] - start
+        used = data[3] + data[6] - start
+        return (1, 5, 0, 0, 0, text_end, text_end, PAGE), (1, 6, start, start, start, stored, used, PAGE)
+
+    def position(self, offset, size):
+        for segment in self.loads:
+            shift = offset - segment[3]
+            if 0 <= shift and shift + size <= segment[5]:
+                return segment[2] + shift
+        raise ValueError("address outside file-backed segment")
+
+    def prepared(self):
+        if not self.split:
+            return self.data, self.sections
+        image = bytearray(self.rw[2] + self.rw[5])
+        for segment in self.loads:
+            start, length = segment[3], segment[5]
+            image[start:start+length] = self.data[segment[2]:segment[2]+length]
+        sections = {}
+        for name, row in self.sections.items():
+            if row[2] & 2 and row[1] != 8 and row[5]:
+                require(self.position(row[3], row[5]) == row[4], "inconsistent allocated section " + name)
+                row = row[:4] + (row[3],) + row[5:]
+            sections[name] = row
+        return bytes(image), sections
 
     def at(self, fmt, offset):
         require(0 <= offset <= len(self.data) - struct.calcsize("<" + fmt), "truncated ELF record")
@@ -102,7 +154,8 @@ class Elf:
                 require(row[4] + row[5] <= len(self.data), "section outside file")
             if row[2] & 4:
                 require(row[2] & 2 and not row[2] & 1 and not (row[3] | row[5]) & 3 and
-                        row[3] == row[4] and row[3] + row[5] <= self.rx[5], "bad executable section")
+                        self.code[3] <= row[3] and row[3] + row[5] <= self.rx[5] and
+                        self.position(row[3], row[5]) == row[4], "bad executable section")
             self.sections[name] = row
         require(".text" in self.sections and ".dynamic" in self.sections, "missing ELF sections")
         for key, size in ((".dynamic", 16), (".rela.plt", 24), (".rela.dyn", 24),
@@ -114,7 +167,8 @@ class Elf:
             if key.startswith(".rela"):
                 for addr, info, _ in struct.iter_unpack("<QQq", self.read(row)):
                     width = 16 if info & 0xffffffff == 1031 else 8
-                    require(self.rw[3] <= addr and addr + width <= self.end,
+                    require(any(p[3] <= addr and addr + width <= p[3] + p[6]
+                                for p in self.loads if p[1] == 6),
                             "relocation target outside RW")
 
     def read_dynamic(self):
@@ -128,12 +182,17 @@ class Elf:
             tags.setdefault(tag, []).append(value)
         else:
             raise ValueError("unterminated PT_DYNAMIC")
-        require(not any(t in tags for t in (15, 22, 29, 0x7fffffff, 0x7ffffffd, 0x6ffffefc, 0x6ffffefb))
+        require(not any(t in tags for t in (15, 22, 0x7fffffff, 0x7ffffffd, 0x6ffffefc, 0x6ffffefb))
                 and not (tags.get(30, [0])[0] & 4), "unsupported path, text relocation, filter or audit tag")
         strbase, = tags.get(5, [])
         strsize, = tags.get(10, [])
         require(strbase + strsize <= self.rx[5], "invalid dynamic string table")
-        strings = self.data[strbase:strbase + strsize]
+        start = self.position(strbase, strsize)
+        strings = self.data[start:start + strsize]
+        runpath, = tags.get(29, [None])
+        self.runpath = self.string(strings, runpath).split(":") if runpath is not None else []
+        require(all(item in ("$ORIGIN", "$ORIGIN/../lib", "/usr/lib/libproxy")
+                    for item in self.runpath), "unsupported library search directory")
         self.needed = [self.string(strings, n) for n in tags.get(1, [])]
         soname, = tags.get(14, [None])
         self.soname = self.string(strings, soname) if soname is not None else None
@@ -141,8 +200,29 @@ class Elf:
                 "invalid dependency name")
 
 
-def closure(program):
-    require(program in PROGRAMS, "unapproved program")
+def dependency(elf, parent, name, catalog):
+    require(NAME.fullmatch(name), "unsafe dependency")
+    locations = []
+    for directory in elf.runpath:
+        if directory == "$ORIGIN":
+            locations.append(parent)
+        elif directory == "$ORIGIN/../lib":
+            require(parent in (Path("usr/bin"), Path("usr/lib")), "unsupported origin")
+            locations.append(Path("usr/lib"))
+        elif directory == "/usr/lib/libproxy":
+            locations.append(Path("usr/lib/libproxy"))
+        else:
+            raise ValueError("unsupported runpath")
+    locations.append(Path("usr/lib"))
+    for directory in locations:
+        path = directory / name
+        if path in catalog:
+            return path
+    raise ValueError(f"missing approved dependency {name}")
+
+
+def closure(program, root=ROOT, catalog=ELFS, programs=PROGRAMS):
+    require(program in programs, "unapproved program")
     entry = Path("usr/bin", program)
     objects = {}
     queue = [entry]
@@ -150,8 +230,8 @@ def closure(program):
     for path in queue:
         if path in objects:
             continue
-        require(path in ELFS, "missing approved dependency " + str(path))
-        elf = load(ROOT / path, ELFS[path])
+        require(path in catalog, "missing approved dependency " + str(path))
+        elf = load(root / path, catalog[path], root, catalog)
         if path == entry:
             require(elf.interp and elf.entry and not elf.soname, "invalid main executable")
             queue.append(Path("usr/lib", Path(elf.interp).name))
@@ -161,5 +241,5 @@ def closure(program):
         size += (elf.rx[5] + PAGE - 1) & -PAGE
         size += (elf.end - elf.base + PAGE - 1) & -PAGE
         require(len(objects) <= MAX_IMAGES and size <= MAX_PLAN, "dependency plan too large")
-        queue.extend(Path("usr/lib", dependency) for dependency in elf.needed)
+        queue.extend(dependency(elf, path.parent, name, catalog) for name in elf.needed)
     return list(objects.values())

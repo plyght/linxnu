@@ -83,18 +83,35 @@ long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsi
         return rc;
     }
     if (nr == 73) {
-        struct poll_entry { int fd; short events, ready; } p;
-        if (y != 1 || z || r[3]) return -38;
-        if (!valid(x, sizeof p, 1)) return -14;
-        for (word i = 0; i < sizeof p; ++i) ((unsigned char *)&p)[i] = ((unsigned char *)x)[i];
-        if (p.fd < 0 || p.fd >= LIMIT || !slots[p.fd]) p.ready = 32;
-        else if (slots[p.fd] > 0) p.ready = p.events & 5;
-        else if (slots[p.fd] == INPUT && (p.events & 1) && input) {
-            if (input(0) < 0) return -5;
-            p.ready = 1;
-        } else return -38;
-        for (word i = 0; i < sizeof p; ++i) ((unsigned char *)x)[i] = ((unsigned char *)&p)[i];
-        return p.ready ? 1 : 0;
+        struct poll_entry { int fd; short events, ready; } entries[LIMIT];
+        if (y > LIMIT) return -22;
+        if (r[3]) return -38;
+        if (z) {
+            if (!valid(z, 16, 0)) return -14;
+            for (word i = 0; i < 16; ++i)
+                if (((const unsigned char *)z)[i]) return -38;
+        }
+        word bytes = y * sizeof *entries;
+        if (bytes && !valid(x, bytes, 1)) return -14;
+        for (word i = 0; i < bytes; ++i) ((unsigned char *)entries)[i] = ((unsigned char *)x)[i];
+        long ready = 0;
+        for (word i = 0; i < y; ++i) {
+            struct poll_entry *p = &entries[i];
+            p->ready = 0;
+            if (p->fd < 0) continue;
+            if (p->fd >= LIMIT || !slots[p->fd]) p->ready = 32;
+            else if (slots[p->fd] > 0) p->ready = p->events & 5;
+            else if (slots[p->fd] != INPUT) p->ready = p->events & 4;
+            else if (p->events & 1) {
+                if (z || y != 1 || !input) return -38;
+                if (input(0) < 0) return -5;
+                p->ready = 1;
+            }
+            if (p->ready) ++ready;
+        }
+        if (!ready && !z) return -38;
+        for (word i = 0; i < bytes; ++i) ((unsigned char *)x)[i] = ((unsigned char *)entries)[i];
+        return ready;
     }
     if (x >= LIMIT || !slots[x]) return -9;
     int source = slots[x];

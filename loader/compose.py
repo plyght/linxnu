@@ -91,8 +91,8 @@ def generate(path, linux):
         for obj in objects:
             name = "/" + NAMES[obj.elf.name].as_posix()
             require(len(name) < 80, "path too long")
-            print(f'.quad {offset},{len(obj.image)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
-            offset += len(obj.image)
+            print(f'.quad {offset},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
+            offset += len(obj.elf.data)
         print(".globl _bundle_blob\n_bundle_blob:", file=target)
         for obj in objects:
             print(f'.incbin "{ROOT / NAMES[obj.elf.name]}"', file=target)

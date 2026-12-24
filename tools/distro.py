@@ -38,16 +38,11 @@ def address(pc, op):
     return ((pc & ~4095) + imm * 4096) if op >> 31 else pc + imm
 
 
-def stack_pair(op):
-    return op & 0x3f8003e0 == 0x290003e0
-
-
-def stack_single(op):
-    return op & 0x3f0003e0 == 0x390003e0
-
-
-def stack_add(op):
-    return op & 0xffc003e0 == 0x910003e0
+def uses_stack(op):
+    if op & 0x3e0 != 0x3e0:
+        return False
+    return (op & 0x3a000000 in (0x28000000, 0x38000000) or
+            op & 0x1f000000 == 0x11000000 or op & 0x1fe00000 == 0x0b200000)
 
 
 def register_fields(op):
@@ -56,12 +51,22 @@ def register_fields(op):
         return (0,)
     if op & 0x1f800000 in (0x13000000, 0x12000000) or op & 0x1f000000 == 0x11000000:
         return (0, 5)
-    if op & 0x3a000000 == 0x28000000:
-        return (0, 5, 10)
-    if op & 0x3f000000 == 0x39000000:
-        return (0, 5)
-    if op & 0x3f200c00 == 0x38200800:
+    if op & 0x1f800000 == 0x13800000 or op & 0x1f000000 in (0x0a000000, 0x0b000000):
         return (0, 5, 16)
+    if op & 0x5f20fc00 == 0x1e200000:
+        return (5,) if (op >> 16) & 7 in (2, 3, 7) else (0,)
+    if op & 0x3e000000 == 0x0c000000:
+        return (5, 16) if op & (1 << 23) else (5,)
+    if op & 0x1fe00000 == 0x1a400000:
+        return (5,) if op & 0x800 else (5, 16)
+    if op & 0x3a000000 == 0x28000000:
+        return (5,) if op & (1 << 26) else (0, 5, 10)
+    if op & 0x3a000000 == 0x38000000:
+        fields = (5,) if op & (1 << 26) or op & 0xffc00000 in (0xf9800000, 0xf8800000) else (0, 5)
+        return fields + (16,) if op & 0x3b200c00 == 0x38200800 else fields
+    if (op == 0xd63f0240 or op & 0xbfe0fc00 in (0x0e000c00, 0x0e001c00) or
+            op & 0xff3ffc00 == 0x05203800):
+        return (5,)
     return (0, 5, 10, 16)
 
 
@@ -83,8 +88,7 @@ def index_registers(programs=PROGRAMS, folder="distro", expected=INDEX):
             pc, op = (int(s, 16) for s in m.groups()[:2])
             require(struct.unpack_from("<I", data, pc)[0] == op, "disassembler mismatch")
             fields = sum(((op >> n) & 31) == 18 for n in register_fields(op))
-            uses_stack = stack_pair(op) or stack_single(op) or stack_add(op)
-            require(fields == len(refs) and ("sp" in asm) == uses_stack,
+            require(fields == len(refs) and ("sp" in asm) == uses_stack(op),
                     "ambiguous platform register encoding")
             pcs.append(pc)
         index[name] = sorted(pcs)
@@ -208,6 +212,14 @@ class Image:
                 pos += row[9]
 
     def page(self, reg, name, offset=0):
+        if not self.linux and offset >= 1 << 23:
+            require(name in (self.text, self.data) and offset % 4096 == 0, "invalid page base")
+            pc = offset + (self.base if name == self.data else 0)
+            name = f"page_{self.name}_{pc}"
+            labels = self.labels.setdefault(pc, [])
+            if name + ":" not in labels:
+                labels.append(name + ":")
+            offset = 0
         suffix = "" if self.linux else "@PAGE"
         return f"adrp x{reg}, {name}{suffix}+{offset}"
 
@@ -217,17 +229,24 @@ class Image:
     def shadow(self, pc, op):
         shifts = register_fields(op)
         blocked = {(op >> i) & 31 for i in (0, 5, 10, 16)}
-        a, b = [r for r in range(9, 18) if r not in blocked][:2]
+        a, b, c, d = [r for r in range(9, 18) if r not in blocked][:4]
         low = self.low("Lshadow")
-        setup = [f"stp x{a},x{b},[sp,#-16]!", self.page(a, "Lshadow"), f"ldr x{b},[x{a},{low}]"]
+        if op == 0xd63f0240:
+            return [self.page(30, "Lshadow"), f"ldr x30,[x30,{low}]", "blr x30"]
+        stack = uses_stack(op)
+        size = 48 if stack else 16
+        setup = [f"stp x{a},x{b},[sp,#-{size}]!", self.page(a, "Lshadow"), f"ldr x{b},[x{a},{low}]"]
         restore = f"ldp x{a},x{b},[sp],#16"
-        if op & 0x9f000000 == 0x90000000:
+        if op & 0x1f000000 == 0x10000000:
             target = address(pc, op)
             if self.base <= target < self.end:
-                instr = self.page(b, self.data, target - self.base)
+                source, offset = self.data, target - self.base
             else:
                 require(0 <= target < self.rx[5], "unsupported platform register target")
-                instr = self.page(b, self.text, target)
+                source, offset = self.text, target
+            instr = self.page(b, source, offset & -4096)
+            if offset % 4096:
+                instr += f"\nadd x{b},x{b},#{offset % 4096}"
         elif op & 0x7c00001f == 0x34000012:
             test_bit = bool(op & 0x02000000)
             sign = 1 << (13 if test_bit else 18)
@@ -245,14 +264,17 @@ class Image:
             for shift in shifts:
                 if (op >> shift) & 31 == 18:
                     op += (b - 18) << shift
-            if stack_pair(op):
-                adjustment = 2 if op >> 31 else 4
-                require(((op >> 15) & 127) + adjustment < 64, "stack displacement overflow")
-                op += adjustment << 15
-            elif stack_single(op) or stack_add(op):
-                adjustment = 16 if stack_add(op) else 16 >> (op >> 30)
-                require(((op >> 10) & 4095) + adjustment <= 4095, "stack displacement overflow")
-                op += adjustment << 10
+            if stack:
+                setup.extend([f"stp x{c},x{d},[sp,#16]", f"add x{c},sp,#{size}"])
+                if op & 0x3a000000 == 0x28000000:
+                    require(op & 0x01800000 == 0x01000000 or
+                            op & ~0x7fff == 0xa9bf0000 or op & ~0x7fff == 0xa8c10000,
+                            "unsupported pair stack update")
+                if op & 0x1fe0001f == 0x0b20001f and not op & (1 << 29):
+                    op = (op & ~31) | c
+                op = (op & ~0x3e0) | (c << 5)
+                restore = (f"mov x{d},sp\nmov sp,x{c}\nldp x{a},x{b},[x{d}]\n"
+                           f"ldp x{c},x{d},[x{d},#16]")
             instr = f".long {op:#x}"
         return setup + [instr, f"str x{b},[x{a},{low}]", restore]
 
@@ -300,13 +322,18 @@ class Image:
         elif op & 0x1f000000 == 0x10000000:
             dest = address(pc, op)
             if self.base <= dest < self.end:
-                require(not dest % 4096, "unaligned data ADR")
-                self.refs[pc] = (4, self.page(op & 31, self.data, dest - self.base))
+                reg = op & 31
+                require(reg < 31, "reserved address operand")
+                page = self.page(reg, self.data, (dest - self.base) & -4096)
+                if dest % 4096:
+                    self.adapt_site(pc, [page, f"add x{reg},x{reg},#{dest % 4096}"])
+                else:
+                    self.refs[pc] = (4, page)
                 self.stats["pages"] += 1
             else:
                 require(0 <= dest < self.rx[5], "address outside image")
 
-    def emit(self, data=False):
+    def emit(self, data=False, backing=None):
         label = self.data if data else self.text
         bias = self.base if data else 0
         if data:
@@ -316,30 +343,47 @@ class Image:
         else:
             b = self.image[:self.rx[5]]
         yield f".p2align 14\n.globl {label}\n{label}:"
+        if backing is not None:
+            backing.write_bytes(b)
+
+        def span(start, end):
+            if backing is not None and end - start >= 256:
+                yield f'.incbin "{backing}",{start},{end - start}'
+            else:
+                yield from raw(b, start, end)
+
         cursor = 0
         for pc in sorted(self.refs.keys() | self.labels.keys()):
             pos = pc - bias
             if not 0 <= pos < len(b):
                 continue
             require(cursor <= pos, "overlapping site")
-            yield from raw(b, cursor, pos)
+            yield from span(cursor, pos)
             yield from self.labels.get(pc, [])
             cursor = pos
             if pc in self.refs:
                 n, instruction = self.refs[pc]
                 yield instruction
                 cursor += n
-        yield from raw(b, cursor, len(b))
+        yield from span(cursor, len(b))
 
 
-def emit_images(objects, out):
-    print(".text", file=out)
+def emit_images(objects, out, adjacent=False):
+    if adjacent:
+        section = '.section .linxnu,"ax",%progbits' if objects[0].linux else '.section __TEXT,__linxnu,regular,pure_instructions'
+        print(section, file=out)
+    else:
+        print(".text", file=out)
     for obj in objects:
         print(obj.name, dict(obj.stats))
         for line in obj.emit():
             print(line, file=out)
+        if adjacent:
+            print(".p2align 2", file=out)
+            for command in obj.adapt:
+                print(command, file=out)
     print(".globl _ash_text_end\n_ash_text_end:\n.p2align 2", file=out)
-    for obj in objects:
+    for obj in (() if adjacent else objects):
         for command in obj.adapt:
             print(command, file=out)
     print(".data", file=out)
