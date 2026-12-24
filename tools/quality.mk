@@ -1,0 +1,25 @@
+.PHONY: format-check lint typecheck quality blood-quality
+
+QUALITY_FILES := Makefile $(wildcard tools/*.mk tools/*.sh tools/*.py tests/*.py .github/workflows/*.yml experiments/blood/*.blood experiments/blood/*.c)
+QUALITY_FILES += $(foreach dir,core lab macos peer tests xnu,$(wildcard $(dir)/*.c $(dir)/*.h $(dir)/*.S $(dir)/*.m $(dir)/*.ld))
+
+format-check:
+	@LC_ALL=C awk '/[[:space:]]$$/ {print FILENAME ":" FNR ": trailing whitespace"; bad=1} END {exit bad}' $(QUALITY_FILES)
+
+lint:
+	bash -n tools/build-linux.sh
+	@set -e; for script in $(filter-out tools/build-linux.sh,$(wildcard tools/*.sh)); do sh -n "$$script"; done
+	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py
+
+typecheck:
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c
+ifeq ($(shell uname -s),Darwin)
+typecheck: mac-check
+quality: format-check lint typecheck check
+else
+	$(CC) $(CFLAGS) -Wformat=2 -Wstrict-prototypes -fsyntax-only core/*.c lab/*.c peer/*.c macos/payload.c macos/fixture.c
+quality: format-check lint typecheck test peers build/kernel.s
+endif
+
+blood-quality: format-check
+	cd experiments/blood && blood check && blood lint && blood test

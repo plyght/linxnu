@@ -13,12 +13,21 @@ _start:
  b .
 .global enter_probe
 enter_probe:
+#ifdef TERMINAL
+ msr elr_el1,x0
+ msr sp_el0,x1
+ mov x0,#0
+ mov x1,#0
+ mov x2,#0x3c0
+ msr spsr_el1,x2
+#else
  ldr x0,=user_rx
  msr elr_el1,x0
  ldr x0,=user_rw+16384
  msr sp_el0,x0
  mov x0,#0x3c0
  msr spsr_el1,x0
+#endif
  eret
 
 .balign 2048
@@ -87,5 +96,9 @@ svc:
 .balign 8
 .global image_start,image_end
 image_start:
+#ifdef TERMINAL
+.incbin "build/busybox"
+#else
 .incbin "build/probe.elf"
+#endif
 image_end:

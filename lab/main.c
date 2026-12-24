@@ -13,10 +13,15 @@ extern unsigned char image_start[],image_end[];
 #define READ_REG(reg,out) __asm__ volatile("mrs %0," #reg : "=r"(out))
 #define WRITE_REG(reg,v) __asm__ volatile("msr " #reg ",%0" :: "r"((word)(v)) : "memory")
 extern char user_rx[],user_rw[],kernel_rw[];
+#ifdef TERMINAL
+extern word terminal_prepare(word *root, word *stack);
+extern void enter_probe(word,word) __attribute__((noreturn));
+#else
 extern void enter_probe(void) __attribute__((noreturn));
+static unsigned calls;
+#endif
 static word l2[2048] __attribute__((aligned(PAGE)));
 static word l3[2048] __attribute__((aligned(PAGE)));
-static unsigned calls;
 
 void console(const char *s, int n) {
     volatile unsigned *u=(void *)UART;
@@ -48,8 +53,12 @@ static void lab_mmu(void) {
     l2[RAM>>25]=(word)l3|3;
     for (int i=0; i<2048; ++i) {
         word p=RAM+PAGE*i;
+#ifdef TERMINAL
+        word mode=p<(word)kernel_rw ? RO|UXN : PXN|UXN;
+#else
         word mode=p==(word)user_rx ? USER|RO|PXN : p==(word)user_rw ? USER|PXN|UXN :
                   p<(word)kernel_rw ? RO|UXN : PXN|UXN;
+#endif
         l3[i]=p|mode|NORMAL|3;
     }
     WRITE_REG(mair_el1,0xff00);
@@ -61,6 +70,7 @@ static void lab_mmu(void) {
     WRITE_REG(sctlr_el1,sctlr|0x1005);
     __asm__ volatile("isb" ::: "memory");
 }
+#ifndef TERMINAL
 static int copy_out(const void *src, word dst, word n) {
     if (n>PAGE || dst-(word)user_rw > PAGE-n) return -1;
     for (word i=0;i<n;i++) ((char *)dst)[i]=((const char *)src)[i];
@@ -87,17 +97,30 @@ void trap(word *r, word esr) {
     puts_host("EL0 SVC x8=0x"); hex(r[8]); puts_host(" result=0x"); hex(r[0]);
     puts_host("\n");
 }
+#endif
 void lab_start(void) {
     word el;
     READ_REG(CurrentEL,el);
     if (el!=4) fail("requires EL1");
     puts_host("EL1 host online\n");
+#ifdef TERMINAL
+    word sp,entry=terminal_prepare(l2,&sp);
+    WRITE_REG(cpacr_el1,3ul<<20);
+    WRITE_REG(cntkctl_el1,2);
+#else
     if ((word)user_rx!=PROBE_ADDR ||
         load_probe(image_start,(word)image_end-(word)image_start,(void *)user_rx))
         fail("invalid embedded ELF");
+#endif
     lab_mmu();
     puts_host("16 KiB stage 1 active\n");
     linux_start((void *)0x42000000,96ul<<20);
     puts_host("Linux returned control to EL1 host\n");
+#ifdef TERMINAL
+    if (check_stream()) fail("stream check");
+    puts_host("BusyBox ready\n");
+    enter_probe(entry,sp);
+#else
     enter_probe();
+#endif
 }

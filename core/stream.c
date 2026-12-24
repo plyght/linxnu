@@ -1,0 +1,132 @@
+#include "host.h"
+
+enum { LIMIT = 64, CAP = 4096, INPUT = -1, OUTPUT = -2, ERROR = -3 };
+static int slots[LIMIT] = {INPUT, OUTPUT, ERROR};
+static unsigned char cloexec[LIMIT];
+
+static long invoke(word nr, word a, word b, word c, word d) {
+    long args[] = {a, b, c, d, 0, 0};
+    return lkl_syscall(nr, args);
+}
+
+static long release(word i) {
+    int prev = slots[i];
+    slots[i] = 0;
+    cloexec[i] = 0;
+    return prev > 0 ? invoke(57, prev - 1, 0, 0, 0) : 0;
+}
+
+static long duplicate(int source, word index, int exact, int close_on_exec) {
+    if (index >= LIMIT) return exact ? -9 : -22;
+    if (!exact) {
+        while (index < LIMIT && slots[index]) ++index;
+        if (index == LIMIT) return -24;
+    }
+    if (source > 0) {
+        long fd = invoke(23, source - 1, 0, 0, 0);
+        if (fd < 0) return fd;
+        source = fd + 1;
+    }
+    if (slots[index]) release(index);
+    slots[index] = source;
+    cloexec[index] = close_on_exec;
+    return index;
+}
+
+static long file_at(const word *r, int (*valid)(word, word, int)) {
+    if ((int)r[0] != -100) return -9;
+    char path[128];
+    for (word i = 0; i < sizeof path; ++i) {
+        if (r[1] + i < r[1] || !valid(r[1] + i, 1, 0)) return -14;
+        char c = *(const char *)(r[1] + i);
+        path[i] = c;
+        if (c == 0) {
+            word start = i >= 2 && path[1] == '/' ? 2 : 0;
+            word length = i - start;
+            if (!length || (path[start] == '.' && (length == 1 ||
+                (length == 2 && path[start + 1] == '.')))) return -13;
+            if (r[8] == 35) return r[2] ? -22 : invoke(35, -100, (word)path, 0, 0);
+            if (r[2] & ~(word)(3 | 64 | 128 | 512 | 1024 | 040000 | 02000000)) return -22;
+            word dst = 0;
+            while (dst < LIMIT && slots[dst]) ++dst;
+            if (dst == LIMIT) return -24;
+            long fd = invoke(56, -100, (word)path, r[2] & 0x7ff, r[3] & 0777);
+            if (fd < 0) return fd;
+            slots[dst] = fd + 1;
+            cloexec[dst] = !!(r[2] & 02000000);
+            return dst;
+        }
+        if ((c == '/' && !(i == 1 && path[0] == '.')) || c < 32 || c > 126) return -13;
+    }
+    return -36;
+}
+
+long stream_call(const word *r, int (*valid)(word, word, int), long (*input)(unsigned char *)) {
+    word nr = r[8], x = r[0], y = r[1], z = r[2];
+    unsigned char buf[CAP];
+    if (nr == 35 || nr == 56) return file_at(r, valid);
+    if (nr == 17 || nr == 160 || nr == 113) {
+        word dst = nr == 113 ? y : x;
+        word n = nr == 113 ? 16 : nr == 160 ? 390 : y < CAP ? y : CAP;
+        if (!valid(dst, n, 1)) return -14;
+        long rc = nr == 113 ? invoke(nr, x, (word)buf, 0, 0) :
+                              invoke(nr, (word)buf, nr == 17 ? n : 0, 0, 0);
+        if (rc < 0) return rc;
+        if (nr == 17) {
+            if ((word)rc > n) return -5;
+            n = rc;
+        }
+        for (word i = 0; i < n; ++i) ((unsigned char *)dst)[i] = buf[i];
+        return rc;
+    }
+    if (nr == 73) {
+        struct poll_entry { int fd; short events, ready; } p;
+        if (y != 1 || z || r[3]) return -38;
+        if (!valid(x, sizeof p, 1)) return -14;
+        for (word i = 0; i < sizeof p; ++i) ((unsigned char *)&p)[i] = ((unsigned char *)x)[i];
+        if (p.fd < 0 || p.fd >= LIMIT || !slots[p.fd]) p.ready = 32;
+        else if (slots[p.fd] > 0) p.ready = p.events & 5;
+        else if (slots[p.fd] == INPUT && (p.events & 1) && input) {
+            if (input(0) < 0) return -5;
+            p.ready = 1;
+        } else return -38;
+        for (word i = 0; i < sizeof p; ++i) ((unsigned char *)x)[i] = ((unsigned char *)&p)[i];
+        return p.ready ? 1 : 0;
+    }
+    if (x >= LIMIT || !slots[x]) return -9;
+    int source = slots[x];
+    switch (nr) {
+    case 23: return duplicate(source, 0, 0, 0);
+    case 24:
+        if (x == y || (z & ~02000000ul)) return -22;
+        return duplicate(source, y, 1, !!z);
+    case 25:
+        if (y == 0 || y == 1030) return duplicate(source, z, 0, y == 1030);
+        if (y == 1) return cloexec[x];
+        if (y == 2) { cloexec[x] = z & 1; return 0; }
+        if (y == 3) return source > 0 ? invoke(25, source - 1, 3, 0, 0) : source != INPUT;
+        return -22;
+    case 29: return -25;
+    case 57: return release(x);
+    case 62: return source < 0 ? -29 : invoke(62, source - 1, y, z, 0);
+    case 63: case 64: {
+        if (!z) return 0;
+        word n = z < CAP ? z : CAP;
+        if (!valid(y, n, nr == 63)) return -14;
+        if (nr == 64) {
+            if (source == INPUT) return -9;
+            for (word i = 0; i < n; ++i) buf[i] = ((const unsigned char *)y)[i];
+            if (source > 0) return invoke(64, source - 1, (word)buf, n, 0);
+            console((const char *)buf, n);
+            return n;
+        }
+        if (source == OUTPUT || source == ERROR) return -9;
+        long count = source == INPUT ? (input ? input(buf) : -9) :
+                                       invoke(63, source - 1, (word)buf, n, 0);
+        if (count > (long)n) return -5;
+        for (long i = 0; i < count; ++i) ((unsigned char *)y)[i] = buf[i];
+        return count;
+    }
+    default: return -38;
+    }
+}

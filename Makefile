@@ -21,7 +21,7 @@ build/%.o: %.S | build
 	$(CC) $(CFLAGS) -c $< -o $@
 build/lab.elf: $(OBJS) $(LKL)/lkl.o lab/layout.ld
 	$(LD) -T lab/layout.ld -Map=build/lab.map -o $@ $(OBJS) $(LKL)/lkl.o
-check: | build
+check: build/test-image | build
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/gate.c core/gate.c -o build/test-gate
 	./build/test-gate
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/ramfs.c core/ramfs.c core/gate.c -o build/test-ramfs
@@ -30,6 +30,7 @@ check: | build
 	./build/test-svc
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/elf.c lab/elf.c -o build/test-elf
 	./build/test-elf
+	./build/test-image
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -pthread -Icore tests/peer.c core/peer.c -o build/test-peer
 	./build/test-peer
 test: check build/lab.elf
@@ -43,7 +44,7 @@ build/start.o: build/probe.elf
 build/main.o build/elf.o: lab/elf.h
 
 vpath %.c macos
-build/payload.elf: build/host.o build/switch.o build/gate.o build/ramfs.o build/hosted.o build/fixture.o build/payload.o $(LKL)/lkl.o macos/payload.ld
+build/payload.elf: build/host.o build/switch.o build/gate.o build/ramfs.o build/hosted.o build/stream.o build/check_stream.o build/fixture.o build/payload.o $(LKL)/lkl.o macos/payload.ld
 	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
 build/hosted.o: lab/probe.S
 build/kernel.s: build/payload.elf tools/macho.py build/probe.elf tests/hosted.py
@@ -79,3 +80,23 @@ build/payload.o: macos/port.h
 mac-peers: | build
 	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -Icore macos/peers.c core/peer.c build/kernel.s -o build/mac-peers
 	./build/mac-peers
+
+.PHONY: busybox terminal shell verify-image
+build/test-image: tests/image.c lab/image.c core/host.h | build
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/image.c lab/image.c -o $@
+verify-image: build/test-image busybox
+	./build/test-image build/busybox
+busybox: | build
+	sh tools/busybox.sh
+build/terminal-start.o: lab/start.S busybox
+	$(CC) $(CFLAGS) -DTERMINAL -c $< -o $@
+build/terminal-main.o: lab/main.c lab/elf.h core/host.h | build
+	$(CC) $(CFLAGS) -DTERMINAL -c $< -o $@
+build/terminal.elf: build/terminal-start.o build/terminal-main.o build/image.o build/terminal.o build/stream.o build/check_stream.o build/host.o build/switch.o $(LKL)/lkl.o lab/layout.ld
+	$(LD) -s -T lab/layout.ld -o $@ $(filter %.o,$^)
+terminal: verify-image build/terminal.elf
+	python3 tests/terminal.py
+shell: build/terminal.elf
+	python3 tests/terminal.py --interactive
+
+include tools/quality.mk

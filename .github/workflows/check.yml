@@ -13,8 +13,7 @@ jobs:
       - name: Run host tests and compile the syscall gate for arm64e
         run: |
           test "$(uname -m)" = arm64
-          make check
-          make mac-check
+          make quality verify-image
           sh tools/xnu-audit.sh
           xcrun clang -arch arm64e -ffreestanding -O2 -Wall -Werror -c core/peer.c -o build/peer-mac.o
           file build/gate-mac.o
@@ -30,9 +29,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-system-arm flex bison bc libelf-dev libssl-dev
       - run: make linux
-      - run: make test
-      - run: make peers
-      - run: make build/kernel.s
+      - run: make quality terminal
       - uses: actions/upload-artifact@v6
         with:
           name: darwin-assembly
