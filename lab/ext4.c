@@ -109,20 +109,20 @@ static int exercise(const unsigned char *image, exercise_fn run_shell) {
     long rc = call(MKNODAT, CWD, (long)"/ram", BLOCK_NODE, RAM0, 0);
     if (rc) return error("create RAM disk node", rc);
     if (transfer(image, 1)) return -1;
-    rc = call(MKDIRAT, CWD, (long)"/root", 0700, 0, 0);
+    rc = call(MKDIRAT, CWD, (long)"/sample", 0700, 0, 0);
     if (rc) return error("mount point", rc);
-    char options[] = "noload";
-    rc = call(MOUNT, (long)"/ram", (long)"/root", (long)"ext4",
+    static char options[4096] = "noload";
+    rc = call(MOUNT, (long)"/ram", (long)"/sample", (long)"ext4",
               READ_ONLY | NO_SUID | NO_DEV | NO_EXEC | NO_ATIME, (long)options);
     if (rc) return error("mount ext4", rc);
     static const char release[] = "ID=linxnu-test\n";
-    int status = verify_file("/root/etc/os-release", release, sizeof release - 1) ||
-                 verify_file("/root/usr/lib/linxnu/marker", 0, 65537);
-    rc = open_file("/root/etc/os-release", 1);
+    int status = verify_file("/sample/etc/os-release", release, sizeof release - 1) ||
+                 verify_file("/sample/usr/lib/linxnu/marker", 0, 65537);
+    rc = open_file("/sample/etc/os-release", 1);
     if (rc >= 0) close_file(rc);
     if (rc != READ_ONLY_ERROR) status = error("expected EROFS", rc);
     if (!status) {
-        rc = call(CHDIR, (long)"/root/etc", 0, 0, 0, 0);
+        rc = call(CHDIR, (long)"/sample/etc", 0, 0, 0, 0);
         if (rc) status = error("enter ext4 directory", rc);
         else {
             if (run_shell(identity, shell_call)) status = error("shell failed", -1);
@@ -130,7 +130,7 @@ static int exercise(const unsigned char *image, exercise_fn run_shell) {
             if (rc) status = error("leave ext4 directory", rc);
         }
     }
-    rc = call(UMOUNT, (long)"/root", 0, 0, 0, 0);
+    rc = call(UMOUNT, (long)"/sample", 0, 0, 0, 0);
     if (rc) return error("unmount ext4", rc);
     if (transfer(image, 0) || status) return -1;
     puts_host("PASS ext4 nested reads, 65537 marker bytes, EROFS, unmount and 16 MiB unchanged\n");

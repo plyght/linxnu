@@ -24,6 +24,7 @@ exit 0
     sys.stdout.buffer.write(result.stdout)
     sys.stderr.buffer.write(result.stderr)
     if (result.returncode or result.stdout != b"read=ID=linxnu-test\nagain=ID=linxnu-test\n" or
+            result.stderr.count(b"Read-only file system") != 2 or
             b"PASS ext4 read-only session, unmounted and 16 MiB unchanged" not in result.stderr):
         raise SystemExit("Linux ext4 sample failed")
 
