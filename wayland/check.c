@@ -29,7 +29,8 @@ static int allowed(void *context, int fd) {
 
 struct state {
     unsigned frames, toggles;
-    int keyboard, queue;
+    int keyboard, queue, resizing;
+    struct lx_exchange *exchange;
 };
 
 static int present(void *context, const struct lx_frame *frame) {
@@ -44,6 +45,7 @@ static int present(void *context, const struct lx_frame *frame) {
     if (!data || fwrite(header,sizeof header,1,stdout) != 1 || fwrite(data,4,pixels,stdout) != pixels ||
         fflush(stdout)) return -1;
     ++state->frames;
+    if (state->resizing) return lx_resize_step(state->exchange,state->frames);
     return !state->keyboard && state->frames == (state->queue ? 60u : 3u);
 }
 
@@ -69,16 +71,21 @@ int main(int argc, char **argv) {
 #ifdef WAYLAND_EGL
     if (argc != 2) return 2;
     int direct = !strcmp(argv[1],"--direct-check") || !strcmp(argv[1],"--direct-triangle-check");
-    state.queue = !strcmp(argv[1],"--queue-check");
+    state.resizing = !strcmp(argv[1],"--resize-check");
+    state.queue = state.resizing || !strcmp(argv[1],"--queue-check");
     if (!direct && !state.queue && strcmp(argv[1],"--check") && strcmp(argv[1],"--triangle-check")) return 2;
     struct lx_library lib = {dlopen("libEGL.so.1",RTLD_NOW|RTLD_LOCAL),
                              dlopen("libGLESv2.so.2",RTLD_NOW|RTLD_LOCAL)};
     if (!lx_egl_init(lib,NULL,NULL)) return 1;
     state.keyboard = !state.queue;
-    if (direct || state.queue) output.targets = lx_egl_targets(state.queue);
+    if (direct || state.queue) state.exchange = output.targets = lx_egl_targets(state.queue);
 #else
+    struct lx_exchange geometry = {0};
     if (argc == 2 && !strcmp(argv[1],"--keyboard")) state.keyboard = 1;
-    else if (argc != 1 && (argc != 2 || strcmp(argv[1],"--reference"))) return 2;
+    else if (argc == 2 && !strcmp(argv[1],"--resize-reference")) {
+        state.resizing = 1;
+        state.exchange = output.targets = &geometry;
+    } else if (argc != 1 && (argc != 2 || strcmp(argv[1],"--reference"))) return 2;
 #endif
     if (argc == 2) {
         output.width = 256;

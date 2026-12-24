@@ -63,7 +63,8 @@ struct session {
     uint32_t wm, surface, role, top, serial, configure, scale;
     uint32_t callbacks[MAX_CALLBACKS], count;
     uint32_t attached, cursor, keyboard;
-    int focused, fullscreen;
+    int focused, fullscreen, offered_fullscreen;
+    uint64_t offered_size;
     struct buffer pending;
     int dirty, configured, mapped, closing, disconnected;
     uint32_t *pixels;
@@ -207,10 +208,14 @@ static int callback(struct session *s, uint32_t id, uint32_t data) {
     return value(s,id,0,data) && destroy(s,id);
 }
 
+static int has_factory(const struct session *s) {
+    return s->output->targets && s->output->targets->slots;
+}
+
 static int announce(struct session *s, uint32_t id) {
     for (unsigned i = 0; i < sizeof globals / sizeof globals[0]; ++i) {
         if (globals[i].kind == SEAT && !s->output->key) continue;
-        if (globals[i].kind == FACTORY && !s->output->targets) continue;
+        if (globals[i].kind == FACTORY && !has_factory(s)) continue;
         uint32_t p[MAX_EVENT] = {i+1};
         unsigned n = 1+string(p+1,globals[i].name);
         p[n++] = globals[i].version;
@@ -226,7 +231,7 @@ static int bind_global(struct session *s, uint32_t *p, unsigned n) {
     uint32_t version = p[n-2], id = p[n-1];
     if (strcmp((char *)(p+2),globals[i].name) || !version || version > globals[i].version ||
         !create(s,id,globals[i].kind,version)) return 0;
-    if (globals[i].kind == FACTORY) return !!s->output->targets;
+    if (globals[i].kind == FACTORY) return has_factory(s);
     if (globals[i].kind == SEAT) return s->output->key && value(s,id,0,2);
     if (globals[i].kind == SHM) return value(s,id,0,0) && value(s,id,0,1);
     if (globals[i].kind == OUTPUT) {
@@ -264,11 +269,11 @@ static int add_pool(struct session *s, uint32_t id, uint32_t size) {
 }
 
 static int register_image(struct session *s, uint32_t id, uint32_t slot) {
-    if (!s->output->targets || !slot || slot > LX_SLOTS || !is(s,id,FREE)) return 0;
+    if (!has_factory(s) || !slot || !is(s,id,FREE)) return 0;
     unsigned i = 0;
     while (i < MAX_FDS && s->pools[i].refs) ++i;
     if (i == MAX_FDS) return 0;
-    struct lx_target *target = &s->output->targets[slot-1];
+    struct lx_target *target = &s->output->targets->slots[(slot-1)%LX_SLOTS];
     if (atomic_load(&target->stage) != LX_OFFERED || target->token != slot ||
         !target->width || target->width > MAX_EDGE || !target->height || target->height > MAX_EDGE ||
         target->width*target->height > MAX_POOL/4 ||
@@ -318,10 +323,19 @@ static int copy_pixels(struct session *s, const struct buffer *b) {
     return 1;
 }
 
+static uint64_t requested(const struct session *s) {
+    return s->output->targets ? atomic_load(&s->output->targets->extent) : 0;
+}
+
 static int configure(struct session *s) {
     if (s->configure) return 0;
     uint32_t cfg[] = {0,0,s->fullscreen ? 4u : 0u,2};
-    if (s->output->key) {
+    s->offered_size = requested(s);
+    s->offered_fullscreen = s->fullscreen;
+    if (s->offered_size) {
+        cfg[0] = (uint32_t)(s->offered_size>>32);
+        cfg[1] = (uint32_t)s->offered_size;
+    } else if (s->output->key) {
         cfg[0] = s->output->width;
         cfg[1] = s->output->height;
     }
@@ -372,7 +386,7 @@ static int commit(struct session *s) {
             if (!s->attached || !lx_move(target,LX_SUBMITTED,LX_READING)) return 0;
         } else if (!copy_pixels(s,b)) return 0;
         struct lx_frame frame = {target ? NULL : s->pixels,b->width,b->height,b->format,s->scale,
-                                 target ? target->token : 0};
+                                 target ? (target->token-1)%LX_SLOTS+1 : 0};
         int result = s->closing ? 0 : s->output->present(s->output->context,&frame);
         if (result < 0 || (target && !lx_move(target,LX_READING,LX_RELEASED))) return 0;
         if (s->attached && !emit(s,s->attached,0,NULL,0)) return 0;
@@ -393,6 +407,9 @@ static int commit(struct session *s) {
             if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
             ms = (uint32_t)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000);
         }
+        if (!s->closing && !s->configure &&
+            (s->offered_size != requested(s) || s->offered_fullscreen != s->fullscreen) &&
+            !configure(s)) return 0;
         if (!keyboard(s,ms)) return 0;
         for (uint32_t i = 0; i < s->count; ++i)
             if (!callback(s,s->callbacks[i],ms)) return 0;
@@ -476,10 +493,9 @@ static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p,
         if ((op == 9 || op == 10 || op == 13) && !n) return 1;
         if ((op == 11 && n == 1 && (!p[0] || is(s,p[0],OUTPUT))) || (op == 12 && !n)) {
             if (!s->output->key) return 1;
-            if (s->configure) return 0;
             s->fullscreen = op == 11;
             if (s->output->fullscreen) s->output->fullscreen(s->output->context,s->fullscreen);
-            return !s->configured || configure(s);
+            return !s->configured || s->configure || configure(s);
         }
     }
     return 0;

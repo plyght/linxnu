@@ -15,7 +15,7 @@ struct lx_output {
     uint32_t (*key)(void *);
     void (*fullscreen)(void *, int);
     int keymap;
-    struct lx_target *targets;
+    struct lx_exchange *targets;
 };
 
 int lx_serve(int, const struct lx_output *);

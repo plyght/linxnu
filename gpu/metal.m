@@ -225,18 +225,23 @@ int lx_metal_start(void) {
     return prepare();
 }
 
-int lx_metal_finish(void) {
-    int ok = selected && output && lx_egl_ok();
-    if (!ok) fprintf(stderr,"Metal Wayland render failed (EGL %#x)\n",egl_error());
+void lx_metal_retire(void) {
     for (unsigned i=0; i<populated; ++i) {
         textures[i] = nil;
         events[i] = nil;
+        signals[i] = 0;
         CFRelease(sources[i]);
         sources[i] = NULL;
     }
     renderer_device = nil;
     populated = 0;
     output = NULL;
+}
+
+int lx_metal_finish(void) {
+    int ok = selected && output && lx_egl_ok();
+    if (!ok) fprintf(stderr,"Metal Wayland render failed (EGL %#x)\n",egl_error());
+    lx_metal_retire();
     return ok;
 }
 #else

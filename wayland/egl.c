@@ -71,7 +71,10 @@ static PFNGLGETSTRINGPROC gl_string;
 static PFNGLFINISHPROC finish;
 
 static struct {
+    struct lx_exchange exchange;
     struct lx_target targets[LX_SLOTS];
+    EGLConfig config;
+    uint32_t generation;
     struct lx_image {
         EGLSurface surface;
         void *buffer, *callback;
@@ -87,15 +90,17 @@ static struct {
 
 static PFNEGLMAKECURRENTPROC make_current;
 static PFNEGLGETCURRENTCONTEXTPROC get_context;
+static PFNEGLQUERYSURFACEPROC query_surface;
 #ifndef __APPLE__
 static PFNEGLCREATECONTEXTPROC create_context;
 static PFNEGLDESTROYCONTEXTPROC destroy_context;
 static PFNEGLRELEASETHREADPROC release_thread;
 #endif
 
-struct lx_target *lx_egl_targets(int pipelined) {
+struct lx_exchange *lx_egl_targets(int pipelined) {
     direct.limit = pipelined ? LX_SLOTS : 1;
-    return direct.targets;
+    direct.exchange.slots = direct.targets;
+    return &direct.exchange;
 }
 
 static void image_released(void *ctx, void *buffer) {
@@ -133,15 +138,18 @@ static int native_images(EGLDisplay dpy, EGLConfig config, const EGLint *bounds)
     w.pixels = malloc(bytes);
     if (!w.rgba || !w.pixels) return 0;
 #endif
+    if (direct.generation >= UINT32_MAX/LX_SLOTS) return 0;
+    direct.current = 0;
     for (unsigned i=0; i<LX_SLOTS; ++i) {
         struct lx_image *image = direct.images+i;
         struct lx_target *target = direct.targets+i;
+        *image = (struct lx_image){0};
         image->surface = native_surface(dpy,config,bounds);
         if (!image->surface) return 0;
         target->width = w.width;
         target->height = w.height;
-        target->token = i+1;
-        if (!lx_move(target,LX_EMPTY,LX_OFFERED)) return 0;
+        target->token = direct.generation*LX_SLOTS+i+1;
+        if (!lx_move(target,direct.generation ? LX_RETIRED : LX_EMPTY,LX_OFFERED)) return 0;
         union arg request[] = {{.obj=NULL},{.u=target->token}};
         image->buffer = marshal(direct.manager,1,buffer_interface,1,0,request);
         static void (*const listener[])(void *,void *) = {image_released};
@@ -150,7 +158,7 @@ static int native_images(EGLDisplay dpy, EGLConfig config, const EGLint *bounds)
     if (roundtrip(w.display) < 0) return 0;
     for (unsigned i=0; i<LX_SLOTS; ++i)
         if (atomic_load(&direct.targets[i].stage) != LX_RENDER) return 0;
-    w.surface = direct.images[0].surface;
+    ++direct.generation;
     return 1;
 }
 
@@ -160,7 +168,7 @@ static int present_image(void) {
     if (image->busy || image->callback || direct.pending >= direct.limit) return 0;
     EGLContext context = get_context();
 #ifdef __APPLE__
-    int sync = lx_metal_fence(w.native,target->token);
+    int sync = lx_metal_fence(w.native,direct.current+1);
     if (sync < 0) return 0;
     if (!sync) finish();
     if (!w.frames) fprintf(stderr,"Wayland producer sync %s\n",sync ? "Metal shared event" : "glFinish");
@@ -198,7 +206,7 @@ static int present_image(void) {
     return 1;
 }
 
-static EGLBoolean destroy_images(void) {
+static EGLBoolean destroy_images(int final) {
     if (roundtrip(w.display) < 0 || w.failed || direct.pending || direct.done != w.frames ||
         direct.released != w.frames) return EGL_FALSE;
     for (unsigned i=0; i<LX_SLOTS; ++i) {
@@ -207,7 +215,7 @@ static EGLBoolean destroy_images(void) {
             return EGL_FALSE;
         marshal(image->buffer,0,NULL,1,1,NULL);
     }
-    marshal(direct.manager,0,NULL,1,1,NULL);
+    if (final) marshal(direct.manager,0,NULL,1,1,NULL);
     if (roundtrip(w.display) < 0) return EGL_FALSE;
     for (unsigned i=0; i<LX_SLOTS; ++i) {
         if (atomic_load(&direct.targets[i].stage) != LX_RETIRED ||
@@ -217,9 +225,17 @@ static EGLBoolean destroy_images(void) {
     if (!destroy_context(w.native,direct.reader)) return EGL_FALSE;
     free(w.rgba);
     free(w.pixels);
+    w.rgba = NULL;
+    w.pixels = NULL;
+#else
+    if (!final) lx_metal_retire();
 #endif
+    if (!final) return EGL_TRUE;
+    w.window->private_data = NULL;
+    w.window->resize = NULL;
     w.window = NULL;
     w.surface = EGL_NO_SURFACE;
+    if (direct.generation > 1) fprintf(stderr,"Wayland rendered at %u negotiated sizes\n",direct.generation);
     fprintf(stderr,"Wayland GPU buffers %u submitted, %u released, %u callbacks, %u peak in flight\n",
             w.frames,direct.released,direct.done,direct.peak);
     return EGL_TRUE;
@@ -355,6 +371,41 @@ static EGLBoolean choose(EGLDisplay dpy, const EGLint *requested, EGLConfig *con
     return native_config(dpy,settings,configs,count,found);
 }
 
+static EGLSurface resolve(EGLSurface surface) {
+    if (direct.limit && surface && surface == w.surface) return direct.images[direct.current].surface;
+    return surface;
+}
+
+static EGLBoolean bind_surface(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context) {
+    return make_current(display,resolve(draw),resolve(read),context);
+}
+
+static EGLBoolean inspect(EGLDisplay display, EGLSurface surface, EGLint field, EGLint *value) {
+    return query_surface(display,resolve(surface),field,value);
+}
+
+static int replace_images(struct wl_egl_window *window) {
+    if (window != w.window || window->dx || window->dy || window->width <= 0 || window->height <= 0 ||
+        window->width > 8192 || window->height > 8192 ||
+        (size_t)window->width*window->height*4 > (128u<<20)) return 0;
+    if (window->width == w.width && window->height == w.height) return 1;
+    EGLContext context = get_context();
+    if (context && !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)) return 0;
+    if (!destroy_images(0)) return 0;
+    w.width = window->width;
+    w.height = window->height;
+    const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
+    if (!native_images(w.native,direct.config,settings)) return 0;
+    return !context || bind_surface(w.native,w.surface,w.surface,context);
+}
+
+static void resize(struct wl_egl_window *window, void *private_data) {
+    if (private_data != &direct || w.failed || !replace_images(window)) {
+        w.failed = 1;
+        lx_drop_connection();
+    }
+}
+
 static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window *window,const EGLint *attributes) {
     if (dpy != w.native || !window || window->version != 3 || w.window ||
         (attributes && attributes[0] != EGL_NONE) || window->width <= 0 || window->height <= 0 ||
@@ -366,7 +417,11 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
     if ((size_t)w.width*w.height*4 > (128u<<20) || !setup()) return EGL_NO_SURFACE;
     const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
     if (direct.limit) {
-        if (!native_images(dpy,config,settings)) return EGL_NO_SURFACE;
+        if (window->private_data || window->resize || !native_images(dpy,config,settings)) return EGL_NO_SURFACE;
+        direct.config = config;
+        w.surface = (EGLSurface)&direct;
+        window->private_data = &direct;
+        window->resize = resize;
     } else {
         if (!make_buffer()) return EGL_NO_SURFACE;
         w.surface = native_surface(dpy,config,settings);
@@ -422,7 +477,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 
 static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
-    if (direct.limit) return destroy_images();
+    if (direct.limit) return destroy_images(1);
     if (w.buffer) marshal(w.buffer,0,NULL,version(w.buffer),1,NULL);
     if (w.shm) drop(w.shm);
     if (lx_release_pool(w.fd)) w.failed=1;
@@ -450,7 +505,8 @@ int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
     finish = dlsym(lib.gles,"glFinish");
     make_current = dlsym(lib.egl,"eglMakeCurrent");
     get_context = dlsym(lib.egl,"eglGetCurrentContext");
-    if (!make_current || !get_context) return 0;
+    query_surface = dlsym(lib.egl,"eglQuerySurface");
+    if (!make_current || !get_context || !query_surface) return 0;
 #ifndef __APPLE__
     create_context = dlsym(lib.egl,"eglCreateContext");
     destroy_context = dlsym(lib.egl,"eglDestroyContext");
@@ -462,6 +518,8 @@ int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
         if (!strcmp(name,"eglQueryString")) imports[i] = query;
         if (!strcmp(name,"eglChooseConfig")) imports[i] = choose;
         if (!strcmp(name,"eglCreateWindowSurface")) imports[i] = create;
+        if (!strcmp(name,"eglMakeCurrent")) imports[i] = bind_surface;
+        if (!strcmp(name,"eglQuerySurface")) imports[i] = inspect;
         if (!strcmp(name,"eglSwapBuffers")) imports[i] = swap;
         if (!strcmp(name,"eglDestroySurface")) imports[i] = destroy;
         name += strlen(name)+1;

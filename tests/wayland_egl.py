@@ -110,12 +110,13 @@ def split(data, count):
     return frames
 
 
-def reference(server_path, command):
+def reference(server_path, command, resize=False):
     host, guest = socket.socketpair()
     with tempfile.TemporaryDirectory() as tmp, host, guest:
         env = dict(os.environ, WAYLAND_SOCKET=str(guest.fileno()), HOME=tmp, XDG_RUNTIME_DIR=tmp,
                    EGL_PLATFORM="wayland", LIBGL_ALWAYS_SOFTWARE="1", MESA_SHADER_CACHE_DISABLE="true")
-        with subprocess.Popen([server_path, "--reference"], cwd=tmp, stdin=host, stdout=subprocess.PIPE) as server:
+        mode = "--resize-reference" if resize else "--reference"
+        with subprocess.Popen([server_path, mode], cwd=tmp, stdin=host, stdout=subprocess.PIPE) as server:
             try:
                 with subprocess.Popen(command, cwd=tmp, env=env, pass_fds=(guest.fileno(),),
                                       stdin=subprocess.DEVNULL) as client:
@@ -124,7 +125,8 @@ def reference(server_path, command):
                         guest.close()
                         data = server.communicate(timeout=45)[0]
                         check(not client.wait(timeout=10) and not server.returncode, "Linux Mesa session failed")
-                        split(data, 3)
+                        if not resize:
+                            split(data, 3)
                         return data
                     finally:
                         if client.poll() is None:
@@ -141,10 +143,12 @@ def linux(server, dest, runner):
         command = [*runner, exe]
         bars = reference(server, [*command, "-v"])
         triangle = reference(server, command)[:SIZE]
+        resized = reference(server, [*command, "-v"], True)
+        resized_frames(resized)
     check(len(set(split(bars, 3))) == 3, "Expected moving bars")
     colors = split(triangle, 1)[0]
     check(len(set(colors[i:i+4] for i in range(0, len(colors), 4))) > 1024, "Expected shaded triangle")
-    dest.write_bytes(bars+triangle)
+    dest.write_bytes(bars+triangle+resized)
     print("PASS Debian ARM64 Weston 14.0.2 with stock Mesa Wayland EGL, moving bars and shaded triangle")
 
 
@@ -166,16 +170,26 @@ def compare(data, expected, triangle):
         print("PASS three moving bar frames match ARM64 Mesa pixel for pixel")
 
 
-def releases(log, queue):
+def releases(log, count):
     counts = re.findall(rb"Wayland GPU buffers (\d+) submitted, (\d+) released, (\d+) callbacks, "
                         rb"(\d+) peak in flight", log)
     check(len(counts) == 1, "Missing GPU buffer lifetime counters")
     sent, released, callbacks, peak = map(int, counts[0])
     check(sent == released == callbacks, "GPU buffer leaked or reused too early")
-    if queue:
-        check(sent in (60, 61) and peak == 2, "Expected two outstanding buffers with bounded shutdown")
+    if count > 7:
+        check(sent in (count, count+1) and peak == 2, "Expected two outstanding buffers with bounded shutdown")
     else:
-        check(sent == 7 and peak == 1, "Expected one outstanding buffer per keyboard step")
+        check(sent == count and peak == 1, "Expected one outstanding buffer per keyboard step")
+
+
+def check_bar(frame, w, h, i):
+    for y in (0, h//2, h-1):
+        row = frame[4*w*y:4*w*(y+1)]
+        xs = [x for x in range(w) if row[4*x] >= 128]
+        check(xs and xs == list(range(xs[0], xs[-1]+1)), "Missing or split moving bar")
+        check(abs(xs[0] - (i+1)*0.005*w) <= 2 and abs(xs[-1]+1 - (i+11)*0.005*w) <= 2,
+              f"Wrong bar position at frame {i+1}, row {y}")
+        check(row[-4:] == bytes((0, 0, 0, 128)), "Changed background during presentation")
 
 
 def queue_frames(data, expected, metal):
@@ -192,20 +206,50 @@ def queue_frames(data, expected, metal):
         pos += len(frame)
         if i < 3:
             check(frame == expected[i], "Queue changed the first three bars")
-        for y in (0, h//2, h-1):
-            row = frame[4*w*y:4*w*(y+1)]
-            xs = [x for x in range(w) if row[4*x] >= 128]
-            check(xs and xs == list(range(xs[0], xs[-1]+1)), "Missing or split moving bar")
-            check(abs(xs[0] - (i+1)*0.005*w) <= 2 and abs(xs[-1]+1 - (i+11)*0.005*w) <= 2,
-                  f"Wrong bar position at frame {i+1}, row {y}")
-            check(row[-4:] == bytes((0, 0, 0, 128)), "Changed background during presentation")
+        check_bar(frame, w, h, i)
     check(pos == len(data), "Unexpected data after queue drain")
     print(f"PASS 60 Weston frames on {len(set(sizes))} destination sizes, two buffers in flight")
 
 
+def resized_frames(data):
+    sizes = [(WIDTH, HEIGHT), (128, 96), (511, 287), (96, 160), (WIDTH, HEIGHT)]
+    pos, index = 0, 0
+    frames = []
+    for i in range(24):
+        w, h, fmt, scale = struct.unpack_from("<IIII", data, pos)
+        if (w, h) != sizes[index]:
+            index += 1
+            check(index < len(sizes) and (w, h) == sizes[index] and abs(i - 5*index) <= 1,
+                  f"Unexpected negotiated size {w}x{h} on frame {i+1}")
+        check(fmt == 0 and scale == 1, "Format changed on resize")
+        pos += 16
+        pixels = data[pos:pos+w*h*4]
+        check(len(pixels) == w*h*4 and pixels[:4] == bytes((0, 0, 0, 128)), "Invalid resized frame")
+        pos += len(pixels)
+        check_bar(pixels, w, h, i)
+        frames.append(((w, h), pixels))
+    check(index == len(sizes)-1 and pos == len(data), "Incomplete resize sequence")
+    return frames
+
+
+def compare_resized(data, expected, log):
+    check(b"rendered at 5 negotiated sizes" in log, "Client did not resize its EGL surfaces")
+    frames = resized_frames(data)
+    compared = 0
+    for i, ((size, actual), (old_size, reference)) in enumerate(zip(frames, expected)):
+        if size == old_size:
+            check(actual == reference, f"Resized pixels differ at frame {i+1}")
+            compared += 1
+    check(compared >= 20, "Resize events moved too far from the reference timing")
+    print(f"PASS five negotiated Linux framebuffer sizes, {compared} matching frames")
+
+
 def native(reference_path, command, metal):
-    expected = split(reference_path.read_bytes(), 4)
-    for flag in ("--check", "--triangle-check", "--direct-check", "--direct-triangle-check", "--queue-check"):
+    data = reference_path.read_bytes()
+    expected = split(data[:4*SIZE], 4)
+    resized = resized_frames(data[4*SIZE:])
+    for flag in ("--check", "--triangle-check", "--direct-check", "--direct-triangle-check",
+                 "--queue-check", "--resize-check"):
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run([*command, flag], cwd=tmp, capture_output=True,
                                   timeout=60, stdin=subprocess.DEVNULL)
@@ -221,11 +265,15 @@ def native(reference_path, command, metal):
                       "Missing verified ANGLE Metal renderer")
             check(b"unable to load default theme" not in proc.stderr, "Cursor theme unavailable")
             check(not list(Path(tmp).iterdir()), "Leftover files")
-            if "direct" in flag or "queue" in flag:
-                releases(proc.stderr, flag == "--queue-check")
-            if flag == "--queue-check":
+            if flag == "--resize-check":
+                releases(proc.stderr, 24)
+                compare_resized(proc.stdout, resized, proc.stderr)
+            elif flag == "--queue-check":
+                releases(proc.stderr, 60)
                 queue_frames(proc.stdout, expected, metal)
             else:
+                if "direct" in flag:
+                    releases(proc.stderr, 7)
                 compare(proc.stdout, expected, "triangle" in flag)
     print("PASS Wayland shared memory and direct buffers with F11, F11 and Escape")
 

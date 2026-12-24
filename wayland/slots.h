@@ -13,6 +13,18 @@ struct lx_target {
     uint32_t token, width, height;
 };
 
+struct lx_exchange {
+    struct lx_target *slots;
+    atomic_uint_fast64_t extent;
+};
+
+static inline int lx_request_size(struct lx_exchange *exchange, uint32_t width, uint32_t height) {
+    if (!exchange || !width || width > 8192 || !height || height > 8192 ||
+        width*height > (128u<<20)/4) return 0;
+    atomic_store(&exchange->extent,((uint64_t)width<<32)|height);
+    return 1;
+}
+
 static inline int lx_move(struct lx_target *target, int from, int to) {
     return atomic_compare_exchange_strong(&target->stage,&from,to);
 }

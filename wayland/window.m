@@ -50,7 +50,8 @@
     BOOL _check, _pending, _closing, _terminated, _finished;
     unsigned _frames;
 #ifdef WAYLAND_EGL
-    BOOL _triangle, _requestedFullscreen, _direct, _queueCheck;
+    BOOL _triangle, _requestedFullscreen, _direct, _queueCheck, _resizeCheck;
+    BOOL _started, _transitioning;
     uint32_t _token;
     LXProjector *_projector;
     LXMetrics *_metrics;
@@ -63,7 +64,7 @@
 - (uint32_t)dequeue;
 - (void)fullscreen:(BOOL)enabled;
 - (void)showTriangle;
-- (BOOL)enableDirect:(BOOL)queueCheck stats:(BOOL)stats;
+- (BOOL)enableDirect:(BOOL)queueCheck resizing:(BOOL)resizing stats:(BOOL)stats;
 #endif
 - (instancetype)initForCheck:(BOOL)check;
 - (int)submit:(const struct lx_frame *)frame;
@@ -97,9 +98,10 @@ static void fullscreen(void *p, int enabled) {
 @implementation LXWeston
 #ifdef WAYLAND_EGL
 - (void)showTriangle { _triangle = YES; }
-- (BOOL)enableDirect:(BOOL)queueCheck stats:(BOOL)stats {
+- (BOOL)enableDirect:(BOOL)queueCheck resizing:(BOOL)resizing stats:(BOOL)stats {
     _direct = YES;
     _queueCheck = queueCheck;
+    _resizeCheck = resizing;
     _projector = [[LXProjector alloc] initWithQueue:_queue];
     if (!_projector) return NO;
     if (stats) _metrics = [LXMetrics new];
@@ -108,13 +110,14 @@ static void fullscreen(void *p, int enabled) {
 }
 - (int)verifyDirect:(const struct lx_frame *)frame {
     size_t w = frame->width, h = frame->height;
-    if (_queueCheck) {
+    if (_queueCheck && !_resizeCheck) {
         static const uint32_t sizes[][2] = {{256,192},{256,192},{256,192},{128,96},{511,287},{96,160}};
         w = sizes[_frames%6][0];
         h = sizes[_frames%6][1];
     }
     if (![_projector verify:frame->image width:w height:h]) return -1;
     ++_frames;
+    if (_resizeCheck) return lx_resize_step(_output.targets,_frames);
     if (_queueCheck) return _frames == 60;
     return _frames <= LX_CHECK_FRAMES ? 0 : -1;
 }
@@ -252,8 +255,47 @@ static void fullscreen(void *p, int enabled) {
 #endif
     _layer.drawableSize = _size;
 }
+#ifdef WAYLAND_EGL
+- (void)requestExtent {
+    if (!_direct || !_started || _closing || _transitioning || _window.inLiveResize) return;
+    NSView *content = _window.contentView;
+    NSSize size = [content convertRectToBacking:content.bounds].size;
+    if (size.width < 1 || size.height < 1 || size.width > 8192 || size.height > 8192) return;
+    lx_request_size(_output.targets,(uint32_t)round(size.width),(uint32_t)round(size.height));
+}
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+    [self requestExtent];
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)notification {
+    _transitioning = YES;
+}
+- (void)windowWillExitFullScreen:(NSNotification *)notification {
+    _transitioning = YES;
+}
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+    _transitioning = NO;
+    _requestedFullscreen = NO;
+    [self requestExtent];
+}
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window {
+    _transitioning = NO;
+    _requestedFullscreen = YES;
+    [self requestExtent];
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)notification {
+    _transitioning = NO;
+    [self requestExtent];
+}
+- (void)windowDidExitFullScreen:(NSNotification *)notification {
+    _transitioning = NO;
+    [self requestExtent];
+}
+#endif
 - (void)windowDidResize:(NSNotification *)notification {
     [self layout];
+#ifdef WAYLAND_EGL
+    [self requestExtent];
+#endif
 }
 #ifdef WAYLAND_EGL
 - (void)windowDidChangeScreen:(NSNotification *)notification {
@@ -261,9 +303,13 @@ static void fullscreen(void *p, int enabled) {
     int hz = (int)MIN(120,MAX(1,_window.screen.maximumFramesPerSecond));
     _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30,hz),hz,hz);
     [self layout];
+    [self requestExtent];
 }
 - (void)windowDidChangeBackingProperties:(NSNotification *)notification {
-    if (_direct) [self layout];
+    if (_direct) {
+        [self layout];
+        [self requestExtent];
+    }
 }
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification {
     if (_direct && _link)
@@ -361,8 +407,9 @@ static void fullscreen(void *p, int enabled) {
     if (_check) {
         if (fflush(stdout)) return 1;
         if (_queueCheck) {
-            if (_frames != 60 || _toggles) return 1;
-            fprintf(stderr,"PASS Weston ARM64 EGL direct Metal buffer queue and resized destinations\n");
+            if (_frames != (_resizeCheck ? LX_RESIZE_FRAMES : 60u) || _toggles) return 1;
+            fprintf(stderr,"PASS Weston ARM64 EGL direct Metal buffer queue and resized %s\n",
+                    _resizeCheck ? "Linux framebuffers" : "destinations");
             return 0;
         }
         if (_frames != LX_CHECK_FRAMES || _toggles != 2) return 1;
@@ -427,6 +474,9 @@ static void fullscreen(void *p, int enabled) {
     _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30,hz),hz,hz);
     _link.paused = YES;
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+#ifdef WAYLAND_EGL
+    _started = YES;
+#endif
     [_window toggleFullScreen:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
@@ -463,13 +513,14 @@ int main(int argc, const char *argv[]) {
 #ifdef WAYLAND_EGL
         BOOL triangle = argc == 2 && (!strcmp(argv[1],"--triangle-check") ||
                                      !strcmp(argv[1],"--direct-triangle-check"));
-        BOOL queue = argc == 2 && !strcmp(argv[1],"--queue-check");
+        BOOL resize = argc == 2 && !strcmp(argv[1],"--resize-check");
+        BOOL queue = resize || (argc == 2 && !strcmp(argv[1],"--queue-check"));
         BOOL stats = argc == 2 && !strcmp(argv[1],"--stats");
         BOOL direct = argc == 1 || stats || queue || (argc == 2 && (!strcmp(argv[1],"--direct-check") ||
                                                                !strcmp(argv[1],"--direct-triangle-check")));
         check = check || triangle || queue || (direct && !stats && argc == 2);
         if (argc != 1 && !check && !stats) {
-            fprintf(stderr,"Usage: egl-window [--stats|--check|--triangle-check|--direct-check|--direct-triangle-check|--queue-check]\n");
+            fprintf(stderr,"Usage: egl-window [--stats|--check|--triangle-check|--direct-check|--direct-triangle-check|--queue-check|--resize-check]\n");
             return 2;
         }
         int ready = lx_metal_start();
@@ -484,7 +535,7 @@ int main(int argc, const char *argv[]) {
         if (!app) { fprintf(stderr,"Cannot initialize Metal output\n"); return 1; }
 #ifdef WAYLAND_EGL
         if (triangle) [app showTriangle];
-        if (direct && ![app enableDirect:queue stats:stats]) return 1;
+        if (direct && ![app enableDirect:queue resizing:resize stats:stats]) return 1;
 #endif
         if (check) return [app run];
         NSApplication *shared = NSApplication.sharedApplication;
