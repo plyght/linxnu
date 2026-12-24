@@ -20,7 +20,8 @@ def arch_files():
     raw = (CACHE / Path(FILESYSTEM).name).read_bytes()
     checked(raw, PACKAGES[FILESYSTEM][0], FILESYSTEM)
     names = {"bin", "lib", "sbin", "usr/sbin", "etc/passwd", "etc/group", "etc/arch-release",
-             "usr/lib/os-release", "etc", "root", "tmp", "usr", "usr/bin", "usr/lib", "var"}
+             "usr/lib/os-release", "etc", "root", "tmp", "run", "dev", "proc",
+             "usr", "usr/bin", "usr/lib", "var"}
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as archive:
         for member in archive:
             if member.name not in names:

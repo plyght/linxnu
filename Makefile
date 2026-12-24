@@ -259,12 +259,14 @@ mac-root: build/roots/program.s
 	python3 -B tools/roots.py --materialize
 	$(MAC_CC) -DLINXNU_ROOT $(ARM_SESSION) $(MAC_VOLUME) build/roots/program.s build/root.s -o build/root-shell
 	python3 -B tests/root.py build/root-shell
+	python3 -B tests/runtime.py alpine build/root-shell
 arm-root: build/ref-root.o build/root-index.json
 	sh tools/roots.sh
 	python3 -B tools/roots.py --materialize
 	python3 -B tools/roots.py build/roots/ref.s --linux
 	$(ARM_CC) -DLINXNU_ROOT $(ARM_SESSION) $(MAC_VOLUME) build/roots/ref.s build/ref-root.o $(ARM_DELTAS) -o build/ref-root
 	python3 -B tests/root.py $(ARM_RUN) build/ref-root
+	python3 -B tests/runtime.py alpine $(ARM_RUN) build/ref-root
 
 ARCH_PROGRAMS = dash cat lua gawk
 ARCH_FLAGS = -DDISTRO -DGLIBC -DPLAN
@@ -303,11 +305,13 @@ mac-arch-root: build/arch-index.json arch-packages
 	python3 -B loader/compose.py build/bundle.s
 	$(MAC_CC) $(BUNDLE_SH) build/bundle.s build/root.s -o build/arch-root
 	python3 -B tests/arch_root.py build/arch-root
+	python3 -B tests/runtime.py arch build/arch-root
 arm-arch-root: build/ref-root.o build/arch-index.json arch-packages
 	python3 -B loader/compose.py --materialize
 	python3 -B loader/compose.py build/ref-bundle.s --linux > build/ref-bundle.log
 	$(ARM_CC) $(BUNDLE_SH) build/ref-bundle.s build/ref-root.o $$(tail -1 build/ref-bundle.log) -o build/ref-bundle
 	python3 -B tests/arch_root.py $(ARM_RUN) build/ref-bundle
+	python3 -B tests/runtime.py arch $(ARM_RUN) build/ref-bundle
 
 
 .PHONY: mac-large arm-large

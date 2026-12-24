@@ -279,6 +279,15 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (rc >= 0) *out = nr == 17 ? (slot)rc : n;
         return rc;
     }
+    if (nr == 148 || nr == 150) {
+        unsigned ids[3] = {0};
+        long rc = call(nr, (long)&ids[0], (long)&ids[1], (long)&ids[2], 0, 0);
+        if (!rc) {
+            memcpy(p->bytes, ids, sizeof ids);
+            *out = sizeof ids;
+        }
+        return rc;
+    }
     if (nr >= 174 && nr <= 177) return single(nr, 0);
     if (nr == 36 || nr == 37 || nr == 38 || nr == 276) {
         if (p->size < 2 || p->size > 2 * SESSION_PATH || p->bytes[p->size - 1]) return -22;
@@ -417,6 +426,96 @@ static int serve_processes(int (*child)(int)) {
     return WEXITSTATUS(status);
 }
 
+#ifdef LINXNU_ROOT
+enum {
+    MOUNT = 40, UMOUNT = 39, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35,
+    OPENAT2 = 437, GETEUID = 175, UMASK = 166, FCHMODAT = 53, REMOVE_DIRECTORY = 0x200,
+    READ_ONLY = 1, NO_SUID = 2, NO_DEV = 4, NO_EXEC = 8, REMOUNT = 32,
+    NO_ATIME = 1024, BIND = 4096, SAFE = NO_SUID | NO_EXEC | NO_ATIME,
+    NO_SYMLINKS = 4
+};
+
+struct runtime {
+    const char *paths[12];
+    unsigned count;
+};
+
+static int attach(struct runtime *fs, const char *from, const char *path, const char *type,
+                  long flags) {
+    if (fs->count == sizeof fs->paths / sizeof *fs->paths ||
+        call(MOUNT, (long)from, (long)path, (long)type, flags, 0)) return -1;
+    fs->paths[fs->count++] = path;
+    return 0;
+}
+
+static int read_only(const char *path, long flags) {
+    return call(MOUNT, 0, (long)path, 0, BIND | REMOUNT | READ_ONLY | flags, 0) != 0;
+}
+
+static int proc_files(struct runtime *fs) {
+    static const char *paths[] = {"/proc/version", "/proc/uptime", "/proc/meminfo", "/proc/filesystems"};
+    const char *source = "/run/proc";
+    if (call(MKDIRAT, CWD, (long)source, 0700, 0, 0) ||
+        call(MOUNT, (long)"proc", (long)source, (long)"proc", SAFE | NO_DEV | READ_ONLY, 0))
+        return -1;
+    int status = 0;
+    for (unsigned i = 0; i < sizeof paths / sizeof *paths; i++) {
+        const char *path = paths[i];
+        char name[64];
+        int n = snprintf(name, sizeof name, "/run%s", path);
+        long fd = open_linux(CWD, path, 0301, 0444);
+        if (fd < 0 || close_linux(fd) || n < 0 || n >= (int)sizeof name ||
+            attach(fs, name, path, NULL, BIND) || read_only(path, SAFE | NO_DEV)) {
+            status = -1;
+            break;
+        }
+    }
+    if (call(UMOUNT, (long)source, 0, 0, 0, 0) ||
+        call(UNLINKAT, CWD, (long)source, REMOVE_DIRECTORY, 0, 0)) return -1;
+    return status || read_only("/proc", SAFE | NO_DEV);
+}
+
+static int ram_directory(struct runtime *fs, const char *path, long flags, long mode) {
+    slot how[] = {DIRECTORY, 0, NO_SYMLINKS};
+    long fd = call(OPENAT2, CWD, (long)path, (long)how, sizeof how, 0);
+    return fd < 0 || close_linux(fd) || attach(fs, "ramfs", path, "ramfs", flags) ||
+           call(FCHMODAT, CWD, (long)path, mode, 0, 0);
+}
+
+static int runtime_setup(struct runtime *fs) {
+    char path[64];
+    long uid = single(GETEUID, 0);
+    int n = snprintf(path, sizeof path, "/run/user/%ld", uid);
+    return uid < 0 || n < 0 || n >= (int)sizeof path ||
+           ram_directory(fs, "/tmp", SAFE | NO_DEV, 01777) ||
+           ram_directory(fs, "/run", SAFE | NO_DEV, 0755) ||
+           ram_directory(fs, "/dev", SAFE, 0755) ||
+           ram_directory(fs, "/proc", SAFE | NO_DEV, 0755) ||
+           call(MKDIRAT, CWD, (long)"/run/user", 0755, 0, 0) ||
+           call(MKDIRAT, CWD, (long)path, 0700, 0, 0) ||
+           call(MKNODAT, CWD, (long)"/dev/null", 020666, 0x103, 0) ||
+           call(MKNODAT, CWD, (long)"/dev/zero", 020666, 0x105, 0) ||
+           call(MKDIRAT, CWD, (long)"/dev/shm", 01777, 0, 0) ||
+           ram_directory(fs, "/dev/shm", SAFE | NO_DEV, 01777) ||
+           read_only("/dev", SAFE) || proc_files(fs);
+}
+
+static int runtime_session(int (*child)(int)) {
+    struct runtime fs = {0};
+    int result = -1;
+    long mask = single(UMASK, 0);
+    if (mask < 0) return -1;
+    int status = runtime_setup(&fs);
+    if (single(UMASK, mask) >= 0 && !status) result = serve_processes(child);
+    if (single(49, (long)"/")) result = -1;
+    while (fs.count) {
+        const char *path = fs.paths[--fs.count];
+        if (call(UMOUNT, (long)path, 0, 0, 0, 0)) result = -1;
+    }
+    return result;
+}
+#endif
+
 int session_server(syscall_fn service, int (*child)(int)) {
     kernel = service;
 #ifdef LINXNU_ROOT
@@ -424,7 +523,7 @@ int session_server(syscall_fn service, int (*child)(int)) {
     if (saved < 0) return -1;
     int result = -1;
     if (!single(51, (long)".")) {
-        if (!single(49, (long)"/") && !verify_root()) result = serve_processes(child);
+        if (!single(49, (long)"/") && !verify_root()) result = runtime_session(child);
         if (single(50, saved) || single(51, (long)".") || single(49, (long)"/")) result = -1;
     }
     if (close_linux(saved)) result = -1;

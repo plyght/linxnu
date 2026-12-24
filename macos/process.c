@@ -452,6 +452,16 @@ long session_call(const slot *r) {
     case 134: return child_signal(r);
     case 135: return mask_signals(r);
     case 166: return rpc(nr, x, 0, 0, 0);
+    case 148: case 150: {
+        for (unsigned i = 0; i < 3; i++)
+            if (!valid(r[i], sizeof(unsigned), 1)) return -14;
+        long rc = rpc(nr, 0, 0, 0, 0);
+        if (rc) return rc;
+        if (packet.size != 3 * sizeof(unsigned)) return -5;
+        for (unsigned i = 0; i < 3; i++)
+            memcpy((void *)r[i], packet.bytes + i * sizeof(unsigned), sizeof(unsigned));
+        return 0;
+    }
     case 174: case 175: case 176: case 177: return rpc(nr, 0, 0, 0, 0);
     case 220: return clone_process(r);
     case 221: return execute(r);
@@ -514,8 +524,15 @@ int session_begin(int fd, int console, range_fn check) {
         if (copy < 0) return -1;
         files[i] = (struct handle){copy, 1, 0};
     }
+#ifdef LINXNU_ROOT
+    char runtime[64];
+    long uid = rpc(175, 0, 0, 0, 0);
+    int n = snprintf(runtime, sizeof runtime, "XDG_RUNTIME_DIR=/run/user/%ld", uid);
+    if (uid < 0 || n < 0 || n >= (int)sizeof runtime) return -1;
+#endif
     return pack("/bin/sh", 0) || pack(console ? "-i" : "-s", 0) ||
 #ifdef LINXNU_ROOT
+           pack(runtime, 1) || pack("TMPDIR=/tmp", 1) ||
            pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||
 #else
            pack("HOME=/home", 1) || pack("PATH=/bin", 1) ||
