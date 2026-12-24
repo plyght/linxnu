@@ -112,6 +112,18 @@ long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsi
     case 29: return -25;
     case 57: return release(x);
     case 62: return source < 0 ? -29 : invoke(62, source - 1, y, z, 0);
+    case 61: case 67: case 80: {
+        if (source < 0) return nr == 80 ? -9 : nr == 61 ? -20 : -29;
+        word n = nr == 80 ? 128 : z < CAP ? z : CAP;
+        if (!valid(y, n, 1)) return -14;
+        for (word i = 0; i < n; ++i) buf[i] = 0;
+        long count = invoke(nr, source - 1, (word)buf, n, nr == 67 ? r[3] : 0);
+        if (count < 0) return count;
+        if ((word)count > n) return -5;
+        if (nr != 80) n = count;
+        for (word i = 0; i < n; ++i) ((unsigned char *)y)[i] = buf[i];
+        return count;
+    }
     case 63: case 64: {
         if (!z) return 0;
         word n = z < CAP ? z : CAP;

@@ -34,6 +34,8 @@ check: build/test-image | build
 	./build/test-image
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -O2 -pthread -Icore tests/peer.c core/peer.c -o build/test-peer
 	./build/test-peer
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror tests/address.c macos/address.c -o build/test-address
+	./build/test-address
 test: check build/lab.elf
 	python3 tests/boot.py
 clean:
@@ -107,7 +109,7 @@ build/ash.s: build/ash/ash.elf tools/ash.py
 
 .PHONY: mac-shell
 mac-shell: | build
-	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/ash_entry.S build/ash.s build/kernel.s -o build/native-shell
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/address.c macos/ash_entry.S build/ash.s build/kernel.s -o build/native-shell
 	otool -L build/native-shell > build/native-libraries.txt
 	cat build/native-libraries.txt
 	! grep -E '(Hypervisor|Virtualization)\.framework' build/native-libraries.txt
@@ -137,7 +139,7 @@ build/storage.elf: build/storage-host.o build/switch.o build/stream.o build/volu
 build/storage.s: build/storage.elf tools/macho.py
 	python3 tools/macho.py $< $@ --volume
 mac-storage:
-	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/ash_entry.S macos/storage.c core/partition.c lab/btrfs.c build/ash.s build/storage.s -o build/storage-test
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/address.c macos/ash_entry.S macos/storage.c core/partition.c lab/btrfs.c build/ash.s build/storage.s -o build/storage-test
 	python3 -B tests/volumes.py build/storage-test
 	python3 -B tests/btrfs.py build/storage-test
 
@@ -149,7 +151,7 @@ mac-distro:
 	sh tools/distro.sh
 	@set -e; for name in dash busybox; do \
 		python3 tools/distro.py "$$name" "build/$$name.s"; \
-		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/ash_entry.S "build/$$name.s" build/kernel.s -o "build/distro-$$name"; \
+		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/address.c macos/ash_entry.S "build/$$name.s" build/kernel.s -o "build/distro-$$name"; \
 		python3 tests/distro.py "build/distro-$$name"; \
 	done
 build/canvas.elf: graphics/canvas.c core/canvas.h | build
@@ -164,6 +166,49 @@ mac-canvas:
 .PHONY: mac-distro-storage
 mac-distro-storage: mac-distro
 	@set -e; for name in dash busybox; do \
-		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/ash_entry.S macos/storage.c core/partition.c lab/btrfs.c "build/$$name.s" build/storage.s -o "build/volume-$$name"; \
+		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/address.c macos/ash_entry.S macos/storage.c core/partition.c lab/btrfs.c "build/$$name.s" build/storage.s -o "build/volume-$$name"; \
 		python3 -B tests/volumes.py "build/volume-$$name"; \
 	done
+
+DURABILITY_LKL ?= $(CURDIR)/vendor/linux-durability
+MAC_CC = xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror
+MAC_SH = macos/shell.c macos/address.c macos/ash_entry.S
+MAC_VOLUME = macos/storage.c core/partition.c lab/btrfs.c
+MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/vfs.c macos/session.S build/busybox.s
+
+.PHONY: linux-durability mac-durability
+linux-durability:
+	bash tools/build-linux.sh "$(DURABILITY_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" durability
+build/durability-host.o: core/host.c core/host.h $(DURABILITY_LKL)/lkl.o | build
+	$(CC) $(CFLAGS) -I$(DURABILITY_LKL)/arch/lkl/include/uapi -c $< -o $@
+build/durability-volume.o: lab/volume.c core/volume.h core/host.h macos/port.h | build
+	$(CC) $(CFLAGS) -DLINXNU_DURABILITY -c $< -o $@
+build/durability.elf: build/durability-host.o build/switch.o build/stream.o build/durability-volume.o $(DURABILITY_LKL)/lkl.o macos/payload.ld
+	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
+build/durability.s: build/durability.elf tools/macho.py
+	python3 tools/macho.py $< $@ --volume
+mac-durability: build/busybox.s
+	$(MAC_CC) -DLINXNU_DURABILITY -DDISTRO $(MAC_SH) $(MAC_VOLUME) build/busybox.s build/durability.s -o build/durability-test
+	python3 -B tests/durability.py build/durability-test
+
+.PHONY: glibc-index mac-glibc mac-session
+glibc-index: | build
+	sh tools/glibc.sh
+	python3 -B tools/glibc.py --index build/glibc-index.json
+mac-glibc:
+	sh tools/glibc.sh
+	@set -e; for name in true cat echo uname dash; do \
+		python3 -B tools/glibc.py "$$name" "build/glibc-$$name.s"; \
+		$(MAC_CC) -DDISTRO -DGLIBC $(MAC_SH) "build/glibc-$$name.s" build/kernel.s -o "build/glibc-$$name"; \
+	done
+	python3 -B tests/glibc.py
+	$(MAC_CC) -DDISTRO -DGLIBC $(MAC_SH) $(MAC_VOLUME) build/glibc-cat.s build/storage.s -o build/volume-glibc-cat
+	python3 -B tests/glibc.py --volume build/volume-glibc-cat
+build/busybox.s: tools/distro.py tools/distro.sh build/distro-index.json
+	sh tools/distro.sh
+	python3 tools/distro.py busybox $@
+mac-session: build/busybox.s
+	$(MAC_CC) $(MAC_SESSION) build/kernel.s -o build/session
+	python3 -B tests/session.py build/session
+	$(MAC_CC) $(MAC_SESSION) $(MAC_VOLUME) build/storage.s -o build/volume-session
+	python3 -B tests/session.py --volume build/volume-session

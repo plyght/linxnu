@@ -51,7 +51,8 @@ long canvas_syscall(const word *r) {
     return -38;
 }
 
-static int render(linux_uname_fn identity, service_fn dispatch) {
+static int render(linux_uname_fn identity, service_fn dispatch, syscall_fn linux_call) {
+    (void)linux_call;
     (void)identity;
     service = dispatch;
     word *sp = (word *)(stack+STACK-256);

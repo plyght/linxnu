@@ -6,6 +6,20 @@
 extern unsigned long linxnu_volume_bytes(void);
 extern int linxnu_volume_read(unsigned long offset, void *dst, unsigned long length);
 
+#ifdef LINXNU_DURABILITY
+extern int linxnu_volume_writable(void);
+extern int linxnu_volume_write(unsigned long offset, const void *src, unsigned long length);
+extern int linxnu_volume_sync(void);
+
+static int volume_read_only(struct block_device *bdev, bool ro)
+{
+    if (!ro && !linxnu_volume_writable())
+        return -EROFS;
+    set_disk_ro(bdev->bd_disk, ro);
+    return 0;
+}
+#endif
+
 static void volume_submit(struct bio *bio)
 {
     struct bvec_iter iter;
@@ -13,8 +27,24 @@ static void volume_submit(struct bio *bio)
     sector_t sector = bio->bi_iter.bi_sector;
     unsigned long bytes = linxnu_volume_bytes();
     unsigned long offset;
+    bool write = false;
 
-    if (bio_op(bio) != REQ_OP_READ || sector >= (bytes >> SECTOR_SHIFT)) {
+#ifdef LINXNU_DURABILITY
+    write = bio_op(bio) == REQ_OP_WRITE;
+    if (bio_op(bio) == REQ_OP_FLUSH ||
+        (write && !bio->bi_iter.bi_size && (bio->bi_opf & REQ_PREFLUSH))) {
+        if (bio->bi_iter.bi_size || linxnu_volume_sync())
+            bio_io_error(bio);
+        else
+            bio_endio(bio);
+        return;
+    }
+    if (write && (bio->bi_opf & REQ_PREFLUSH) && linxnu_volume_sync()) {
+        bio_io_error(bio);
+        return;
+    }
+#endif
+    if ((!write && bio_op(bio) != REQ_OP_READ) || sector >= (bytes >> SECTOR_SHIFT)) {
         bio_io_error(bio);
         return;
     }
@@ -25,7 +55,14 @@ static void volume_submit(struct bio *bio)
     }
     bio_for_each_segment(vec, bio, iter) {
         void *dst = bvec_kmap_local(&vec);
-        int error = linxnu_volume_read(offset, dst, vec.bv_len);
+        int error;
+
+#ifdef LINXNU_DURABILITY
+        if (write)
+            error = linxnu_volume_write(offset, dst, vec.bv_len);
+        else
+#endif
+            error = linxnu_volume_read(offset, dst, vec.bv_len);
         kunmap_local(dst);
         if (error) {
             bio_io_error(bio);
@@ -33,11 +70,20 @@ static void volume_submit(struct bio *bio)
         }
         offset += vec.bv_len;
     }
+#ifdef LINXNU_DURABILITY
+    if (write && (bio->bi_opf & REQ_FUA) && linxnu_volume_sync()) {
+        bio_io_error(bio);
+        return;
+    }
+#endif
     bio_endio(bio);
 }
 
 static const struct block_device_operations volume_ops = {
     .submit_bio = volume_submit,
+#ifdef LINXNU_DURABILITY
+    .set_read_only = volume_read_only,
+#endif
 };
 
 static int __init volume_init(void)
@@ -51,6 +97,9 @@ static int __init volume_init(void)
     int err;
     unsigned long bytes = linxnu_volume_bytes();
 
+#ifdef LINXNU_DURABILITY
+    limits.features |= BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+#endif
     if (!bytes)
         return 0;
     if (bytes % 4096)

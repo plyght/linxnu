@@ -66,7 +66,35 @@ _ash_service:
     stp q28,q29,[sp,#624]
     stp q30,q31,[sp,#656]
     mov x0,sp
+#ifdef SESSION
+#ifdef __APPLE__
+    adrp x10,Lhost_sp@PAGE
+    ldr x9,[x10,Lhost_sp@PAGEOFF]
+#else
+    adrp x10,Lhost_sp
+    ldr x9,[x10,:lo12:Lhost_sp]
+#endif
+    mov sp,x9
+    str x0,[sp,#-16]!
+#endif
     bl _ash_syscall
+#ifdef SESSION
+    ldr x9,[sp],#16
+    mov sp,x9
+    mov x9,#0x8000000000000000
+    cmp x9,x0
+    b.eq Lexit
+    ldr x9,[sp,#64]
+    cmp x9,#133
+    b.ne Lresume_call
+    cmp x0,#1
+    b.le Lresume_call
+    mov x9,x0
+    mov x0,#17
+    blr x9
+    mov x0,#-4
+Lresume_call:
+#endif
     ldp q0,q1,[sp,#176]
     ldp q2,q3,[sp,#208]
     ldp q4,q5,[sp,#240]

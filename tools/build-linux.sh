@@ -13,7 +13,7 @@ export ARCH=lkl CROSS_COMPILE="$2" KCFLAGS="$3"
 make defconfig
 scripts/config -d NET -d BLOCK -d PCI -d KALLSYMS -d DEBUG_KERNEL -d DEBUG_INFO -d SLUB_DEBUG -d SECURITY -d NLS -d VIRTIO_MMIO -d STACKPROTECTOR -d LKL_HOST_MEMCPY -d LKL_HOST_MEMMOVE -d LKL_HOST_MEMSET -e PRINTK -e PROC_FS -e TMPFS
 driver=()
-if [ "${4:-}" = storage ]; then
+if [ "${4:-}" = storage ] || [ "${4:-}" = durability ]; then
     mkdir -p linxnu
     for name in Kbuild volume.c; do
         if [ ! -e "linxnu/$name" ]; then
@@ -22,6 +22,9 @@ if [ "${4:-}" = storage ]; then
         [ "linxnu/$name" -ef "$source_dir/$name" ] || { echo "Unexpected driver source"; exit 1; }
     done
     driver=(drivers-y=linxnu/)
+    if [ "$4" = durability ]; then
+        driver+=(LINXNU_DURABILITY=1)
+    fi
     scripts/config -e BLOCK -e BLK_DEV -d BLK_DEV_RAM -e EXT4_FS -d XFS_FS -e BTRFS_FS -d VFAT_FS \
         -d VIRTIO_BLK -d BLK_DEV_NVME
 fi

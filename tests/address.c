@@ -1,0 +1,234 @@
+#include "../macos/address.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef unsigned long word;
+enum { P = 16384, M = 1 << 20 };
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "%s:%d failed %s\n", __FILE__, __LINE__, #condition); \
+        exit(1); \
+    } \
+} while (0)
+
+static long call(word nr, word a, word b, word c, word d, word e, word f) {
+    const word r[9] = {a, b, c, d, e, f, 0, 0, nr};
+    return memory_call(r);
+}
+
+static word mapping(word bytes, word mode) {
+    long p = call(222, 0, bytes, mode, 0x22, ~0ul, 0);
+    CHECK(p > 0 && p % P == 0);
+    return (word)p;
+}
+
+static long protect(word p, word n, word mode) {
+    return call(226, p, n, mode, 0, 0, 0);
+}
+
+static long unmap(word p, word n) {
+    return call(215, p, n, 0, 0, 0, 0);
+}
+
+static long resize(word p, word old, word n, word flags) {
+    return call(216, p, old, n, flags, 0, 0);
+}
+
+static word set_break(word p) {
+    return (word)call(214, p, 0, 0, 0, 0, 0);
+}
+
+static void readonly(word p) {
+    int fd[2];
+    CHECK(pipe(fd) == 0);
+    CHECK(write(fd[1], "X", 1) == 1);
+    errno = 0;
+    CHECK(read(fd[0], (void *)p, 1) == -1 && errno == EFAULT);
+    CHECK(close(fd[0]) == 0 && close(fd[1]) == 0);
+}
+
+static void inaccessible(word p) {
+    int fd[2];
+    CHECK(pipe(fd) == 0);
+    errno = 0;
+    CHECK(write(fd[1], (const void *)p, 1) == -1 && errno == EFAULT);
+    CHECK(close(fd[0]) == 0 && close(fd[1]) == 0);
+}
+
+static void boundaries(void) {
+    CHECK(memory_call(NULL) == -14);
+    CHECK(call(999, 0, 0, 0, 0, 0, 0) == -38);
+    CHECK(call(222, 0, 0, 3, 0x22, ~0ul, 0) < 0);
+    CHECK(call(222, 0, ULONG_MAX, 3, 0x22, ~0ul, 0) < 0);
+    CHECK(call(222, 0, P, 3, 0x22, 0, 0) < 0);
+    CHECK(call(222, 0, P, 3, 0x22, ~0ul, P) < 0);
+    CHECK(call(222, 0, P, 3, 0x21, ~0ul, 0) < 0);
+    CHECK(call(222, 0, P, 5, 0x22, ~0ul, 0) == -13);
+    CHECK(call(222, 0, P, 7, 0x22, ~0ul, 0) == -13);
+    CHECK(!memory_valid(0, 1, 1));
+    CHECK(!memory_valid(ULONG_MAX - 3, 8, 0));
+    CHECK(protect(ULONG_MAX - P + 1, P, 3) < 0);
+    CHECK(unmap(ULONG_MAX - P + 1, 2 * P) < 0);
+
+    void *host = mmap(NULL, P * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    CHECK(host != MAP_FAILED);
+    word h = ((word)host + P - 1) & ~(word)(P - 1);
+    *(unsigned char *)h = 42;
+    CHECK(!memory_valid(h, 1, 1));
+    CHECK(protect(h, P, 0) < 0 && unmap(h, P) < 0 && resize(h, P, 2 * P, 1) < 0);
+    CHECK(call(222, h, P, 3, 0x32, ~0ul, 0) < 0);
+    CHECK(call(222, h, P, 3, 0x100022, ~0ul, 0) < 0);
+    long other = call(222, h, P, 3, 0x24022, 0xfffffffful, 0);
+    CHECK(other > 0 && (word)other != h);
+    CHECK(call(216, (word)other, P, 2 * P, 3, h, 0) < 0);
+    memory_reset();
+    CHECK(*(unsigned char *)h == 42);
+    CHECK(munmap(host, P * 3) == 0);
+}
+
+static void protections(void) {
+    word p = mapping(5 * P - 3, 3);
+    CHECK(!memory_valid(p, 0, 1));
+    CHECK(!memory_valid(p - 1, 2, 0));
+    CHECK(!memory_valid(p + 5 * P, 1, 0));
+    CHECK(memory_valid(p, 5 * P, 1));
+    CHECK(!memory_valid(p, 5 * P + 1, 1));
+    inaccessible(p - 1);
+    inaccessible(p + 5 * P);
+    memset((void *)p, 23, 5 * P);
+    CHECK(protect(p + 1, P, 1) < 0 && unmap(p, 0) < 0);
+    CHECK(protect(p, P, 4) == -13 && protect(p, P, 7) == -13);
+    CHECK(protect(p + P, P + 1, 1) == 0);
+    CHECK(memory_valid(p, 5 * P, 0));
+    CHECK(!memory_valid(p + P - 1, 2, 1));
+    CHECK(!memory_valid(p + 3 * P - 1, 2, 1));
+    readonly(p + P);
+    CHECK(protect(p + 2 * P, 1, 0) == 0);
+    CHECK(!memory_valid(p, 5 * P, 0));
+    CHECK(memory_valid(p, 2 * P, 0));
+    inaccessible(p + 2 * P);
+    CHECK(protect(p + P, 3 * P, 3) == 0);
+    CHECK(memory_valid(p, 5 * P, 1));
+    CHECK(*(unsigned char *)(p + 2 * P) == 23);
+    CHECK(unmap(p + P, P + 1) == 0);
+    CHECK(!memory_valid(p + P, 1, 0));
+    CHECK(!memory_valid(p, 5 * P, 0));
+    CHECK(memory_valid(p, P, 1) && memory_valid(p + 3 * P, 2 * P, 1));
+    inaccessible(p + P);
+    CHECK(unmap(p, 5 * P) < 0 && protect(p, 5 * P, 0) < 0);
+    CHECK(*(unsigned char *)p == 23 && *(unsigned char *)(p + 3 * P) == 23);
+    CHECK(unmap(p, 1) == 0 && unmap(p, P) < 0);
+    CHECK(unmap(p + 3 * P, P) == 0 && memory_valid(p + 4 * P, P, 1));
+    memory_reset();
+    CHECK(!memory_valid(p + 4 * P, 1, 0));
+}
+
+static void heap_test(void) {
+    word base = set_break(0);
+    CHECK(base && base % P == 0 && !memory_valid(base, 1, 0));
+    CHECK(set_break(base - 1) == base && set_break(ULONG_MAX) == base);
+    CHECK(set_break(base + 3 * P + 7) == base + 3 * P + 7);
+    CHECK(memory_valid(base, 3 * P + 7, 1));
+    CHECK(!memory_valid(base + 3 * P + 7, 1, 0));
+    *(unsigned char *)base = 31;
+    *(unsigned char *)(base + 2 * P) = 47;
+    CHECK(protect(base + P, P, 1) == 0);
+    CHECK(memory_valid(base, 2 * P, 0) && !memory_valid(base, 2 * P, 1));
+    readonly(base + P);
+    CHECK(unmap(base, P) < 0 && resize(base, P, 2 * P, 1) < 0);
+    CHECK(set_break(base + P) == base + P);
+    CHECK(!memory_valid(base + P, 1, 0));
+    CHECK(set_break(base + 80 * M) == base + 80 * M);
+    CHECK(memory_valid(base, 80 * M, 1));
+    CHECK(*(unsigned char *)base == 31 && *(unsigned char *)(base + 2 * P) == 0);
+    *(unsigned char *)(base + 80 * M - 1) = 18;
+    CHECK(set_break(base + 512 * M) == base + 80 * M);
+    CHECK(set_break(base) == base);
+    CHECK(!memory_valid(base, 1, 0));
+    memory_reset();
+}
+
+static void remaps(void) {
+    word p = mapping(1, 3);
+    *(unsigned char *)p = 201;
+    CHECK(resize(p, 1, 2 * P, 0) == (long)p && memory_valid(p, 2 * P, 1));
+    CHECK(*(unsigned char *)(p + P) == 0);
+    CHECK(resize(p, 2 * P, 0, 0) < 0 && resize(p, 2 * P, ULONG_MAX, 0) < 0);
+    CHECK(resize(p, 2 * P, P, 4) < 0 && resize(p, 3 * P, P, 1) < 0);
+    CHECK(resize(p, 2 * P, 5 * P, 0) < 0);
+    CHECK(protect(p, 2 * P, 1) == 0);
+    long rc = resize(p, 2 * P, 5 * P, 1);
+    CHECK(rc > 0 && (word)rc != p && !memory_valid(p, 1, 0));
+    p = (word)rc;
+    CHECK(memory_valid(p, 5 * P, 0) && !memory_valid(p, 1, 1));
+    CHECK(*(unsigned char *)p == 201 && *(unsigned char *)(p + 5 * P - 1) == 0);
+    readonly(p);
+    CHECK(resize(p, 5 * P, P, 0) == (long)p && !memory_valid(p + P, 1, 0));
+    CHECK(protect(p, P, 0) == 0 && resize(p, P, 6 * P, 1) < 0);
+    CHECK(unmap(p, P) == 0);
+    memory_reset();
+}
+
+static void pressure(void) {
+    word p = mapping(128 * M, 0);
+    CHECK(protect(p, P, 3) == 0 && protect(p + 128 * M - P, P, 3) == 0);
+    *(unsigned char *)p = 123;
+    *(unsigned char *)(p + 128 * M - 1) = 92;
+    CHECK(unmap(p + P, 128 * M - 2 * P) == 0);
+    CHECK(*(unsigned char *)p == 123 && *(unsigned char *)(p + 128 * M - 1) == 92);
+    memory_reset();
+
+    p = mapping(8194 * P, 0);
+    word i = 0;
+    while (i < 8194 && protect(p + i * P, P, 1) == 0) i += 2;
+    CHECK(i > 64 && i < 8194);
+    CHECK(!memory_valid(p + i * P, P, 0));
+    CHECK(memory_valid(p + (i - 2) * P, P, 0));
+    CHECK(protect(p, 8194 * P, 1) == 0 && memory_valid(p, 8194 * P, 0));
+    CHECK(unmap(p, 8194 * P) == 0);
+    p = mapping(1024ul * M, 0);
+    CHECK(call(222, 0, P, 3, 0x22, ~0ul, 0) < 0);
+    CHECK(unmap(p, 1024ul * M) == 0);
+    memory_reset();
+}
+
+static void inheritance(void) {
+    word p = mapping(P, 3), b = set_break(0);
+    CHECK(set_break(b + P) == b + P);
+    *(unsigned char *)p = 3;
+    *(unsigned char *)b = 7;
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (!pid) {
+        CHECK(memory_valid(p, P, 1) && memory_valid(b, P, 1));
+        *(unsigned char *)p = 5;
+        *(unsigned char *)b = 11;
+        memory_reset();
+        CHECK(!memory_valid(p, P, 0) && !memory_valid(b, P, 0));
+        _exit(0);
+    }
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(*(unsigned char *)p == 3 && *(unsigned char *)b == 7);
+    memory_reset();
+    CHECK(!memory_valid(p, P, 0) && !memory_valid(b, P, 0));
+    memory_reset();
+}
+
+int main(void) {
+    boundaries();
+    protections();
+    heap_test();
+    remaps();
+    pressure();
+    inheritance();
+    puts("PASS demand-backed 16 KiB pages, bounds, protections, unmap, brk, mremap, fork and reset");
+    return 0;
+}

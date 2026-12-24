@@ -26,7 +26,7 @@ fetch() {
 fetch busybox.tar.bz2 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4 \
     https://deb.debian.org/debian/pool/main/b/busybox/busybox_1.37.0.orig.tar.bz2
 fetch musl.tar.gz a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4 \
-    https://musl.libc.org/releases/musl-1.2.5.tar.gz
+    https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz
 fetch rt.tar.xz c12b6e764202c615c1a3af9a13d477846878757ae0e29e5f8979215a6958fffc \
     https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/compiler-rt-19.1.7.src.tar.xz
 uapi=/usr/aarch64-linux-gnu/include

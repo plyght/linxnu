@@ -23,7 +23,50 @@ struct file {
     word size;
     word count;
     word transferred;
+#ifdef LINXNU_DURABILITY
+    const struct stat *original;
+    word writes;
+    word synced;
+#endif
 };
+
+#ifdef LINXNU_DURABILITY
+static int disposable(const struct file *file, int mode) {
+    struct stat info;
+    int flags = fcntl(file->fd, F_GETFL);
+    return flags >= 0 && (flags & (O_ACCMODE | O_APPEND)) == mode &&
+           !fstat(file->fd, &info) && S_ISREG(info.st_mode) && !info.st_nlink &&
+           info.st_uid == geteuid() && (info.st_mode & 07777) == 0600 &&
+           info.st_dev == file->original->st_dev && info.st_ino == file->original->st_ino &&
+           !file->offset && info.st_size == (off_t)file->size &&
+           lseek(file->fd, 0, SEEK_CUR) >= 0;
+}
+
+static int write_at(void *context, word pos, const void *src, word n) {
+    struct file *file = context;
+    if (!n || n > 4096 || pos > file->size || n > file->size - pos ||
+        !disposable(file, O_RDWR)) return -1;
+    ssize_t rc;
+    do {
+        rc = pwrite(file->fd, src, n, (off_t)pos);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0 || (word)rc != n) return -1;
+    file->writes++;
+    return 0;
+}
+
+static int sync_file(void *context) {
+    struct file *file = context;
+    if (!disposable(file, O_RDWR)) return -1;
+    int rc;
+    do {
+        rc = fsync(file->fd);
+    } while (rc && errno == EINTR);
+    if (rc) return -1;
+    file->synced++;
+    return 0;
+}
+#endif
 
 static int read_at(void *context, word pos, void *dst, word n) {
     struct file *file = context;
@@ -43,6 +86,15 @@ static enum volume_format detect(struct file *file) {
     if (read_at(file, 0, primary, sizeof primary)) return VOLUME_UNKNOWN;
     if (!memcmp(primary, "LUKS\xba\xbe", 6)) return VOLUME_UNKNOWN;
     int ext4 = ext4_clean(primary + 1024, file->size);
+#ifdef LINXNU_DURABILITY
+    static const unsigned char uuid[] = {
+        0x11,0x11,0x11,0x11,0x22,0x22,0x43,0x33,0x84,0x44,0x55,0x55,0x55,0x55,0x55,0x55
+    };
+    static const unsigned char zero[1024];
+    if (memcmp(primary, zero, sizeof zero) ||
+        (ext4 && (file->size != 16ul << 20 || memcmp(primary + 1024 + 0x68, uuid, sizeof uuid))))
+        return VOLUME_UNKNOWN;
+#endif
     if (read_at(file, BTRFS_PRIMARY, primary, sizeof primary)) return VOLUME_UNKNOWN;
     if (memcmp(primary + 64, "_BHRfS_M", 8)) return ext4 ? VOLUME_EXT4 : VOLUME_UNKNOWN;
     if (ext4 || read_at(file, BTRFS_MIRROR, mirror, sizeof mirror) ||
@@ -57,7 +109,7 @@ static int select_volume(struct file *file) {
     const unsigned char fixture_id[] = {
         0x81,0x34,0x5d,0x6c,0xab,0x21,0xcf,0x48,0x8f,0x03,0x00,0x45,0x9b,0x6a,0x63,0x4b
     };
-    struct volume_source disk = {read_at, file, file->size};
+    struct volume_source disk = {.read = read_at, .context = file, .length = file->size};
     struct volume_range area;
     if (!linux_partition(&disk, sector, fixture_id, &area)) return 0;
     file->offset = area.start;
@@ -85,22 +137,49 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     errno = 0;
     long fd = strtol(source, NULL, 10);
     if (errno || fd < 3 || fd > INT_MAX) return -1;
+    int mode = O_RDONLY;
+#ifdef LINXNU_DURABILITY
+    const char *action = getenv("LINXNU_DURABILITY");
+    if (!action || getenv("LINXNU_SAMPLE_GPT")) return -1;
+    if (!strcmp(action, "write")) mode = O_RDWR;
+    else if (strcmp(action, "verify")) return -1;
+#endif
     struct stat info;
     if (fstat((int)fd, &info) || !S_ISREG(info.st_mode) || info.st_size < (1 << 20) ||
-        (fcntl((int)fd, F_GETFL) & O_ACCMODE) != O_RDONLY ||
-        flock((int)fd, LOCK_EX | LOCK_NB)) return -1;
+        (fcntl((int)fd, F_GETFL) & O_ACCMODE) != mode) return -1;
     struct file file = {.fd = (int)fd, .size = (word)info.st_size};
+#ifdef LINXNU_DURABILITY
+    file.original = &info;
+    if (!disposable(&file, mode)) return -1;
+#endif
+    if (flock(file.fd, LOCK_EX | LOCK_NB)) return -1;
     enum volume_format format = select_volume(&file) ? detect(&file) : VOLUME_UNKNOWN;
     long result = -1;
     if (format != VOLUME_UNKNOWN && same_file(&info, file.fd)) {
-        struct volume_source volume = {read_at, &file, file.size};
+        struct volume_source volume = {.read = read_at, .context = &file, .length = file.size};
+#ifdef LINXNU_DURABILITY
+        if (mode == O_RDWR) {
+            volume.write = write_at;
+            volume.sync = sync_file;
+        }
+#endif
         result = linxnu_volume(arena, bytes, output, now, &volume, format, exercise);
     }
-    if (!same_file(&info, file.fd)) result = -1;
-    if (flock(file.fd, LOCK_UN) || close(file.fd)) result = -1;
+#ifdef LINXNU_DURABILITY
+    if (!disposable(&file, mode) || (mode == O_RDWR && (!file.writes || file.synced < 2)))
+        result = -1;
+#endif
+    if (mode == O_RDONLY && !same_file(&info, file.fd)) result = -1;
+    int unlocked = flock(file.fd, LOCK_UN);
+    if (close(file.fd) || unlocked) result = -1;
     if (result > 0) {
+#ifdef LINXNU_DURABILITY
+        fprintf(stderr, "PASS %s %s, %lu writes, %lu syncs\n",
+                format == VOLUME_EXT4 ? "ext4" : "btrfs", action, file.writes, file.synced);
+#else
         fprintf(stderr, "PASS %s unmounted, %lu reads, %lu bytes requested, %lu bytes available\n",
                 format == VOLUME_EXT4 ? "ext4" : "btrfs", file.count, file.transferred, file.size);
+#endif
     } else {
         fputs("Volume rejected or session failed\n", stderr);
     }

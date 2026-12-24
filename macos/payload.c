@@ -31,7 +31,7 @@ long linxnu_run(void *arena,word bytes,void (*output)(const char *,int),
     console(uts,5);
     puts_host("\n");
     int error=check_fixture() || check_stream();
-    if (!error && exercise) error=exercise(linux_uname, shell_call);
+    if (!error && exercise) error=exercise(linux_uname, shell_call, lkl_syscall);
     linux_stop();
     if (error || pid!=1 || rc || uts[0]!='L' || uts[1]!='i' || uts[2]!='n' ||
         uts[3]!='u' || uts[4]!='x') return -1;

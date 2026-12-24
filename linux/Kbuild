@@ -1,2 +1,5 @@
 obj-y += volume.o
 CFLAGS_volume.o += -Werror
+ifeq ($(LINXNU_DURABILITY),1)
+ccflags-y += -DLINXNU_DURABILITY
+endif

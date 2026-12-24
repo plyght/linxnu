@@ -8,7 +8,9 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 | Experiment | What runs | Evidence |
 | --- | --- | --- |
-| Linux packages | A build-time adapter accepts two pinned Alpine ARM64 shell executables and their musl loader. | [Conversion](tools/distro.py) and [package tests](tests/distro.py) |
+| Linux packages | The build adapts two Alpine ARM64 shells with musl and five Debian ARM64 programs with glibc. | [Alpine](tests/distro.py) and [Debian](tests/glibc.py) |
+| Linux processes | One BusyBox image supports shell child processes, command pipelines, scripts and shared Linux files. | [Process tests](tests/session.py) |
+| Persistence | A separate test writes an unlinked disposable file and reads it after shutdown and restart. | [Durability tests](tests/durability.py) |
 | Graphics client | A Linux drawing client responds to input and renders into shared memory. | [Client](graphics/canvas.c) and [frame comparison](tests/canvas.py) |
 | Mac shell | A separate ARM64 build of BusyBox ash runs as part of a native process. Its Linux file operations use LKL. | [Build adapter](tools/ash.py) and [shell regression](tests/native_shell.py) |
 | Read-only storage | Linux reads ext4 and Btrfs on demand, including a partition inside a GPT image. | [Block driver](linux/volume.c) and [read-only tests](tests/volumes.py) |
@@ -22,7 +24,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 The Mac path lets XNU schedule normal threads. A separate lab in this repository tests equal authority over transferable resources. Neither uses a custom hypervisor.
 
-The lab uses QEMU **only as an ARM board simulator** on x86, with software CPU emulation and EL2 disabled. In the peer test each image installs its own exception vectors and translation tables. The macOS test uses neither QEMU nor a VM. A supported XNU-to-Linux CPU handoff remains unresolved. There is no general Linux SMP support, process loader, desktop session, physical root, GPU command bridge or load-based resource allocation. No benchmark here estimates M5 performance.
+On x86 Linux, the board tests use QEMU software emulation with EL2 disabled. Package and graphics checks can use qemu-user as an ARM64 development reference. In the peer test each image installs its own exception vectors and translation tables. The macOS test uses neither QEMU nor a VM. A supported XNU-to-Linux CPU handoff remains unresolved. There is no general Linux SMP support, process loader, desktop session, physical root, GPU command bridge or load-based resource allocation. No benchmark here estimates M5 performance.
 
 Read the [feasibility study and engineering plan](docs/architecture.md) for the host, Aurora driver reuse, partition integrity and performance criteria. The [Blood assessment](docs/blood.md) includes a working C comparison and a bounded display buffer test.
 
@@ -101,6 +103,8 @@ The [host](macos/storage.c) accepts an inherited, locked read-only descriptor fo
 
 [Tests](tests/volumes.py) exercise whole filesystem images and partitions on 512-byte and 4096-byte logical sectors. The 16 MiB ext4 sample uses an internal journal. The 128 MiB single-device Btrfs sample has an `@` subvolume, 4 KiB sectors, 16 KiB nodes and a Zstd-compressed marker. Both mounts disable replay. Tests check nested reads, denied writes and the entire image digest after unmount. Hashing and partition construction happen in the test harness.
 
+The write test uses a separate build. On Linux run `make linux-durability` then `make build/durability.s`. With this assembly, the distro index and fixtures in `build`, run `make mac-durability` on Apple silicon. [The harness](tests/durability.py) creates a temporary file, unlinks it, then passes its descriptor to two successive Linux sessions. It verifies a shell append and a 65,537-byte binary file after unmount, checks that the source is unchanged and runs external filesystem checks where installed. The regular build has no write callback. The test build rejects linked files, device nodes, partitions and unexpected layouts.
+
 These are trusted, generated inputs. Filesystem checks are intentionally narrow. Device ownership, encryption, other subvolume layouts, physical writes and crash recovery on a real Mac are unresolved. The advisory file lock is sufficient only for the cooperating test processes.
 
 ## Test released programs and frame presentation
@@ -108,6 +112,10 @@ These are trusted, generated inputs. Filesystem checks are intentionally narrow.
 On Linux with the cross toolchain and qemu-user, run `make distro-index canvas`. The first target downloads specific ARM64 packages from Alpine 3.22 and indexes the instructions that use register x18. It checks both package and executable hashes. Only the offsets are passed to the Mac job. The second target builds the [ARM64 drawing client](graphics/canvas.c), runs its ELF with Linux input events and a shared buffer, and records hashes of 20 frames. CI sends the adapted client assembly and reference hashes to the Mac.
 
 With the corresponding artifacts in `build`, `make mac-distro-storage` fetches those same Alpine packages, adapts their machine code at build time, and tests both dash and BusyBox on ramfs and the read-only filesystems. These are the released executables and their own musl loader as input. The adapter changes ELF addresses, calls, thread-pointer access and use of Apple's reserved register. It rejects other packages. This is a compatibility test for trusted code. See [how the adapter works](docs/hosted.md).
+
+`make glibc-index` on Linux prepares a second index for the Debian packages. The Mac job uses `make mac-glibc` to test their loader, `true`, `cat`, `echo`, `uname` and `dash`. Only the prelinked libc mapping sequence for those packages is implemented.
+
+`make mac-session` tests the separate process runtime on Apple silicon with the Alpine index, kernel and storage assembly, and sample filesystems. To run a pipeline manually after that test, use `printf 'seq 1 50000 | grep 7 | wc -l\n' | build/session`. Expect `17195`. This program supports only the trusted BusyBox image, its applets and compatible shell scripts. It has no host filesystem path passthrough. The test checks shared file offsets, directory changes, child exit status, background wait and pipelines. See the [process implementation](macos/process.c) and [filesystem service](macos/vfs.c).
 
 `make mac-canvas` runs the graphics client in an ARM64 Mac process. The Linux client uses the CPU for drawing. On the Mac it writes directly into a shared IOSurface. The test checks the pixels against every Linux reference frame. It also checks Metal texture transfer when the runner provides a Metal device. `./build/canvas-window --canvas` opens the interactive version. Drag to draw, use 1 through 5 for colors, square brackets for brush size, Z to undo, C to clear and Esc to close. The test covers neither Linux GPU rendering nor a complete Wayland compositor.
 

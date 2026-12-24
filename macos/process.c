@@ -1,0 +1,463 @@
+#include "session.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { CWD = -100, CLOSE_EXEC = 02000000 };
+struct handle {
+    int fd, local, cloexec;
+};
+static int channel;
+static range_fn valid;
+static struct packet packet;
+static struct launch next;
+static struct handle files[SESSION_MAX];
+static struct action { slot fn, flags, restorer, mask; } child_action;
+static slot signal_mask;
+extern unsigned char app_begin[] __asm__("_app_code_begin");
+extern unsigned char app_end[] __asm__("_app_code_end");
+
+static long error_code(void) {
+    switch (errno) {
+    case EINTR: return -4;
+    case ECHILD: return -10;
+    case EBADF: return -9;
+    case EAGAIN: return -11;
+    case EINVAL: return -22;
+    case EMFILE: return -24;
+    case EPIPE: return -32;
+    case ENOMEM: return -12;
+    case ENOSPC: return -28;
+    default: return -5;
+    }
+}
+
+static long rpc(slot nr, slot a, slot b, slot c, slot length) {
+    packet.nr = nr;
+    packet.arg[0] = a;
+    packet.arg[1] = b;
+    packet.arg[2] = c;
+    packet.size = length;
+    return session_exchange(channel, &packet, -1);
+}
+
+static int allocated(slot i) {
+    return i < SESSION_MAX && files[i].fd >= 0;
+}
+
+static int free_slot(slot min) {
+    for (slot i = min; i < SESSION_MAX; ++i)
+        if (!allocated(i)) return (int)i;
+    return -24;
+}
+
+static long release(slot i) {
+    if (!allocated(i)) return -9;
+    struct handle h = files[i];
+    files[i].fd = -1;
+    if (h.local) return close(h.fd) ? error_code() : 0;
+    return rpc(57, h.fd, 0, 0, 0);
+}
+
+static long duplicate(slot src, slot dst, int exact, int cloexec) {
+    if (dst >= SESSION_MAX) return exact ? -9 : -22;
+    int pos = exact ? (int)dst : free_slot(dst);
+    if (pos < 0) return pos;
+    struct handle h = files[src];
+    long fd = h.local ? dup(h.fd) : rpc(23, h.fd, 0, 0, 0);
+    if (fd < 0) return h.local ? error_code() : fd;
+    if (allocated(pos)) release(pos);
+    files[pos] = (struct handle){(int)fd, h.local, cloexec};
+    return pos;
+}
+
+static int capture_string(slot src, char *dst, size_t limit) {
+    for (size_t i = 0; i < limit; ++i) {
+        if (src + i < src || !valid(src + i, 1, 0)) return -14;
+        dst[i] = *(const char *)(src + i);
+        if (!dst[i]) return (int)i + 1;
+    }
+    return -36;
+}
+
+static int pack(const char *s, int env) {
+    size_t len = strlen(s) + 1;
+    unsigned index = next.argc + next.envc;
+    if (index >= SESSION_ARGS || len > SESSION_BYTES - next.used) return -7;
+    next.offsets[index] = next.used;
+    memcpy(next.data + next.used, s, len);
+    next.used += len;
+    if (env) ++next.envc;
+    else ++next.argc;
+    return 0;
+}
+
+static int capture_vector(slot addr, int env) {
+    if (!addr) return 0;
+    for (unsigned i = 0; i <= SESSION_ARGS; ++i) {
+        slot p, pos = addr + i * sizeof p;
+        if (pos < addr || !valid(pos, sizeof p, 0)) return -14;
+        memcpy(&p, (void *)pos, sizeof p);
+        if (!p) return 0;
+        unsigned index = next.argc + next.envc;
+        if (index >= SESSION_ARGS) return -7;
+        int n = capture_string(p, next.data + next.used, SESSION_BYTES - next.used);
+        if (n < 0) return n == -36 ? -7 : n;
+        next.offsets[index] = next.used;
+        next.used += n;
+        if (env) ++next.envc;
+        else ++next.argc;
+    }
+    return -7;
+}
+
+static long execute(const slot *r) {
+    int len = capture_string(r[0], (char *)packet.bytes, SESSION_PATH);
+    if (len < 0) return len;
+    next.argc = next.envc = next.used = 0;
+    int error = capture_vector(r[1], 0);
+    if (error) return error;
+    if (!next.argc) return -22;
+    error = capture_vector(r[2], 1);
+    if (error) return error;
+    long rc = rpc(221, CWD, 0, 0, len);
+    if (rc) return rc;
+    for (int i = 0; i < SESSION_MAX; ++i)
+        if (allocated(i) && files[i].cloexec) release(i);
+    if (child_action.fn != 1) child_action = (struct action){0};
+    return LONG_MIN;
+}
+
+static long clone_process(const slot *r) {
+    if (r[1] || (r[0] != 17 && r[0] != 0x4111)) return -38;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return error_code();
+    packet.nr = 220;
+    packet.size = 0;
+    long result = session_exchange(channel, &packet, pair[0]);
+    close(pair[0]);
+    if (result) {
+        close(pair[1]);
+        return result;
+    }
+    pid_t pid = fork();
+    if (!pid) {
+        close(channel);
+        channel = pair[1];
+        return 0;
+    }
+    result = pid < 0 ? error_code() : pid;
+    close(pair[1]);
+    return result;
+}
+
+static long wait_for_child(const slot *r) {
+    if (r[3] || (r[2] & ~3ul)) return -22;
+    if (r[1] && !valid(r[1], sizeof(int), 1)) return -14;
+    int status = 0;
+    int options = (r[2] & 1 ? WNOHANG : 0) | (r[2] & 2 ? WUNTRACED : 0);
+    pid_t pid = waitpid((int)r[0], &status, options);
+    if (pid < 0) return error_code();
+    if (pid > 0 && r[1]) {
+        int value = WIFEXITED(status) ? WEXITSTATUS(status) << 8 :
+                    WIFSIGNALED(status) ? WTERMSIG(status) : (WSTOPSIG(status) << 8) | 127;
+        memcpy((void *)r[1], &value, sizeof value);
+    }
+    return pid;
+}
+
+static long child_signal(const slot *r) {
+    if (r[0] != 17) return -38;
+    if (r[3] != 8) return -22;
+    struct action updated = child_action;
+    if (r[1]) {
+        if (!valid(r[1], sizeof updated, 0)) return -14;
+        memcpy(&updated, (const void *)r[1], sizeof updated);
+        if (updated.flags & 4) return -38;
+        if (updated.fn > 1 && (updated.fn < (slot)app_begin || updated.fn >= (slot)app_end ||
+                              updated.fn % 4)) return -22;
+    }
+    if (r[2]) {
+        if (!valid(r[2], sizeof child_action, 1)) return -14;
+        memcpy((void *)r[2], &child_action, sizeof child_action);
+    }
+    child_action = updated;
+    return 0;
+}
+
+static long mask_signals(const slot *r) {
+    if (r[3] != 8) return -22;
+    slot next_mask = signal_mask;
+    if (r[1]) {
+        slot mask;
+        if (!valid(r[1], sizeof mask, 0)) return -14;
+        memcpy(&mask, (const void *)r[1], sizeof mask);
+        if (!r[0]) next_mask |= mask;
+        else if (r[0] == 1) next_mask &= ~mask;
+        else if (r[0] == 2) next_mask = mask;
+        else return -22;
+    }
+    if (r[2]) {
+        if (!valid(r[2], sizeof signal_mask, 1)) return -14;
+        memcpy((void *)r[2], &signal_mask, sizeof signal_mask);
+    }
+    signal_mask = next_mask & ~((1ul << 8) | (1ul << 18));
+    return 0;
+}
+
+static long suspend_for_child(const slot *r) {
+    if (r[1] != 8) return -22;
+    slot mask;
+    if (!valid(r[0], sizeof mask, 0)) return -14;
+    memcpy(&mask, (void *)r[0], sizeof mask);
+    if (mask & (1ul << 16) || child_action.fn <= 1) return -38;
+    siginfo_t event;
+    if (waitid(P_ALL, 0, &event, WEXITED | WNOWAIT)) return error_code();
+    return (long)child_action.fn;
+}
+
+static long new_pipe(slot dst, slot flags) {
+    if (flags & ~(slot)CLOSE_EXEC) return -22;
+    if (!valid(dst, 2 * sizeof(int), 1)) return -14;
+    int indices[2], fds[2];
+    indices[0] = free_slot(0);
+    if (indices[0] < 0) return -24;
+    indices[1] = free_slot(indices[0] + 1);
+    if (indices[1] < 0) return -24;
+    if (pipe(fds)) return error_code();
+    for (int i = 0; i < 2; ++i)
+        files[indices[i]] = (struct handle){fds[i], 1, !!flags};
+    memcpy((void *)dst, indices, sizeof indices);
+    return 0;
+}
+
+static long receive(slot dst, slot n, long rc) {
+    if (rc < 0) return rc;
+    if (packet.size > n) return -5;
+    if (packet.size) memcpy((void *)dst, packet.bytes, packet.size);
+    return rc;
+}
+
+static int dirfd_linux(slot handle, const unsigned char *name) {
+    if (name[0] == '/' || (int)handle == CWD) return CWD;
+    if (!allocated(handle)) return -9;
+    return files[handle].local ? -20 : files[handle].fd;
+}
+
+static long pair_call(const slot *r) {
+    int symlink = r[8] == 36;
+    int n = capture_string(r[symlink ? 0 : 1], (char *)packet.bytes, SESSION_PATH);
+    if (n < 0) return n;
+    int m = capture_string(r[symlink ? 2 : 3], (char *)packet.bytes + n, SESSION_PATH);
+    if (m < 0) return m;
+    int left = symlink ? CWD : dirfd_linux(r[0], packet.bytes);
+    int right = dirfd_linux(r[symlink ? 1 : 2], packet.bytes + n);
+    if (left < 0 && left != CWD) return left;
+    if (right < 0 && right != CWD) return right;
+    return rpc(r[8], left, right, r[8] == 37 || r[8] == 276 ? r[4] : 0, n + m);
+}
+
+static long update_times(const slot *r) {
+    if (r[2]) {
+        if (!valid(r[2], 32, 0)) return -14;
+        memcpy(packet.bytes, (const void *)r[2], 32);
+    }
+    unsigned char *name = packet.bytes + 32;
+    int n = r[1] ? capture_string(r[1], (char *)name, SESSION_PATH) : 0;
+    if (n < 0) return n;
+    if (!n) *name = 0;
+    int dir = dirfd_linux(r[0], name);
+    if (dir < 0 && dir != CWD) return dir;
+    return rpc(88, dir, !!r[2], r[3], n + 32);
+}
+
+static long path_call(const slot *r) {
+    slot nr = r[8], dir = nr == 49 ? (slot)CWD : r[0], path = nr == 49 ? r[0] : r[1];
+    int n = capture_string(path, (char *)packet.bytes, SESSION_PATH);
+    if (n < 0) return n;
+    int token = dirfd_linux(dir, packet.bytes);
+    if (token < 0 && token != CWD) return token;
+    dir = token;
+    if (nr == 56) {
+        int i = free_slot(0);
+        if (i < 0) return i;
+        long fd = rpc(56, dir, r[2], r[3], n);
+        if (fd < 0) return fd;
+        files[i] = (struct handle){(int)fd, 0, !!(r[2] & CLOSE_EXEC)};
+        return i;
+    }
+    if (nr == 79 || nr == 78 || nr == 291) {
+        slot dst = nr == 291 ? r[4] : r[2];
+        slot size = nr == 79 ? 128 : nr == 291 ? 256 : r[3] < SESSION_PATH ? r[3] : SESSION_PATH;
+        if (!valid(dst, size, 1)) return -14;
+        slot b = nr == 78 ? size : nr == 79 ? r[3] : r[2];
+        return receive(dst, size, rpc(nr, dir, b, nr == 291 ? r[3] : 0, n));
+    }
+    return rpc(nr, dir, r[2], r[3], n);
+}
+
+static long io(const slot *r) {
+    slot nr = r[8], dst = r[1], n = r[2] < SESSION_IO ? r[2] : SESSION_IO;
+    struct handle h = files[r[0]];
+    int reading = nr == 63 || nr == 67 || nr == 61;
+    if (n && !valid(dst, n, reading)) return -14;
+    if (h.local) {
+        if (nr == 61) return -20;
+        if (nr == 67 || nr == 68) return -29;
+        ssize_t rc = reading ? read(h.fd, (void *)dst, n) : write(h.fd, (void *)dst, n);
+        return rc < 0 ? error_code() : rc;
+    }
+    if (reading) return receive(dst, n, rpc(nr, h.fd, n, r[3], 0));
+    if (n) memcpy(packet.bytes, (void *)dst, n);
+    return rpc(nr, h.fd, n, r[3], n);
+}
+
+static long vectors(const slot *r) {
+    if (r[2] > 1024) return -22;
+    if (!valid(r[1], r[2] * 16, 0)) return -14;
+    long total = 0;
+    for (slot i = 0; i < r[2]; ++i) {
+        slot one[9] = {r[0],0,0,0,0,0,0,0,r[8] - 2};
+        memcpy(one + 1, (const void *)(r[1] + 16 * i), 16);
+        if (!one[2]) continue;
+        long n = io(one);
+        if (n < 0) return total ? total : n;
+        total += n;
+        if ((slot)n < one[2]) break;
+    }
+    return total;
+}
+
+static long wait_input(const slot *r) {
+    struct pollfd local[SESSION_MAX];
+    struct entry { int fd; short events, ready; } entries[SESSION_MAX];
+    slot count = r[1];
+    if (count > SESSION_MAX || r[3]) return -22;
+    if (count && !valid(r[0], count * sizeof *entries, 1)) return -14;
+    int delay = -1, ready = 0;
+    if (r[2]) {
+        int64_t ts[2];
+        if (!valid(r[2], sizeof ts, 0)) return -14;
+        memcpy(ts, (void *)r[2], sizeof ts);
+        if (ts[0] < 0 || ts[0] > 2147482 || ts[1] < 0 || ts[1] >= 1000000000) return -22;
+        delay = (int)(ts[0] * 1000 + (ts[1] + 999999) / 1000000);
+    }
+    if (count) memcpy(entries, (void *)r[0], count * sizeof *entries);
+    for (slot i = 0; i < count; ++i) {
+        int fd = entries[i].fd;
+        short events = entries[i].events & 5;
+        entries[i].ready = 0;
+        local[i] = (struct pollfd){-1, events, 0};
+        if (fd < 0) continue;
+        if (!allocated(fd)) entries[i].ready = 32;
+        else if (files[fd].local) local[i].fd = files[fd].fd;
+        else entries[i].ready = events;
+        if (entries[i].ready) ++ready;
+    }
+    if (poll(local, (nfds_t)count, ready ? 0 : delay) < 0) return error_code();
+    for (slot i = 0; i < count; ++i) {
+        if (!local[i].revents) continue;
+        entries[i].ready = local[i].revents & 61;
+        if (entries[i].ready) ++ready;
+    }
+    if (count) memcpy((void *)r[0], entries, count * sizeof *entries);
+    return ready;
+}
+
+long session_call(const slot *r) {
+    slot nr = r[8], x = r[0], y = r[1], z = r[2];
+    switch (nr) {
+    case 17: case 113: case 160: {
+        slot dst = nr == 113 ? y : x;
+        slot n = nr == 113 ? 16 : nr == 160 ? 390 : y < SESSION_IO ? y : SESSION_IO;
+        if (!valid(dst, n, 1)) return -14;
+        return receive(dst, n, rpc(nr, nr == 113 ? x : 0, n, 0, 0));
+    }
+    case 34: case 35: case 48: case 49: case 53: case 56: case 78: case 79: case 291: case 439:
+        return path_call(r);
+    case 36: case 37: case 38: case 276: return pair_call(r);
+    case 88: return update_times(r);
+    case 59: return new_pipe(x, y);
+    case 73: return wait_input(r);
+    case 96: case 172: case 178: return getpid();
+    case 173: return getppid();
+    case 133: return suspend_for_child(r);
+    case 134: return child_signal(r);
+    case 135: return mask_signals(r);
+    case 166: return rpc(nr, x, 0, 0, 0);
+    case 174: case 175: case 176: case 177: return rpc(nr, 0, 0, 0, 0);
+    case 220: return clone_process(r);
+    case 221: return execute(r);
+    case 260: return wait_for_child(r);
+    case 278: {
+        if (z & ~3ul) return -22;
+        slot n = y < SESSION_IO ? y : SESSION_IO;
+        if (!valid(x, n, 1)) return -14;
+        arc4random_buf((void *)x, n);
+        return n;
+    }
+    case 23: case 24: case 25: case 29: case 46: case 50: case 52: case 57:
+    case 61: case 62: case 63: case 64: case 65: case 66: case 67: case 68:
+    case 80: case 82: case 83: break;
+    default: return -38;
+    }
+    if (!allocated(x)) return -9;
+    struct handle h = files[x];
+    switch (nr) {
+    case 23: return duplicate(x, 0, 0, 0);
+    case 24:
+        if (x == y || z & ~(slot)CLOSE_EXEC) return -22;
+        return duplicate(x, y, 1, !!z);
+    case 25:
+        if (y == 0 || y == 1030) return duplicate(x, z, 0, y == 1030);
+        if (y == 1) return h.cloexec;
+        if (y == 2) { files[x].cloexec = z & 1; return 0; }
+        if (y == 3 && h.local) {
+            int flags = fcntl(h.fd, F_GETFL);
+            return flags < 0 ? error_code() : flags & 3;
+        }
+        if (y != 3) return -22;
+        break;
+    case 29: return -25;
+    case 57: return release(x);
+    case 61: case 63: case 64: case 67: case 68: return io(r);
+    case 65: case 66: return vectors(r);
+    case 80:
+        if (!valid(y, 128, 1)) return -14;
+        if (!h.local) return receive(y, 128, rpc(nr, h.fd, 0, 0, 0));
+        else {
+            slot fields[16] = {1, (slot)h.fd + 1, (1ul << 32) | 010600, 0, 0, 0, 0, 4096};
+            memcpy((void *)y, fields, sizeof fields);
+            return 0;
+        }
+    default: break;
+    }
+    if (h.local) return nr == 62 ? -29 : -22;
+    return rpc(nr, h.fd, y, z, 0);
+}
+
+const struct launch *session_args(void) { return &next; }
+
+int session_begin(int fd, int console, range_fn check) {
+    valid = check;
+    channel = fd;
+    for (int i = 0; i < SESSION_MAX; ++i) files[i].fd = -1;
+    for (int i = 0; i < 3; ++i) {
+        int copy = dup(i);
+        if (copy < 0) return -1;
+        files[i] = (struct handle){copy, 1, 0};
+    }
+    return pack("/bin/sh", 0) || pack(console ? "-i" : "-s", 0) ||
+           pack("HOME=/home", 1) || pack("PATH=/bin", 1) || pack("PS1=linxnu> ", 1) ||
+           pack("LANG=C", 1);
+}

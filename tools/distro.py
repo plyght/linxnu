@@ -25,10 +25,10 @@ def digest(data, expected, what):
     require(hashlib.sha256(data).hexdigest() == expected, "unexpected " + what)
 
 
-def binary(name):
-    path = Path("build", "distro", name)
+def binary(name, programs, folder):
+    path = Path("build", folder, name)
     data = path.read_bytes()
-    digest(data, PROGRAMS[name][0], name)
+    digest(data, programs[name][0], name)
     return path, data
 
 
@@ -42,10 +42,26 @@ def stack_pair(op):
     return op & 0x3f8003e0 == 0x290003e0
 
 
-def index_registers():
+def stack_single(op):
+    return op & 0x3f0003e0 == 0x390003e0
+
+
+def stack_add(op):
+    return op & 0xffc003e0 == 0x910003e0
+
+
+def register_fields(op):
+    if op & 0x3f000000 == 0x39000000:
+        return (0, 5)
+    if op & 0x3f200c00 == 0x38200800:
+        return (0, 5, 16)
+    return (0, 5, 10, 16)
+
+
+def index_registers(programs=PROGRAMS, folder="distro", expected=INDEX):
     index = {}
-    for name in PROGRAMS:
-        path, data = binary(name)
+    for name in programs:
+        path, data = binary(name, programs, folder)
         lines = subprocess.check_output(
             ["aarch64-linux-gnu-objdump", "-dz", "-M", "no-aliases", str(path)], text=True)
         pcs = []
@@ -59,13 +75,14 @@ def index_registers():
                 continue
             pc, op = (int(s, 16) for s in m.groups()[:2])
             require(struct.unpack_from("<I", data, pc)[0] == op, "disassembler mismatch")
-            fields = sum(((op >> n) & 31) == 18 for n in (0, 5, 10, 16))
-            require(fields == len(refs) and ("sp" in asm) == stack_pair(op),
+            fields = sum(((op >> n) & 31) == 18 for n in register_fields(op))
+            uses_stack = stack_pair(op) or stack_single(op) or stack_add(op)
+            require(fields == len(refs) and ("sp" in asm) == uses_stack,
                     "ambiguous platform register encoding")
             pcs.append(pc)
         index[name] = sorted(pcs)
     encoded = (json.dumps(index, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    digest(encoded, INDEX, "x18 use sites")
+    digest(encoded, expected, "x18 use sites")
     return encoded
 
 
@@ -83,10 +100,10 @@ def raw(data, start, end):
 
 
 class Image:
-    def __init__(self, name, linux, shadow):
+    def __init__(self, name, linux, shadow, programs=PROGRAMS, folder="distro"):
         self.name = name
         self.linux = linux
-        _, self.image = binary(name)
+        _, self.image = binary(name, programs, folder)
         require(self.image[:7] == b"\x7fELF\x02\x01\x01" and self.at("HH", 16) == (3, 183),
                 "need ARM64 little-endian ELF PIE")
         self.entry, phoff, shoff = self.at("QQQ", 24)
@@ -99,17 +116,22 @@ class Image:
         require(self.rx[1:4] == (5, 0, 0) and self.rx[5] == self.rx[6] <= self.base and
                 self.rw[1] == 6 and self.rw[5] <= self.rw[6], "unexpected load layout")
         require(self.entry < self.rx[5] and self.entry % 4 == 0, "invalid entry point")
-        require(not any(p[0] == 7 for p in self.ph), "static TLS not supported")
+        require(sum(p[0] == 7 for p in self.ph) == int(name == "libc"), "unexpected TLS segment")
         relro, = [p for p in self.ph if p[0] == 0x6474e552]
         require(relro[3] == self.rw[3] and relro[3] + relro[6] == self.base + PAGE,
                 "expected one isolated RELRO page")
         rows = [self.at("IIQQQQIIQQ", shoff + i * 64) for i in range(shnum)]
         names = self.read(rows[shnames])
         self.sections = {names[r[0]:names.index(0, r[0])].decode(): r for r in rows}
-        self.text = "_distro_ld" if name == "musl" else "_ash_text"
-        self.data = "_distro_ld_data" if name == "musl" else "_ash_data"
-        self.start = "_ash_start" if name == "musl" else "_distro_entry"
-        self.delta = "_ld_delta" if name == "musl" else "_app_delta"
+        if name in ("musl", "ld"):
+            self.text, self.data = "_distro_ld", "_distro_ld_data"
+            self.start, self.delta = "_ash_start", "_ld_delta"
+        elif name == "libc":
+            self.text, self.data = "_distro_libc", "_distro_libc_data"
+            self.start, self.delta = "_distro_libc_entry", "_libc_delta"
+        else:
+            self.text, self.data = "_ash_text", "_ash_data"
+            self.start, self.delta = "_distro_entry", "_app_delta"
         if not linux:
             self.delta = self.data + " - " + self.text
         self.refs = {}
@@ -118,6 +140,10 @@ class Image:
         self.stats = Counter()
         self.metadata()
         self.instructions(set(shadow))
+        syscalls, tls = {"musl": (478, 91), "ld": (52, 32), "libc": (411, 1472)}.get(name, (0, 0))
+        require(self.stats["x18"] == programs[name][1], "platform register coverage")
+        require(self.stats["syscalls"] == syscalls, "syscall coverage")
+        require(self.stats["tls"] == tls, "thread pointer coverage")
 
     def at(self, fmt, offset):
         return struct.unpack_from("<" + fmt, self.image, offset)
@@ -141,6 +167,8 @@ class Image:
                 self.refs[pos + 48] = (8, f".quad {PAGE}")
         for name, fmt in ((".dynsym", "IBBHQQ"), (".rela.dyn", "QQq"), (".rela.plt", "QQq"),
                           (".dynamic", "QQ"), (".relr.dyn", "Q")):
+            if name not in self.sections:
+                continue
             row = self.sections[name]
             pos = row[3]
             base = None
@@ -149,7 +177,10 @@ class Image:
                     if item[3]:
                         self.fix(pos + 8, item[4])
                 elif name.startswith(".rela"):
-                    require(item[1] & 0xffffffff in (1025, 1026) and not item[2], "unsupported RELA")
+                    kind = item[1] & 0xffffffff
+                    require(kind in (257, 1025, 1026, 1027, 1030, 1032), "unsupported RELA")
+                    if kind == 1027:
+                        self.fix(pos + 16, item[2])
                     self.fix(pos, item[0])
                 elif name == ".dynamic":
                     if item[0] in (3, 25, 26):
@@ -177,21 +208,30 @@ class Image:
         return ":lo12:" + name if self.linux else name + "@PAGEOFF"
 
     def shadow(self, pc, op):
-        shifts = (0, 5, 10, 16)
-        blocked = {(op >> i) & 31 for i in shifts}
+        shifts = register_fields(op)
+        blocked = {(op >> i) & 31 for i in (0, 5, 10, 16)}
         a, b = [r for r in range(9, 18) if r not in blocked][:2]
         low = self.low("Lshadow")
         setup = [f"stp x{a},x{b},[sp,#-16]!", self.page(a, "Lshadow"), f"ldr x{b},[x{a},{low}]"]
         restore = f"ldp x{a},x{b},[sp],#16"
         if op & 0x9f000000 == 0x90000000:
             target = address(pc, op)
-            require(0 <= target < self.rx[5], "unsupported platform register target")
-            instr = self.page(b, self.text, target)
-        elif op & 0xff00001f == 0x36000012:
-            target = pc + ((((op >> 5) & 0x3fff) ^ 0x2000) - 0x2000) * 4
+            if self.base <= target < self.end:
+                instr = self.page(b, self.data, target - self.base)
+            else:
+                require(0 <= target < self.rx[5], "unsupported platform register target")
+                instr = self.page(b, self.text, target)
+        elif op & 0x7c00001f == 0x34000012:
+            test_bit = bool(op & 0x02000000)
+            sign = 1 << (13 if test_bit else 18)
+            target = pc + ((((op >> 5) & (2 * sign - 1)) ^ sign) - sign) * 4
             require(0 <= target < self.rx[5], "invalid test branch")
             label = f"Ltake_{self.name}_{pc}"
-            branch = f"tbz w{b},#{(op >> 19) & 31},{label}"
+            branch = ("tb" if test_bit else "cb") + ("nz" if op & 0x01000000 else "z")
+            branch += (" x" if op >> 31 else " w") + str(b) + ","
+            if test_bit:
+                branch += f"#{((op >> 19) & 31) + 32 * (op >> 31)},"
+            branch += label
             return setup + [branch, restore, f"b Lresume_{self.name}_{pc}", label + ":", restore,
                             f"b {self.text}+{target}"]
         else:
@@ -202,6 +242,10 @@ class Image:
                 adjustment = 2 if op >> 31 else 4
                 require(((op >> 15) & 127) + adjustment < 64, "stack displacement overflow")
                 op += adjustment << 15
+            elif stack_single(op) or stack_add(op):
+                adjustment = 16 if stack_add(op) else 16 >> (op >> 30)
+                require(((op >> 10) & 4095) + adjustment <= 4095, "stack displacement overflow")
+                op += adjustment << 10
             instr = f".long {op:#x}"
         return setup + [instr, f"str x{b},[x{a},{low}]", restore]
 
@@ -218,9 +262,6 @@ class Image:
                 require(row[3] == row[4] and row[3] + row[5] <= self.rx[5], "unexpected code layout")
                 for pc in range(row[3], row[3] + row[5], 4):
                     self.instruction(pc, self.at("I", pc)[0], shadow)
-        require(self.stats["x18"] == PROGRAMS[self.name][1], "platform register coverage")
-        require(self.stats["syscalls"] == (478 if self.name == "musl" else 0), "syscall coverage")
-        require(self.stats["tls"] == (91 if self.name == "musl" else 0), "thread pointer coverage")
 
     def instruction(self, pc, op, shadow):
         if pc in shadow:
@@ -237,8 +278,8 @@ class Image:
             if op & ~31 == 0xd53bd040:
                 commands = [self.page(reg, "Ltls"), f"ldr x{reg},[x{reg},{low}]"]
             else:
-                require(reg == 0, "unexpected thread pointer source")
-                commands = ["str x9,[sp,#-16]!", self.page(9, "Ltls"), f"str x0,[x9,{low}]",
+                require(reg in (0, 20), "unexpected thread pointer source")
+                commands = ["str x9,[sp,#-16]!", self.page(9, "Ltls"), f"str x{reg},[x9,{low}]",
                             "ldr x9,[sp],#16"]
             self.stats["tls"] += 1
             self.adapt_site(pc, commands)
@@ -277,26 +318,33 @@ class Image:
         yield from raw(b, cursor, len(b))
 
 
+def emit_images(objects, out):
+    print(".text", file=out)
+    for obj in objects:
+        print(obj.name, dict(obj.stats))
+        for line in obj.emit():
+            print(line, file=out)
+    print(".globl _ash_text_end\n_ash_text_end:\n.p2align 2", file=out)
+    for obj in objects:
+        for command in obj.adapt:
+            print(command, file=out)
+    print(".data", file=out)
+    for obj in objects:
+        for line in obj.emit(data=True):
+            print(line, file=out)
+    print(".globl _ash_data_end\n_ash_data_end:\n.globl _distro_context\n_distro_context:\nLtls:\n.quad 0\nLshadow:\n.quad 0", file=out)
+
+
 def emit(name, linux, out):
     data = Path("build/distro-index.json").read_bytes()
     digest(data, INDEX, "x18 index")
     index = json.loads(data)
     app = Image(name, linux, index[name])
     loader = Image("musl", linux, index["musl"])
-    print(".text", file=out)
-    for obj in (app, loader):
-        print(obj.name, dict(obj.stats))
-        for line in obj.emit():
-            print(line, file=out)
-    print(".globl _ash_text_end\n_ash_text_end:\n.p2align 2", file=out)
-    for obj in (app, loader):
-        for command in obj.adapt:
-            print(command, file=out)
-    print(".data", file=out)
-    for obj in (app, loader):
-        for line in obj.emit(data=True):
-            print(line, file=out)
-    print(".globl _ash_data_end\n_ash_data_end:\nLtls:\n.quad 0\nLshadow:\n.quad 0", file=out)
+    code = app.sections[".text"]
+    app.labels.setdefault(code[3], []).extend([".globl _app_code_begin", "_app_code_begin:"])
+    app.labels.setdefault(code[3] + code[5], []).extend([".globl _app_code_end", "_app_code_end:"])
+    emit_images((app, loader), out)
 
 
 if __name__ == "__main__":

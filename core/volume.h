@@ -7,6 +7,10 @@ struct volume_source {
     volume_read_fn read;
     void *context;
     volume_word length;
+#ifdef LINXNU_DURABILITY
+    int (*write)(void *, volume_word, const void *, volume_word);
+    int (*sync)(void *);
+#endif
 };
 
 struct volume_range {
@@ -16,7 +20,11 @@ struct volume_range {
 
 enum volume_format {
     VOLUME_UNKNOWN,
+#ifdef LINXNU_DURABILITY
+    VOLUME_EXT4 = 3,
+#else
     VOLUME_EXT4,
+#endif
     VOLUME_BTRFS
 };
 

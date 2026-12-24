@@ -1,0 +1,362 @@
+#include "session.h"
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+enum { CWD = -100, DIRECTORY = 0200000, CLOEXEC_LINUX = 02000000 };
+struct peer {
+    int channel, cwd, mask, handles[SESSION_MAX];
+};
+struct reply { long result; slot size; };
+union ancillary { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; };
+static struct peer peers[SESSION_PEERS];
+static syscall_fn kernel;
+extern const unsigned char elf[] __asm__("_session_elf");
+extern const unsigned char end[] __asm__("_session_elf_end");
+
+static int transfer(int fd, void *p, size_t n, int writing) {
+    unsigned char *cursor = p;
+    while (n) {
+        ssize_t bytes = writing ? write(fd, cursor, n) : read(fd, cursor, n);
+        if (bytes < 0 && errno == EINTR) continue;
+        if (bytes <= 0) return -1;
+        cursor += bytes;
+        n -= bytes;
+    }
+    return 0;
+}
+
+long session_exchange(int fd, struct packet *p, int newfd) {
+    size_t length = offsetof(struct packet, bytes) + p->size;
+    if (p->size > SESSION_IO) return -22;
+    if (newfd >= 0) {
+        union ancillary rights = {0};
+        struct iovec iov = {p, length};
+        struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = rights.bytes,
+                             .msg_controllen = sizeof rights.bytes};
+        struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(sizeof newfd);
+        memcpy(CMSG_DATA(c), &newfd, sizeof newfd);
+        ssize_t n;
+        do n = sendmsg(fd, &msg, 0); while (n < 0 && errno == EINTR);
+        if (n < 1 || transfer(fd, (unsigned char *)p + n, length - n, 1)) _exit(125);
+    } else if (transfer(fd, p, length, 1)) _exit(125);
+    struct reply reply;
+    if (transfer(fd, &reply, sizeof reply, 0) || reply.size > SESSION_IO ||
+        transfer(fd, p->bytes, reply.size, 0)) _exit(125);
+    p->size = reply.size;
+    return reply.result;
+}
+
+static int receive_packet(int fd, struct packet *p, int *newfd) {
+    union ancillary rights = {0};
+    size_t length = offsetof(struct packet, bytes);
+    struct iovec iov = {p, length};
+    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = rights.bytes,
+                         .msg_controllen = sizeof rights.bytes};
+    ssize_t n;
+    do n = recvmsg(fd, &msg, 0); while (n < 0 && errno == EINTR);
+    if (n <= 0) return -1;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    if (c) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+            c->cmsg_len != CMSG_LEN(sizeof *newfd)) return -1;
+        memcpy(newfd, CMSG_DATA(c), sizeof *newfd);
+    }
+    if ((msg.msg_flags & MSG_CTRUNC) || transfer(fd, (unsigned char *)p + n, length - n, 0) ||
+        p->size > SESSION_IO || transfer(fd, p->bytes, p->size, 0)) return -1;
+    return 0;
+}
+
+static long call(long nr, long a, long b, long c, long d, long e) {
+    long args[6] = {a,b,c,d,e,0};
+    return kernel(nr, args);
+}
+
+static long single(long nr, long a) { return call(nr, a, 0, 0, 0, 0); }
+static long close_linux(long fd) { return single(57, fd); }
+static long open_linux(long dir, const char *p, long flags, long mode) {
+    return call(56, dir, (long)p, flags, mode, 0);
+}
+
+static int prepare(void) {
+    const char *dirs[] = {"/bin", "/tmp", "/home", "/etc", "/usr", "/dev"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
+        long rc = call(34, CWD, (long)dirs[i], 0755, 0, 0);
+        if (rc && rc != -17) return -1;
+    }
+    long fd = open_linux(CWD, "/bin/busybox", 0xc1, 0755);
+    if (fd < 0) return -1;
+    long bytes = (long)end - (long)elf;
+    long wrote = call(64, fd, (long)elf, bytes, 0, 0);
+    if (close_linux(fd) || wrote != bytes) return -1;
+    const char *apps[] = {
+        "sh", "ash", "basename", "cat", "chmod", "cksum", "cmp", "cp", "cut", "date",
+        "dirname", "echo", "env", "expr", "false", "find", "grep", "head", "id", "ln",
+        "ls", "mkdir", "mktemp", "mv", "od", "paste", "printf", "pwd", "readlink",
+        "realpath", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat",
+        "tail", "tee", "test", "touch", "tr", "true", "uname", "uniq", "wc", "xargs"
+    };
+    for (size_t i = 0; i < sizeof apps / sizeof *apps; ++i) {
+        char dst[64];
+        int n = snprintf(dst, sizeof dst, "/bin/%s", apps[i]);
+        if (n <= 0 || n >= (int)sizeof dst || call(36, (long)"busybox", CWD, (long)dst, 0, 0))
+            return -1;
+    }
+    if (call(36, (long)"/bin", CWD, (long)"/usr/bin", 0, 0)) return -1;
+    long null = call(33, CWD, (long)"/dev/null", 020666, 0x103, 0);
+    if (null && null != -17) return -1;
+    return 0;
+}
+
+static void discard(struct peer *s) {
+    if (s->channel >= 0) close(s->channel);
+    if (s->cwd >= 0) close_linux(s->cwd);
+    for (int i = 0; i < SESSION_MAX; ++i)
+        if (s->handles[i]) close_linux(s->handles[i] - 1);
+    *s = (struct peer){.channel = -1, .cwd = -1};
+}
+
+static long replicate(struct peer *src, int fd) {
+    if (fd < 0) return -22;
+    int i;
+    for (i = 0; i < SESSION_PEERS && peers[i].channel >= 0; ++i) {}
+    if (i == SESSION_PEERS) return -11;
+    struct peer *dst = &peers[i];
+    dst->cwd = (int)single(23, src->cwd);
+    if (dst->cwd < 0) return dst->cwd;
+    for (int j = 0; j < SESSION_MAX; ++j) {
+        if (!src->handles[j]) continue;
+        long clone = single(23, src->handles[j] - 1);
+        if (clone < 0) {
+            discard(dst);
+            return clone;
+        }
+        dst->handles[j] = (int)clone + 1;
+    }
+    dst->mask = src->mask;
+    dst->channel = fd;
+    return 0;
+}
+
+static long remember(struct peer *s, long fd) {
+    if (fd < 0) return fd;
+    for (int i = 0; i < SESSION_MAX; ++i) {
+        if (s->handles[i]) continue;
+        s->handles[i] = (int)fd + 1;
+        return i;
+    }
+    close_linux(fd);
+    return -24;
+}
+
+static int lookup(struct peer *s, slot token) {
+    return token < SESSION_MAX ? s->handles[token] - 1 : -1;
+}
+
+static long replace_directory(struct peer *s, long fd) {
+    if (fd < 0) return fd;
+    long rc = single(50, fd);
+    if (rc) close_linux(fd);
+    else {
+        close_linux(s->cwd);
+        s->cwd = (int)fd;
+    }
+    return rc;
+}
+
+static long executable(const char *path) {
+    long rc = call(48, CWD, (long)path, 1, 0, 0);
+    if (rc) return rc;
+    long fd = open_linux(CWD, path, 04000, 0);
+    if (fd < 0) return fd;
+    unsigned char stat[128] = {0};
+    rc = call(80, fd, (long)stat, 0, 0, 0);
+    unsigned mode;
+    long size;
+    memcpy(&mode, stat + 16, sizeof mode);
+    memcpy(&size, stat + 48, sizeof size);
+    if (!rc && (mode & 0170000) != 0100000) rc = -13;
+    if (!rc && size != (long)end - (long)elf) rc = -8;
+    static unsigned char part[SESSION_IO];
+    for (long pos = 0; !rc && pos < size;) {
+        long n = size - pos < SESSION_IO ? size - pos : SESSION_IO;
+        if (call(63, fd, (long)part, n, 0, 0) != n || memcmp(part, elf + pos, n)) rc = -8;
+        pos += n;
+    }
+    close_linux(fd);
+    return rc;
+}
+
+static long translate_flags(slot flags) {
+    return (long)((flags & ~0740000ul) | ((flags & 0140000) << 2) | ((flags & 0600000) >> 2));
+}
+
+static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
+    long nr = p->nr, path = (long)p->bytes;
+    slot x = p->arg[0], y = p->arg[1], z = p->arg[2];
+    const char *name = (const char *)p->bytes;
+    int fd = lookup(s, x);
+    if (nr == 220) return replicate(s, passed);
+    if (passed >= 0) return -22;
+    if (nr == 166) {
+        int previous = s->mask;
+        s->mask = x & 0777;
+        return previous;
+    }
+    if (single(50, s->cwd) || single(166, s->mask) < 0) return -5;
+    if (nr == 17 || nr == 113 || nr == 160) {
+        slot n = nr == 17 ? y : nr == 113 ? 16 : 390;
+        if (!n || n > SESSION_IO) return -22;
+        memset(p->bytes, 0, n);
+        long rc = nr == 113 ? call(nr, x, path, 0, 0, 0) : call(nr, path, n, 0, 0, 0);
+        if (rc >= 0) *out = nr == 17 ? (slot)rc : n;
+        return rc;
+    }
+    if (nr >= 174 && nr <= 177) return single(nr, 0);
+    if (nr == 36 || nr == 37 || nr == 38 || nr == 276) {
+        if (p->size < 2 || p->size > 2 * SESSION_PATH || p->bytes[p->size - 1]) return -22;
+        slot first = strlen(name) + 1;
+        if (first >= p->size || first > SESSION_PATH || p->size - first > SESSION_PATH ||
+            strlen(name + first) + first + 1 != p->size) return -22;
+        long from = (int)x == CWD ? CWD : fd;
+        long to = (int)y == CWD ? CWD : lookup(s, y);
+        if (from == -1 || to == -1) return -9;
+        if (nr == 36) return call(nr, path, to, path + first, 0, 0);
+        return call(nr, from, path, to, path + first, z);
+    }
+    if (nr == 88) {
+        if (p->size < 32 || p->size > SESSION_PATH + 32 ||
+            (p->size > 32 && (p->bytes[p->size - 1] || strlen(name + 32) + 33 != p->size))) return -22;
+        long base = (int)x == CWD ? CWD : fd;
+        if (base == -1) return -9;
+        return call(nr, base, p->size > 32 ? path + 32 : 0, y ? path : 0, z, 0);
+    }
+    if (nr == 34 || nr == 35 || nr == 48 || nr == 49 || nr == 53 || nr == 56 || nr == 78 ||
+        nr == 79 || nr == 221 || nr == 291 || nr == 439) {
+        if (!p->size || p->size > SESSION_PATH || p->bytes[p->size - 1] ||
+            strlen(name) + 1 != p->size) return -22;
+        long dir = (int)x == CWD || *name == '/' ? CWD : fd;
+        if (dir == -1) return -9;
+        if (nr == 221) return executable(name);
+        if (nr == 49) return replace_directory(s, open_linux(dir, name, DIRECTORY, 0));
+        if (nr == 56) {
+            if (y & ~(slot)(3 | 64 | 128 | 256 | 512 | 1024 | 2048 | 040000 |
+                             0100000 | 0200000 | 0400000 | 01000000 | CLOEXEC_LINUX |
+                             010000000)) return -22;
+            return remember(s, open_linux(dir, name, translate_flags(y & ~CLOEXEC_LINUX), z & 0777));
+        }
+        if (nr == 34 || nr == 35 || nr == 48 || nr == 53 || nr == 439)
+            return call(nr, dir, path, y, z, 0);
+        unsigned char buf[SESSION_PATH] = {0};
+        if (nr == 78) {
+            if (!y || y > sizeof buf) return -22;
+            long rc = call(nr, dir, path, (long)buf, y, 0);
+            if (rc > 0 && (slot)rc <= y) {
+                memcpy(p->bytes, buf, rc);
+                *out = rc;
+            }
+            return rc;
+        }
+        long rc = nr == 79 ? call(nr, dir, path, (long)buf, y, 0) :
+                             call(nr, dir, path, y, z, (long)buf);
+        if (!rc) {
+            *out = nr == 79 ? 128 : 256;
+            memcpy(p->bytes, buf, *out);
+        }
+        return rc;
+    }
+    if (fd < 0) return -9;
+    switch (nr) {
+    case 23: return remember(s, single(23, fd));
+    case 25: {
+        long flags = y == 3 ? call(nr, fd, y, 0, 0, 0) : -22;
+        return flags < 0 ? flags : translate_flags(flags);
+    }
+    case 46: return call(nr, fd, y, 0, 0, 0);
+    case 50: return replace_directory(s, single(23, fd));
+    case 52: return call(nr, fd, y & 0777, 0, 0, 0);
+    case 57: s->handles[x] = 0; return close_linux(fd);
+    case 62: return call(nr, fd, y, z, 0, 0);
+    case 61: case 63: case 67: {
+        if (y > SESSION_IO) return -22;
+        long rc = call(nr, fd, path, y, nr == 67 ? z : 0, 0);
+        if (rc > 0 && (slot)rc <= y) *out = rc;
+        return rc;
+    }
+    case 64: case 68: return call(nr, fd, path, p->size, nr == 68 ? z : 0, 0);
+    case 80: {
+        memset(p->bytes, 0, 128);
+        long rc = call(nr, fd, path, 0, 0, 0);
+        if (!rc) *out = 128;
+        return rc;
+    }
+    case 82: case 83: return single(nr, fd);
+    default: return -38;
+    }
+}
+
+static void serve(struct peer *s) {
+    struct packet packet;
+    int fd = -1;
+    if (receive_packet(s->channel, &packet, &fd)) {
+        if (fd >= 0) close(fd);
+        discard(s);
+        return;
+    }
+    struct reply reply = {0};
+    reply.result = handle(s, &packet, &reply.size, fd);
+    if (fd >= 0 && reply.result < 0) close(fd);
+    if (reply.size > SESSION_IO || transfer(s->channel, &reply, sizeof reply, 1) ||
+        transfer(s->channel, packet.bytes, reply.size, 1)) discard(s);
+}
+
+int session_server(syscall_fn service, int (*child)(int)) {
+    kernel = service;
+    if (prepare()) return -1;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return -1;
+    for (int i = 0; i < SESSION_PEERS; ++i) peers[i].channel = peers[i].cwd = -1;
+    peers[0].channel = pair[0];
+    peers[0].mask = 0022;
+    peers[0].cwd = (int)open_linux(CWD, ".", DIRECTORY, 0);
+    if (peers[0].cwd < 0) { close(pair[0]); close(pair[1]); return -1; }
+    signal(SIGPIPE, SIG_IGN);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pair[0]);
+        _exit(child(pair[1]));
+    }
+    close(pair[1]);
+    if (pid < 0) { discard(&peers[0]); return -1; }
+    struct pollfd watches[SESSION_PEERS];
+    for (;;) {
+        int count = 0;
+        for (int i = 0; i < SESSION_PEERS; ++i) {
+            watches[i] = (struct pollfd){peers[i].channel, POLLIN, 0};
+            if (peers[i].channel >= 0) count++;
+        }
+        if (!count) break;
+        int rc = poll(watches, SESSION_PEERS, -1);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) {
+            for (int i = 0; i < SESSION_PEERS; ++i) discard(&peers[i]);
+            break;
+        }
+        for (int i = 0; i < SESSION_PEERS; ++i)
+            if (watches[i].revents && peers[i].channel == watches[i].fd) serve(&peers[i]);
+    }
+    int status;
+    pid_t done;
+    do done = waitpid(pid, &status, 0); while (done < 0 && errno == EINTR);
+    if (done != pid || !WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+}

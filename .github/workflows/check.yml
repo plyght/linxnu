@@ -26,12 +26,13 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
-      - run: make distro-index canvas
+      - run: make distro-index glibc-index canvas
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
           path: |
             build/distro-index.json
+            build/glibc-index.json
             build/canvas.s
             build/canvas.sha256
           retention-days: 1
@@ -91,16 +92,25 @@ jobs:
           export PATH="$RUNNER_TEMP/btrfs/usr/bin:$RUNNER_TEMP/btrfs/usr/sbin:$PATH"
           make build/storage.s build/sample.ext4 build/sample.btrfs
           python3 -B tests/btrfs.py
+          aarch64-linux-gnu-nm -u vendor/linux-storage/lkl.o > build/storage-symbols
+          grep linxnu_volume_read build/storage-symbols
+          if grep -E 'linxnu_volume_(write|sync|writable)$' build/storage-symbols; then exit 1; fi
+          make linux-durability DURABILITY_LKL="$PWD/vendor/linux-storage"
+          make build/durability.s DURABILITY_LKL="$PWD/vendor/linux-storage"
+          aarch64-linux-gnu-nm -u vendor/linux-storage/lkl.o > build/durability-symbols
+          grep linxnu_volume_write build/durability-symbols
+          grep linxnu_volume_sync build/durability-symbols
       - uses: actions/upload-artifact@v6
         with:
           name: storage-sample
           path: |
             build/storage.s
+            build/durability.s
             build/sample.ext4
             build/sample.btrfs
           retention-days: 1
   darwin-smoke:
-    needs: [el1, ash, storage, programs]
+    needs: [el1, ash, storage]
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -119,10 +129,6 @@ jobs:
         with:
           name: storage-sample
           path: build
-      - uses: actions/download-artifact@v7
-        with:
-          name: program-data
-          path: build
       - name: Link and run the hosted Linux kernel in a normal arm64 test process
         run: |
           test "$(uname -m)" = arm64
@@ -131,9 +137,39 @@ jobs:
           make mac-peers
           make mac-console
           make mac-storage
+  darwin-programs:
+    needs: [el1, storage, programs]
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: darwin-assembly
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: storage-sample
+          path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: program-data
+          path: build
+      - run: test "$(uname -m)" = arm64
       - name: Run Alpine shell packages using their shipped loader
         if: success() || failure()
         run: make mac-distro-storage
       - name: Compare CPU-rendered Linux frames to native IOSurface readback
         if: success() || failure()
         run: make mac-canvas
+      - name: Run Debian ld.so, glibc and five Debian programs
+        if: success() || failure()
+        run: make mac-glibc
+      - name: Test Linux child processes, pipes and shared files
+        if: success() || failure()
+        run: make mac-session
+      - name: Test unlinked throwaway files across unmount and fresh launch
+        if: success() || failure()
+        run: make mac-durability
