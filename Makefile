@@ -319,7 +319,7 @@ arm-large: arm-root
 THREADS_HOST = -pthread threads/host.c threads/entry.S macos/address.c
 .PHONY: thread-fixture arm-threads mac-threads
 thread-fixture: arch-packages
-	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none threads/guest.c -o build/thread-guest.elf
+	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fstack-protector-strong -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none threads/guest.c -o build/thread-guest.elf
 	python3 -B threads/emit.py --prepare
 	python3 -B tests/threads.py --reference $(ARM_RUN)
 arm-threads: build/arch-index.json arch-packages

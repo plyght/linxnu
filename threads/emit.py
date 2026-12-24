@@ -39,7 +39,8 @@ def prepare():
     require(GUEST.is_file() and not GUEST.is_symlink() and GUEST.stat().st_size <= 1 << 20,
             "expected project thread fixture")
     app = Elf("thread-guest", GUEST.read_bytes())
-    require(app.interp and Path(app.interp).name == LIBRARIES[0] and app.needed == ["libc.so.6"]
+    require(app.interp and Path(app.interp).name == LIBRARIES[0]
+            and app.needed in (["libc.so.6"], ["libc.so.6", "ld-linux-aarch64.so.1"])
             and app.phdr(7), "unexpected thread fixture dependencies or TLS")
     with tempfile.TemporaryDirectory(dir=GUEST.parent) as folder:
         notes = plan.annotations(app, Path(folder, "guest.elf"))
