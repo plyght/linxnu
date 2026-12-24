@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #endif
 #include "session.h"
+#ifdef LINXNU_THREADS
+#include "../threads/runtime.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -422,6 +425,13 @@ static long wait_input(const slot *r) {
 
 long session_call(const slot *r) {
     slot nr = r[8], x = r[0], y = r[1], z = r[2];
+#ifdef LINXNU_THREADS
+    if (thread_concurrent()) {
+        if (nr == 73 || nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
+        if (nr == 221) return -16;
+        if (nr >= 63 && nr <= 68 && allocated(x) && files[x].local) return -11;
+    }
+#endif
     switch (nr) {
     case 17: case 113: case 160: {
         slot dst = nr == 113 ? y : x;

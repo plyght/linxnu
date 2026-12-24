@@ -1,9 +1,13 @@
 #include "port.h"
 #include "address.h"
+#ifdef LINXNU_THREADS
+#include "../threads/runtime.h"
+#endif
 #ifdef SESSION
 #include "session.h"
 #include <limits.h>
 #endif
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,6 +97,34 @@ static long vectors(const word *r) {
     return total;
 }
 
+#if defined(PLAN) && !defined(SESSION)
+static long pipe_action(const word *r) {
+    if (r[3] != 8) return -22;
+    if (r[0] != 13) return -38;
+    word action[4] = {0};
+    if (r[1]) {
+        if (!valid(r[1], sizeof action, 0)) return -14;
+        memcpy(action, (void *)r[1], sizeof action);
+        if (action[0] > 1 || (action[1] & ~0x14000000ul)) return -38;
+    }
+    if (r[2] && !valid(r[2], sizeof action, 1)) return -14;
+    struct sigaction current, next = {0};
+    if (sigaction(SIGPIPE, NULL, &current)) return -22;
+    if (current.sa_handler != SIG_DFL && current.sa_handler != SIG_IGN) return -38;
+    if (r[1]) {
+        next.sa_handler = action[0] ? SIG_IGN : SIG_DFL;
+        next.sa_flags = (action[1] & 0x10000000) ? SA_RESTART : 0;
+        sigemptyset(&next.sa_mask);
+        if (sigaction(SIGPIPE, &next, NULL)) return -22;
+    }
+    if (r[2]) {
+        word old[4] = {current.sa_handler == SIG_IGN, (current.sa_flags & SA_RESTART) ? 0x10000000 : 0};
+        memcpy((void *)r[2], old, sizeof old);
+    }
+    return 0;
+}
+#endif
+
 long ash_syscall(const word *r) {
 #ifdef GLIBC
     long result;
@@ -103,6 +135,18 @@ long ash_syscall(const word *r) {
         return session_call(r);
 #endif
     switch (r[8]) {
+#if defined(PLAN) && !defined(SESSION)
+    case 134: return pipe_action(r);
+    case 261: {
+        if (r[0] || r[1] != 3 || r[2]) return -38;
+        word limit[2] = {STACK, STACK};
+        if (r[3]) {
+            if (!valid(r[3], sizeof limit, 1)) return -14;
+            memcpy((void *)r[3], limit, sizeof limit);
+        }
+        return 0;
+    }
+#endif
     case 17: case 23: case 24: case 25: case 29: case 35: case 56: case 57:
     case 61: case 62: case 63: case 64: case 67: case 73: case 80: case 96: case 113: case 160:
     case 172: case 173: case 174: case 175: case 176: case 177: case 178:
@@ -161,7 +205,11 @@ static int run_processes(int channel) {
 #ifdef BUNDLE
         if (!select_program(session_args()->program)) return 125;
 #endif
+#ifdef LINXNU_THREADS
+        long status = thread_run(session_stack(), valid, ash_syscall, 0, NULL);
+#else
         long status = enter_ash(session_stack());
+#endif
 #ifdef BUNDLE
         if (!glibc_complete()) return 125;
 #endif
@@ -177,10 +225,39 @@ static int run_processes(int channel) {
 }
 #endif
 
+#ifdef LINXNU_DESKTOP
+static const char *ram_file;
+
+static int supply_file(syscall_fn call) {
+    if (!ram_file) return 0;
+    long open_args[6] = {-100, (long)ram_file, 0301, 0600};
+    long fd = call(56, open_args);
+    if (fd < 0) return -1;
+    unsigned char buf[4096];
+    size_t total = 0;
+    int status = -1;
+    for (;;) {
+        size_t size = fread(buf, 1, sizeof buf, stdin);
+        if (!size) {
+            if (feof(stdin) && !ferror(stdin)) status = 0;
+            break;
+        }
+        total += size;
+        long args[6] = {fd, (long)buf, (long)size};
+        if (total > 1 << 20 || call(64, args) != (long)size) break;
+    }
+    long close_args[6] = {fd};
+    return call(57, close_args) ? -1 : status;
+}
+#endif
+
 static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux_call) {
     (void)linux_call;
     (void)identity;
     dispatch = service;
+#ifdef LINXNU_DESKTOP
+    if (supply_file(linux_call)) return 1;
+#endif
 #ifdef SESSION
     exit_status = session_server(linux_call, run_processes);
     return exit_status < 0;
@@ -215,7 +292,11 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
     if (interactive)
         fputs("Files stay in Linux RAM until you type exit. Only shell builtins are available.\n", stderr);
+#ifdef LINXNU_THREADS
+    exit_status = (int)(thread_run(sp, valid, ash_syscall, 0, NULL) & 255);
+#else
     exit_status = (int)(enter_ash(sp) & 255);
+#endif
     return 0;
 #endif
 }
@@ -238,6 +319,18 @@ static void log_message(const char *p, int n) {
 
 int main(int argc, char **argv) {
 #if defined(GLIBC) && !defined(SESSION)
+#ifdef LINXNU_DESKTOP
+    if (argc >= 2 && !strcmp(argv[1], "--ram-file")) {
+        if (argc < 4 || strcmp(argv[3], "--")) return 64;
+        ram_file = argv[2];
+        size_t n = strlen(ram_file);
+        if (!n || n > 127 || !strcmp(ram_file, ".") || !strcmp(ram_file, "..") ||
+            strspn(ram_file, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._") != n)
+            return 64;
+        argc -= 3;
+        argv += 3;
+    }
+#endif
     if (!glibc_init(argc, argv)) return 64;
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {

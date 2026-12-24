@@ -13,7 +13,7 @@ from elf import closure, load, require
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import distro
 
-INDEX = "883dcc22700c0973d86155d7a1f2ba3f15c98b01cb78f7e5a640871fe22da4b2"
+INDEX = "e2356d16869fa91a16e9b026e52289f62ba263fb8a3c6a6f35aa27b820777f31"
 INDEX_PATH = Path("build/arch-index.json")
 
 

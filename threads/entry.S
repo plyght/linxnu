@@ -84,6 +84,22 @@ _ash_service:
     b.eq Lexit
     cmp x8,#94
     b.eq Lexit
+    cmp x8,#133
+    b.ne Lreturn
+    cmp x0,#1
+    b.le Lreturn
+    mov x9,x0
+    ldr x10,[sp,#264]
+    sub x10,x10,#800
+    mov sp,x10
+    mov x0,#17
+    blr x9
+    bl _thread_resolve
+    ldr x9,[sp,#784]
+    ldr x10,[sp,#792]
+    stp x9,x10,[x0]
+    mov x0,#-4
+Lreturn:
     str x0,[sp]
     mov x16,sp
 Lrestore:

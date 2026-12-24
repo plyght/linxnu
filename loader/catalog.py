@@ -3,8 +3,17 @@ from pathlib import Path
 ROOT = Path("build/arch")
 SIGNER = "68B3537F39A313B3E574D06777193F152BDBE6A6"
 SHELL = "core/bash-5.3.20-1-aarch64.pkg.tar.xz"
+PYTHON = "core/python-3.14.10-1-aarch64.pkg.tar.xz"
 FILESYSTEM = "core/filesystem-2025.10.12-1-any.pkg.tar.xz"
 PACKAGES = {
+    PYTHON: (
+        "4bb8ee4728ff1a4fb1e40ec24d5daf368e31f58d13e0966060f2aad14bdc3099",
+        "f0c881fddfa8dc6ddde5662859bb722e4834c2e632e0c22adbbd57faa14f97f9",
+        ("usr/bin/python3.14", "python3.14",
+         "57d17d9246efe35232be0fcec25120e93b48a9ff20741d39edfc125093f5888d"),
+        ("usr/lib/libpython3.14.so.1.0", "libpython3.14.so.1.0",
+         "45501be9cfbda3eaeaea33f727b6ec85eee7fa28db8646ba09ad00bcbdc6bece"),
+    ),
     SHELL: (
         "e660aa3506d29ba0284c97467712ca6cbcf261bb5bc5917e14c96462aad186d6",
         "6e7462b2e4f5c70a33221e21f152b026f38dd1e2a73fbcac30da852c71a7688d",

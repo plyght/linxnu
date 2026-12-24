@@ -221,6 +221,11 @@ static long executable(const char *path) {
             if (verify_object(dependency, NULL)) return -13;
             verified[dependency] = 1;
         }
+        for (slot j = 0; j < bundle_extra_count; ++j) {
+            if (bundle_extras[j].program != i) continue;
+            const struct source *s = &bundle_extras[j].file;
+            if (match_file(s->path, bundle_blob + s->offset, (long)s->size, 0)) return -13;
+        }
         return (long)i;
     }
     return -13;
@@ -228,7 +233,7 @@ static long executable(const char *path) {
 
 static int verify_root(void) {
     if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT ||
-        executable("/bin/sh")) return -1;
+        bundle_extra_count > BUNDLE_LIMIT || executable("/bin/sh")) return -1;
     return 0;
 }
 #else

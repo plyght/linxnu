@@ -21,6 +21,12 @@ struct source {
     slot offset, size;
     char path[80];
 };
+struct dependency {
+    slot program;
+    struct source file;
+};
+extern const slot bundle_extra_count __asm__("_bundle_extra_count");
+extern const struct dependency bundle_extras[] __asm__("_bundle_extras");
 extern const slot bundle_count __asm__("_bundle_count");
 extern const struct program bundle_programs[] __asm__("_bundle_programs");
 extern const struct source bundle_files[] __asm__("_bundle_files");

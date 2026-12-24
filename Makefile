@@ -296,7 +296,8 @@ gpu-mac:
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include gpu/bind.c gpu/metal.m build/draw.s -framework Foundation -framework IOSurface -framework Metal -o build/gles-metal
 	python3 -B tests/gpu.py metal build/draw.sha256 build/gles-metal
 
-BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(MAC_SH) macos/process.c macos/vfs.c $(MAC_VOLUME)
+THREADED_SH = -DLINXNU_THREADS -pthread macos/shell.c macos/address.c threads/runtime.c threads/entry.S
+BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/vfs.c $(MAC_VOLUME)
 .PHONY: arch-images mac-arch-root arm-arch-root
 arch-images: arch-packages
 	python3 -B loader/compose.py --images
@@ -306,12 +307,14 @@ mac-arch-root: build/arch-index.json arch-packages
 	$(MAC_CC) $(BUNDLE_SH) build/bundle.s build/root.s -o build/arch-root
 	python3 -B tests/arch_root.py build/arch-root
 	python3 -B tests/runtime.py arch build/arch-root
+	python3 -B tests/thread_root.py build/arch-root
 arm-arch-root: build/ref-root.o build/arch-index.json arch-packages
 	python3 -B loader/compose.py --materialize
 	python3 -B loader/compose.py build/ref-bundle.s --linux > build/ref-bundle.log
 	$(ARM_CC) $(BUNDLE_SH) build/ref-bundle.s build/ref-root.o $$(tail -1 build/ref-bundle.log) -o build/ref-bundle
 	python3 -B tests/arch_root.py $(ARM_RUN) build/ref-bundle
 	python3 -B tests/runtime.py arch $(ARM_RUN) build/ref-bundle
+	python3 -B tests/thread_root.py $(ARM_RUN) build/ref-bundle
 
 
 .PHONY: mac-large arm-large
@@ -320,7 +323,7 @@ mac-large: mac-root
 arm-large: arm-root
 	python3 -B tests/large.py $(ARM_RUN) build/ref-root
 
-THREADS_HOST = -pthread threads/host.c threads/entry.S macos/address.c
+THREADS_HOST = -pthread threads/host.c threads/runtime.c threads/entry.S macos/address.c
 .PHONY: thread-fixture arm-threads mac-threads
 thread-fixture: arch-packages
 	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fstack-protector-strong -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none threads/guest.c -o build/thread-guest.elf
