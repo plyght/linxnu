@@ -24,6 +24,10 @@ build/lab.elf: $(OBJS) $(LKL)/lkl.o lab/layout.ld
 check: | build
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/gate.c core/gate.c -o build/test-gate
 	./build/test-gate
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/svc.c core/gate.c -o build/test-svc
+	./build/test-svc
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/elf.c lab/elf.c -o build/test-elf
+	./build/test-elf
 test: check build/lab.elf
 	python3 tests/boot.py
 clean:

@@ -83,7 +83,7 @@ static void logLine(const char *s, int n) {
     float hz=MIN(120,MAX(1,self.window.screen.maximumFramesPerSecond));
     self.link.preferredFrameRateRange=CAFrameRateRangeMake(MIN(30,hz),hz,hz);
     NSDictionary *attrs=@{(id)kIOSurfaceWidth:@(w), (id)kIOSurfaceHeight:@(h),
-        (id)kIOSurfacePixelFormat:@('BGRA'), (id)kIOSurfaceBytesPerElement:@4};
+        (id)kIOSurfacePixelFormat:@((uint32_t)'BGRA'), (id)kIOSurfaceBytesPerElement:@4};
     IOSurfaceRef surface=IOSurfaceCreate((__bridge CFDictionaryRef)attrs);
     if (!surface) return;
     if (IOSurfaceLock(surface,0,NULL)!=kIOReturnSuccess) { CFRelease(surface); return; }
