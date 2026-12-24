@@ -265,19 +265,18 @@ arm-root: build/ref-root.o build/root-index.json
 
 ARCH_PROGRAMS = dash cat lua gawk
 ARCH_FLAGS = -DDISTRO -DGLIBC -DPLAN
-.PHONY: arch-index mac-arch arm-arch
-arch-index: | build
+.PHONY: arch-index mac-arch arm-arch arch-packages
+arch-packages: | build
 	python3 -B loader/fetch.py
+arch-index: arch-packages
 	python3 -B loader/plan.py --index build/arch-index.json
-mac-arch: build/arch-index.json
-	python3 -B loader/fetch.py
+mac-arch: build/arch-index.json arch-packages
 	@set -e; for name in $(ARCH_PROGRAMS); do \
 		python3 -B loader/plan.py "$$name" "build/arch-$$name.s"; \
 		$(MAC_CC) $(ARCH_FLAGS) $(MAC_SH) "build/arch-$$name.s" build/kernel.s -o "build/arch-$$name"; \
 	done
 	python3 -B tests/loader.py
-arm-arch: build/ref-kernel.o build/arch-index.json
-	python3 -B loader/fetch.py
+arm-arch: build/ref-kernel.o build/arch-index.json arch-packages
 	@set -e; for name in $(ARCH_PROGRAMS); do \
 		python3 -B loader/plan.py "$$name" "build/ref-arch-$$name.s" --linux > "build/ref-arch-$$name.log"; \
 		$(ARM_CC) $(ARCH_FLAGS) $(MAC_SH) "build/ref-arch-$$name.s" $(ARM_KERNEL) $$(tail -1 "build/ref-arch-$$name.log") -o "build/arch-$$name"; \
@@ -291,3 +290,18 @@ gpu-mac:
 	python3 -B gpu/angle.py
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include gpu/bind.c gpu/metal.m build/draw.s -framework Foundation -framework IOSurface -framework Metal -o build/gles-metal
 	python3 -B tests/gpu.py metal build/draw.sha256 build/gles-metal
+
+BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(MAC_SH) macos/process.c macos/vfs.c $(MAC_VOLUME)
+.PHONY: arch-images mac-arch-root arm-arch-root
+arch-images: arch-packages
+	python3 -B loader/compose.py --images
+mac-arch-root: build/arch-index.json arch-packages
+	python3 -B loader/compose.py --materialize
+	python3 -B loader/compose.py build/bundle.s
+	$(MAC_CC) $(BUNDLE_SH) build/bundle.s build/root.s -o build/arch-root
+	python3 -B tests/arch_root.py build/arch-root
+arm-arch-root: build/ref-root.o build/arch-index.json arch-packages
+	python3 -B loader/compose.py --materialize
+	python3 -B loader/compose.py build/ref-bundle.s --linux > build/ref-bundle.log
+	$(ARM_CC) $(BUNDLE_SH) build/ref-bundle.s build/ref-root.o $$(tail -1 build/ref-bundle.log) -o build/ref-bundle
+	python3 -B tests/arch_root.py $(ARM_RUN) build/ref-bundle

@@ -66,7 +66,7 @@ def populate(root, files):
         os.utime(target, (member.mtime, member.mtime), follow_symlinks=False)
 
 
-def make_image(kind, files, path):
+def make_image(kind, files, path, subvolume="systems/alpine"):
     unit = 16384 if kind.endswith("16") else 4096
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         root = Path(tmp) / "root"
@@ -78,7 +78,7 @@ def make_image(kind, files, path):
                             "-d", root, image, str(BYTES // unit)], check=True)
             subprocess.run(["e2fsck", "-fn", image], check=True)
         else:
-            roots = ["systems/alpine"] if kind.startswith("btrfs") else ["systems/alpine", "second"]
+            roots = [subvolume] if kind.startswith("btrfs") else [subvolume, "second"]
             options = []
             for name in roots:
                 populate(root / name, files)

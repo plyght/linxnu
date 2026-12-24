@@ -25,8 +25,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
-      - run: make distro-index glibc-index canvas wayland arch-index
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user liblzo2-2 e2fsprogs gnupg
+      - name: Prepare ARM64 binaries and verified filesystem recipes
+        run: |
+          . tools/fixtures.sh
+          make distro-index glibc-index canvas wayland arch-index arch-images
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
@@ -34,6 +37,7 @@ jobs:
             build/distro-index.json
             build/glibc-index.json
             build/arch-index.json
+            build/arch-roots/*.json
             build/canvas.s
             build/canvas.sha256
             build/wayland-index.json
@@ -173,7 +177,7 @@ jobs:
             build/roots/*.json
           retention-days: 1
   root:
-    needs: [linux-root]
+    needs: [linux-root, programs]
     strategy:
       fail-fast: false
       matrix:
@@ -188,16 +192,23 @@ jobs:
         with:
           name: root-data
           path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: program-data
+          path: build
       - name: Resolve and use a single Alpine root on Apple silicon
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
           make mac-root
+      - name: Launch Arch Bash and four other programs from one read-only root
+        if: runner.os == 'macOS'
+        run: make mac-arch-root
       - name: Repeat the root tests on ARM Linux
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/root.s arm-root ARM_RUN= CC=gcc
+          make -o build/root.s arm-root arm-arch-root ARM_RUN= CC=gcc
   darwin-smoke:
     needs: [el1, ash, storage]
     runs-on: macos-15

@@ -46,9 +46,13 @@ static int valid(word p, word n, int write_access) {
     if (write_access && glibc_readonly(p, n)) return 0;
 #endif
 #endif
+#ifdef BUNDLE
+    if (inside(p, n, (word)stack, STACK) || active_range(p, n, write_access)) return 1;
+#else
     if (inside(p, n, (word)stack, STACK) ||
         inside(p, n, (word)ash_data, (word)ash_data_end - (word)ash_data)) return 1;
     if (!write_access && inside(p, n, (word)ash_text, (word)ash_text_end - (word)ash_text)) return 1;
+#endif
     return memory_valid(p, n, write_access);
 }
 
@@ -90,13 +94,13 @@ static long vectors(const word *r) {
 }
 
 long ash_syscall(const word *r) {
-#ifdef SESSION
-    if (r[8] != 214 && r[8] != 215 && r[8] != 216 && r[8] != 222 && r[8] != 226)
-        return session_call(r);
-#endif
 #ifdef GLIBC
     long result;
     if (glibc_call(r, &result)) return result;
+#endif
+#ifdef SESSION
+    if (r[8] != 214 && r[8] != 215 && r[8] != 216 && r[8] != 222 && r[8] != 226)
+        return session_call(r);
 #endif
     switch (r[8]) {
     case 17: case 23: case 24: case 25: case 29: case 35: case 56: case 57:
@@ -128,9 +132,16 @@ static word *session_stack(void) {
     for (unsigned i = 0; i < launch->envc; ++i)
         info[used++] = (word)cursor + launch->offsets[launch->argc + i];
     info[used++] = 0;
+#ifdef BUNDLE
+    const unsigned char *program = (const unsigned char *)images[0].text;
+    word entry = images[0].text + active->entry;
+#else
+    const unsigned char *program = ash_text;
+    word entry = (word)distro_entry;
+#endif
     const word aux[] = {
-        3, (word)ash_text + 64, 4, 56, 5, ash_text[56], 6, PAGE,
-        7, (word)distro_ld, 9, (word)distro_entry,
+        3, (word)program + 64, 4, 56, 5, program[56], 6, PAGE,
+        7, (word)distro_ld, 9, entry,
         11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, random_bytes,
         31, info[1], 0, 0
     };
@@ -147,7 +158,13 @@ static int run_processes(int channel) {
     if (!original) return 125;
     memcpy(original, ash_data, bytes);
     for (;;) {
+#ifdef BUNDLE
+        if (!select_program(session_args()->program)) return 125;
+#endif
         long status = enter_ash(session_stack());
+#ifdef BUNDLE
+        if (!glibc_complete()) return 125;
+#endif
         if (distro_relro != 3) return 125;
         if (status != LONG_MIN) return (int)(status & 255);
         if (mprotect(ash_data, bytes, PROT_READ | PROT_WRITE)) return 125;
@@ -220,7 +237,7 @@ static void log_message(const char *p, int n) {
 }
 
 int main(int argc, char **argv) {
-#ifdef GLIBC
+#if defined(GLIBC) && !defined(SESSION)
     if (!glibc_init(argc, argv)) return 64;
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {
@@ -244,7 +261,7 @@ int main(int argc, char **argv) {
         fwrite(log_buffer, 1, used, stderr);
         return 125;
     }
-#ifdef GLIBC
+#if defined(GLIBC) && !defined(SESSION)
     if (!glibc_complete()) return 125;
 #elif defined(DISTRO) && !defined(SESSION)
     if (distro_relro != 3) return 125;

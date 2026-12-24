@@ -50,6 +50,10 @@ The [root test](../tests/root.py) uses Alpine’s ARM64 minirootfs release on re
 
 The file service switches its Linux root to the selected directory and compares the shell and interpreter with the files used to prepare the native code. Commands read the release’s actual files. The native code is still prepared in advance. Each test checks the complete disk digest after the process exits. This test excludes block devices, encryption, multi-device volumes and live partitions. The [image recipes](../tools/roots.py) let the two CI hosts reconstruct identical fixtures from the same verified download.
 
+The [Arch session](../loader/compose.py) stores a single prepared copy of each distinct ELF object and an ordered library list for each executable. The original bytes are present separately for comparison. The [file service](../macos/vfs.c) checks the source executable and each newly needed library in the read-only Linux filesystem. The shell can still start if a different app has changed. On successful exec, the child closes descriptors marked close-on-exec, clears the old mappings, restores the initial data, sets up the new argument stack and enters the packaged interpreter again. Only the active program’s code and data are accepted for syscall buffers.
+
+For the supported glibc fork sequence, the child starts with its own thread ID. A vfork-style call suspends the parent until exec or exit. The child has a private copy-on-write address space. The adapter cannot reproduce programs that deliberately modify the parent’s memory through vfork. Full job control and arbitrary signal handlers remain open.
+
 ## Existing approaches worth comparing
 
 [elfuse](https://github.com/sysprog21/elfuse) and [mSL/NABI](https://github.com/mslxnu/native_abi) already use Apple's Hypervisor framework to run Linux programs with syscall translation. [vee](https://github.com/Benehiko/vee) documents a full VM approach with [graphics acceleration on macOS](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md). These are project descriptions. No independent performance or compatibility measurements were made here.

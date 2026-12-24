@@ -13,8 +13,13 @@ struct mapped_image {
 };
 static struct mapped_image images[MAX_IMAGES];
 static struct library_fd { struct mapped_image *image; word pos; } files[MAX_IMAGES];
+static word active_count;
+#ifdef BUNDLE
+static const struct program *active;
+#else
 static int glibc_argc;
 static char **glibc_argv;
+#endif
 static int valid(word, word, int);
 static int glibc_complete(void);
 
@@ -22,15 +27,31 @@ static word page_end(word bytes) {
     return (bytes + PAGE - 1) & ~(word)(PAGE - 1);
 }
 
+#ifdef BUNDLE
+static int select_program(slot id) {
+    if (id >= bundle_count || glibc_count > MAX_IMAGES) return 0;
+    active = &bundle_programs[id];
+    if (active->count < 2 || active->count > glibc_count || active->objects[1] != 1) return 0;
+    memset(images, 0, sizeof images);
+    memset(files, 0, sizeof files);
+    active_count = active->count;
+#else
 static int glibc_init(int argc, char **argv) {
     if (argc < 1 || argc > MAX_ARGS || glibc_count < 2 || glibc_count > MAX_IMAGES) return 0;
     for (int i = 1; i < argc; ++i)
         if (strlen(argv[i]) > 4095) return 0;
     glibc_argc = argc;
     glibc_argv = argv;
-    for (word i = 0; i < glibc_count; ++i) {
+    active_count = glibc_count;
+#endif
+    for (word i = 0; i < active_count; ++i) {
         struct mapped_image *m = &images[i];
-        const struct image_spec *s = &glibc_layout[i];
+        word index = i;
+#ifdef BUNDLE
+        index = active->objects[i];
+        if (index >= glibc_count) return 0;
+#endif
+        const struct image_spec *s = &glibc_layout[index];
         word text_bytes = (word)ash_text_end - (word)ash_text;
         word data_bytes = (word)ash_data_end - (word)ash_data;
         if (s->offset_rx % PAGE || s->offset_rw % PAGE || !s->relro || s->relro % PAGE ||
@@ -47,13 +68,32 @@ static int glibc_init(int argc, char **argv) {
         m->file_end = m->data + page_end(s->displacement + s->file_data);
         m->mem_end = m->data + s->displacement + s->mem_data;
         if (m->text % PAGE || m->data % PAGE || m->text_end >= m->data) return 0;
-        if (i && (m->text < images[i - 1].text_end || m->data < page_end(images[i - 1].mem_end))) return 0;
+        for (word k = 0; k < i; ++k) {
+            const struct mapped_image *prev = &images[k];
+            if ((m->text < prev->text_end && prev->text < m->text_end) ||
+                (m->data < page_end(prev->mem_end) && prev->data < page_end(m->mem_end))) return 0;
+        }
         m->required = HAVE_RX | HAVE_RW | (m->mem_end > m->file_end ? HAVE_BSS : 0);
         m->state = i < 2 ? m->required : 0;
     }
+#ifdef BUNDLE
+    if (active->begin >= active->end || active->end > images[0].spec->code_size ||
+        active->entry < active->begin || active->entry >= active->end) return 0;
+    session_code(images[0].text + active->begin, images[0].text + active->end);
+#endif
     return 1;
 }
 
+#ifdef BUNDLE
+static int active_range(word p, word n, int write_access) {
+    for (word i = 0; i < active_count; ++i) {
+        const struct mapped_image *m = &images[i];
+        if ((m->state & HAVE_RX) && !write_access && inside(p, n, m->text, m->spec->code_size)) return 1;
+        if ((m->state & HAVE_RW) && inside(p, n, m->data, m->mem_end - m->data)) return 1;
+    }
+    return 0;
+}
+#else
 static word *glibc_stack(unsigned char *top) {
     const char *env[] = {"HOME=/", "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C"};
     enum { ENVC = sizeof env / sizeof *env };
@@ -83,9 +123,11 @@ static word *glibc_stack(unsigned char *top) {
     return sp;
 }
 
+#endif
+
 static int glibc_readonly(word p, word n) {
     if (!n) return 0;
-    for (word i = 0; i < glibc_count; ++i) {
+    for (word i = 0; i < active_count; ++i) {
         const struct mapped_image *m = &images[i];
         if ((m->state & SEALED) && p < m->data + m->spec->relro &&
             (p >= m->data || n > m->data - p)) return 1;
@@ -104,11 +146,15 @@ static long glibc_stat(word dst, word id, const struct image_spec *spec) {
 }
 
 static long glibc_console_stat(const word *r) {
+#ifdef SESSION
+    return session_call(r);
+#else
     long rc = dispatch(r, valid, NULL, NULL);
     if (rc != -9) return rc;
     const word check[9] = {r[0], 1, [8] = 25};
     if (dispatch(check, valid, NULL, NULL) < 0) return -9;
     return glibc_stat(r[1], r[0], NULL);
+#endif
 }
 
 static int glibc_path(word address, const char *name) {
@@ -121,7 +167,7 @@ static int lookup_library(word address) {
     for (word j = 0; j < sizeof dirs / sizeof *dirs; ++j) {
         size_t n = strlen(dirs[j]);
         if (!valid(address, n, 0) || memcmp((const void *)address, dirs[j], n)) continue;
-        for (word i = 2; i < glibc_count; ++i)
+        for (word i = 2; i < active_count; ++i)
             if (glibc_path(address + n, images[i].spec->name)) return (int)i;
     }
     return -1;
@@ -178,7 +224,7 @@ static long image_op(struct library_fd *f, const word *r) {
 
 static int image_memory(const word *r, long *result) {
     word addr = r[0], length = r[1], prot = r[2];
-    for (word i = 0; i < glibc_count; ++i) {
+    for (word i = 0; i < active_count; ++i) {
         struct mapped_image *m = &images[i];
         if (r[8] == 226 && addr == m->data) {
             if (prot != 1 || length != m->spec->relro) *result = -13;
@@ -239,7 +285,7 @@ static int glibc_call(const word *r, long *result) {
 }
 
 static int glibc_complete(void) {
-    for (word i = 0; i < glibc_count; ++i)
+    for (word i = 0; i < active_count; ++i)
         if (!(images[i].state & SEALED)) return 0;
     for (word i = 0; i < MAX_IMAGES; ++i)
         if (files[i].image) return 0;

@@ -176,7 +176,7 @@ static long replace_directory(struct peer *s, long fd) {
     return rc;
 }
 
-static long match_file(const char *path, const unsigned char *expected, long length) {
+static long match_file(const char *path, const unsigned char *expected, long length, int program) {
     long rc;
     long fd = open_linux(CWD, path, 04000, 0);
     if (fd < 0) return fd;
@@ -186,7 +186,7 @@ static long match_file(const char *path, const unsigned char *expected, long len
     long size;
     memcpy(&mode, stat + 16, sizeof mode);
     memcpy(&size, stat + 48, sizeof size);
-    if (!rc && ((mode & 0170000) != 0100000 || !(mode & 0111))) rc = -13;
+    if (!rc && ((mode & 0170000) != 0100000 || (program && !(mode & 0111)))) rc = -13;
     if (!rc && size != length) rc = -8;
     static unsigned char part[SESSION_IO];
     for (long pos = 0; !rc && pos < size;) {
@@ -198,17 +198,61 @@ static long match_file(const char *path, const unsigned char *expected, long len
     return rc;
 }
 
+#ifdef BUNDLE
+static long verify_object(slot index, const char *path) {
+    if (index >= glibc_count) return -8;
+    const struct source *s = &bundle_files[index];
+    return match_file(path ? path : s->path, bundle_blob + s->offset, (long)s->size,
+                      path != NULL || index == 1);
+}
+
+static long executable(const char *path) {
+    static unsigned char verified[BUNDLE_LIMIT];
+    for (slot i = 0; i < bundle_count; ++i) {
+        const struct program *p = &bundle_programs[i];
+        if (p->count < 2 || p->count > glibc_count) return -8;
+        long code = verify_object(p->objects[0], path);
+        if (code == -8) continue;
+        if (code) return code;
+        for (slot j = 1; j < p->count; ++j) {
+            slot dependency = p->objects[j];
+            if (dependency >= glibc_count) return -8;
+            if (verified[dependency]) continue;
+            if (verify_object(dependency, NULL)) return -13;
+            verified[dependency] = 1;
+        }
+        return (long)i;
+    }
+    return -13;
+}
+
+static int verify_root(void) {
+    if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT ||
+        executable("/bin/sh")) return -1;
+    return 0;
+}
+#else
 static long executable(const char *path) {
 #ifndef LINXNU_ROOT
     long rc = call(48, CWD, (long)path, 1, 0, 0);
     if (rc) return rc;
 #endif
-    long result = match_file(path, elf, (long)end - (long)elf);
+    long result = match_file(path, elf, (long)end - (long)elf, 1);
 #ifdef LINXNU_ROOT
     if (result == -8) return -13;
 #endif
     return result;
 }
+
+#ifdef LINXNU_ROOT
+static int verify_root(void) {
+    extern const unsigned char loader[] __asm__("_session_loader");
+    extern const unsigned char loader_end[] __asm__("_session_loader_end");
+    return executable("/bin/sh") ||
+           match_file("/lib/ld-musl-aarch64.so.1", loader, (long)loader_end - (long)loader, 1);
+}
+#endif
+#endif
 
 static long translate_flags(slot flags) {
     return (long)((flags & ~0740000ul) | ((flags & 0140000) << 2) | ((flags & 0600000) >> 2));
@@ -376,15 +420,11 @@ static int serve_processes(int (*child)(int)) {
 int session_server(syscall_fn service, int (*child)(int)) {
     kernel = service;
 #ifdef LINXNU_ROOT
-    extern const unsigned char loader[] __asm__("_session_loader");
-    extern const unsigned char loader_end[] __asm__("_session_loader_end");
     long saved = open_linux(CWD, "/", DIRECTORY, 0);
     if (saved < 0) return -1;
     int result = -1;
     if (!single(51, (long)".")) {
-        if (!single(49, (long)"/") && !executable("/bin/sh") &&
-            !match_file("/lib/ld-musl-aarch64.so.1", loader, (long)loader_end - (long)loader))
-            result = serve_processes(child);
+        if (!single(49, (long)"/") && !verify_root()) result = serve_processes(child);
         if (single(50, saved) || single(51, (long)".") || single(49, (long)"/")) result = -1;
     }
     if (close_linux(saved)) result = -1;

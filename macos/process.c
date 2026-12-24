@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "session.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -18,14 +21,23 @@ struct handle {
     int fd, local, cloexec;
 };
 static int channel;
+static int suspended_parent = -1;
 static range_fn valid;
 static struct packet packet;
 static struct launch next;
 static struct handle files[SESSION_MAX];
 static struct action { slot fn, flags, restorer, mask; } child_action;
 static slot signal_mask;
+#ifdef BUNDLE
+static slot app_begin, app_end;
+void session_code(slot begin, slot end) {
+    app_begin = begin;
+    app_end = end;
+}
+#else
 extern unsigned char app_begin[] __asm__("_app_code_begin");
 extern unsigned char app_end[] __asm__("_app_code_end");
+#endif
 
 static long error_code(void) {
     switch (errno) {
@@ -131,15 +143,29 @@ static long execute(const slot *r) {
     error = capture_vector(r[2], 1);
     if (error) return error;
     long rc = rpc(221, CWD, 0, 0, len);
+#ifdef BUNDLE
+    if (rc < 0) return rc;
+    if ((slot)rc >= bundle_count) return -8;
+    next.program = (slot)rc;
+#else
     if (rc) return rc;
+#endif
     for (int i = 0; i < SESSION_MAX; ++i)
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};
+    if (suspended_parent >= 0) {
+        close(suspended_parent);
+        suspended_parent = -1;
+    }
     return LONG_MIN;
 }
 
 static long clone_process(const slot *r) {
-    if (r[1] || (r[0] != 17 && r[0] != 0x4111)) return -38;
+    int child_tid = r[0] == 0x1200011;
+    enum { SERVICE_SAVED = 688, GATE_SAVED = 16 };
+    int vfork_stack = r[0] == 0x4111 && r[1] == (slot)r + SERVICE_SAVED + GATE_SAVED;
+    if ((r[1] && !vfork_stack) || (r[0] != 17 && r[0] != 0x4111 && !child_tid)) return -38;
+    if (child_tid && (!valid(r[4], sizeof(int), 1) || r[4] % sizeof(int))) return -14;
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return error_code();
     packet.nr = 220;
@@ -150,14 +176,34 @@ static long clone_process(const slot *r) {
         close(pair[1]);
         return result;
     }
+    int barrier[2] = {-1, -1};
+    if (r[0] == 0x4111 && pipe(barrier)) {
+        result = error_code();
+        close(pair[1]);
+        return result;
+    }
     pid_t pid = fork();
     if (!pid) {
+        if (suspended_parent >= 0) close(suspended_parent);
+        if (barrier[0] >= 0) close(barrier[0]);
+        suspended_parent = barrier[1];
         close(channel);
         channel = pair[1];
+        if (child_tid) {
+            int tid = getpid();
+            memcpy((void *)r[4], &tid, sizeof tid);
+        }
         return 0;
     }
     result = pid < 0 ? error_code() : pid;
     close(pair[1]);
+    if (barrier[1] >= 0) {
+        close(barrier[1]);
+        unsigned char byte;
+        ssize_t n;
+        do n = read(barrier[0], &byte, 1); while (n < 0 && errno == EINTR);
+        close(barrier[0]);
+    }
     return result;
 }
 
@@ -389,8 +435,19 @@ long session_call(const slot *r) {
     case 88: return update_times(r);
     case 59: return new_pipe(x, y);
     case 73: return wait_input(r);
+    case 77: {
+        if (!allocated(x) || !allocated(y)) return -9;
+        if (x == y || !files[x].local || !files[y].local || r[3] & ~15ul) return -22;
+#ifdef __linux__
+        ssize_t n = tee(files[x].fd, files[y].fd, z, (unsigned)r[3]);
+        return n < 0 ? error_code() : n;
+#else
+        return -22;
+#endif
+    }
     case 96: case 172: case 178: return getpid();
     case 173: return getppid();
+    case 155: return x && x != (slot)getpid() ? -3 : getpgrp();
     case 133: return suspend_for_child(r);
     case 134: return child_signal(r);
     case 135: return mask_signals(r);

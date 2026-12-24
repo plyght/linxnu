@@ -2,7 +2,19 @@ from pathlib import Path
 
 ROOT = Path("build/arch")
 SIGNER = "68B3537F39A313B3E574D06777193F152BDBE6A6"
+SHELL = "core/bash-5.3.20-1-aarch64.pkg.tar.xz"
+FILESYSTEM = "core/filesystem-2025.10.12-1-any.pkg.tar.xz"
 PACKAGES = {
+    SHELL: (
+        "e660aa3506d29ba0284c97467712ca6cbcf261bb5bc5917e14c96462aad186d6",
+        "6e7462b2e4f5c70a33221e21f152b026f38dd1e2a73fbcac30da852c71a7688d",
+        ("usr/bin/bash", "bash",
+         "d120d580a7fa09f22742a9648b836c32cdd321d56b0fd622f18016b092ffa3a1"),
+    ),
+    FILESYSTEM: (
+        "228b63ef4a88501a68856231a19325a1ad31d92016a692d0a8be181edc70703f",
+        "6296ed0b98138a8e3859c4dbb9d679403908b2ab498fc2f9a9bcab2dea6dbb91",
+    ),
     "core/archlinuxarm-keyring-20240419-2-any.pkg.tar.xz": (
         "3cb36869edfe413672a6e932cc55d7f8386e1a9d3b38663cfb3bc6fe0d146e21",
         "ab95689f59593510ab044a127bf466f8aad0284f5c3d3755705aa91a8da28be7",

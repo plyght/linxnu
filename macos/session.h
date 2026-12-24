@@ -12,7 +12,26 @@ struct packet {
     slot nr, arg[5], size;
     unsigned char bytes[SESSION_IO];
 };
+#ifdef BUNDLE
+enum { BUNDLE_LIMIT = 32 };
+struct program {
+    slot count, entry, begin, end, objects[BUNDLE_LIMIT];
+};
+struct source {
+    slot offset, size;
+    char path[80];
+};
+extern const slot bundle_count __asm__("_bundle_count");
+extern const struct program bundle_programs[] __asm__("_bundle_programs");
+extern const struct source bundle_files[] __asm__("_bundle_files");
+extern const unsigned char bundle_blob[] __asm__("_bundle_blob");
+extern const slot glibc_count __asm__("_glibc_count");
+void session_code(slot, slot);
+#endif
 struct launch {
+#ifdef BUNDLE
+    slot program;
+#endif
     unsigned argc, envc;
     size_t used;
     size_t offsets[SESSION_ARGS];
