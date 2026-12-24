@@ -26,18 +26,52 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
-      - run: make distro-index glibc-index canvas wayland
+      - run: make distro-index glibc-index canvas wayland arch-index
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
           path: |
             build/distro-index.json
             build/glibc-index.json
+            build/arch-index.json
             build/canvas.s
             build/canvas.sha256
             build/wayland-index.json
             build/wayland.sha256
           retention-days: 1
+  linux-gles:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+      - name: Compare ARM64 Mesa rendering before and after import rebinding
+        run: make gpu-linux
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-gles
+          path: |
+            build/draw.s
+            build/draw.sha256
+          retention-days: 1
+  mac-gles:
+    runs-on: macos-15
+    needs: [linux-gles]
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-gles
+          path: build
+      - name: Compare Linux shaders and vertices on ANGLE Metal with Mesa
+        run: |
+          test "$(uname -m)" = arm64
+          make gpu-mac
   ash:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -222,6 +256,9 @@ jobs:
       - name: Run Debian ld.so, glibc and five Debian programs
         if: success() || failure()
         run: make mac-glibc
+      - name: Run four Arch Linux ARM programs with their packaged libraries
+        if: success() || failure()
+        run: make mac-arch
       - name: Test Linux child processes, pipes and shared files
         if: success() || failure()
         run: make mac-session
@@ -255,4 +292,4 @@ jobs:
       - name: Repeat the hosted tests on ARM Linux and check the filesystems offline
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs ARM_RUN= CC=gcc
+          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch ARM_RUN= CC=gcc

@@ -32,7 +32,9 @@ static int inside(word p, word n, word base, word length) {
 
 #ifdef DISTRO
 #include "distro.h"
-#ifdef GLIBC
+#ifdef PLAN
+#include "../loader/runtime.h"
+#elif defined(GLIBC)
 #include "glibc.h"
 #endif
 #endif

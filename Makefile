@@ -262,3 +262,32 @@ arm-root: build/ref-root.o build/root-index.json
 	python3 -B tools/roots.py build/roots/ref.s --linux
 	$(ARM_CC) -DLINXNU_ROOT $(ARM_SESSION) $(MAC_VOLUME) build/roots/ref.s build/ref-root.o $(ARM_DELTAS) -o build/ref-root
 	python3 -B tests/root.py $(ARM_RUN) build/ref-root
+
+ARCH_PROGRAMS = dash cat lua gawk
+ARCH_FLAGS = -DDISTRO -DGLIBC -DPLAN
+.PHONY: arch-index mac-arch arm-arch
+arch-index: | build
+	python3 -B loader/fetch.py
+	python3 -B loader/plan.py --index build/arch-index.json
+mac-arch: build/arch-index.json
+	python3 -B loader/fetch.py
+	@set -e; for name in $(ARCH_PROGRAMS); do \
+		python3 -B loader/plan.py "$$name" "build/arch-$$name.s"; \
+		$(MAC_CC) $(ARCH_FLAGS) $(MAC_SH) "build/arch-$$name.s" build/kernel.s -o "build/arch-$$name"; \
+	done
+	python3 -B tests/loader.py
+arm-arch: build/ref-kernel.o build/arch-index.json
+	python3 -B loader/fetch.py
+	@set -e; for name in $(ARCH_PROGRAMS); do \
+		python3 -B loader/plan.py "$$name" "build/ref-arch-$$name.s" --linux > "build/ref-arch-$$name.log"; \
+		$(ARM_CC) $(ARCH_FLAGS) $(MAC_SH) "build/ref-arch-$$name.s" $(ARM_KERNEL) $$(tail -1 "build/ref-arch-$$name.log") -o "build/arch-$$name"; \
+	done
+	python3 -B tests/loader.py $(ARM_RUN)
+
+.PHONY: gpu-linux gpu-mac
+gpu-linux:
+	sh gpu/build.sh
+gpu-mac:
+	python3 -B gpu/angle.py
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include gpu/bind.c gpu/metal.m build/draw.s -framework Foundation -framework IOSurface -framework Metal -o build/gles-metal
+	python3 -B tests/gpu.py metal build/draw.sha256 build/gles-metal

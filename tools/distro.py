@@ -51,6 +51,13 @@ def stack_add(op):
 
 
 def register_fields(op):
+    if (op & 0x7c000000 == 0x34000000 or op & 0x1f800000 == 0x12800000 or
+            op & 0x1f000000 == 0x10000000 or op & ~31 in (0xd53bd040, 0xd51bd040)):
+        return (0,)
+    if op & 0x1f800000 in (0x13000000, 0x12000000) or op & 0x1f000000 == 0x11000000:
+        return (0, 5)
+    if op & 0x3a000000 == 0x28000000:
+        return (0, 5, 10)
     if op & 0x3f000000 == 0x39000000:
         return (0, 5)
     if op & 0x3f200c00 == 0x38200800:
@@ -178,7 +185,7 @@ class Image:
                         self.fix(pos + 8, item[4])
                 elif name.startswith(".rela"):
                     kind = item[1] & 0xffffffff
-                    require(kind in (257, 1025, 1026, 1027, 1030, 1032), "unsupported RELA")
+                    require(kind in (257, 1025, 1026, 1027, 1030, 1031, 1032), "unsupported RELA")
                     if kind == 1027:
                         self.fix(pos + 16, item[2])
                     self.fix(pos, item[0])
@@ -266,7 +273,14 @@ class Image:
     def instruction(self, pc, op, shadow):
         if pc in shadow:
             self.stats["x18"] += 1
-            self.adapt_site(pc, self.shadow(pc, op))
+            if op & ~31 in (0xd53bd040, 0xd51bd040):
+                self.stats["tls"] += 1
+                src, dst = ("Ltls", "Lshadow") if op & ~31 == 0xd53bd040 else ("Lshadow", "Ltls")
+                self.adapt_site(pc, ["stp x9,x10,[sp,#-16]!", self.page(9, src),
+                                     f"ldr x10,[x9,{self.low(src)}]", self.page(9, dst),
+                                     f"str x10,[x9,{self.low(dst)}]", "ldp x9,x10,[sp],#16"])
+            else:
+                self.adapt_site(pc, self.shadow(pc, op))
         elif op & 0xffe0001f == 0xd4000001:
             require(op == 0xd4000001, "unknown SVC")
             self.stats["syscalls"] += 1
@@ -286,7 +300,7 @@ class Image:
         elif op & 0x1f000000 == 0x10000000:
             dest = address(pc, op)
             if self.base <= dest < self.end:
-                require(op >> 31, "unsupported data ADR")
+                require(not dest % 4096, "unaligned data ADR")
                 self.refs[pc] = (4, self.page(op & 31, self.data, dest - self.base))
                 self.stats["pages"] += 1
             else:

@@ -9,10 +9,12 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 | Experiment | What runs | Evidence |
 | --- | --- | --- |
 | Linux packages | The build adapts two Alpine ARM64 shells with musl and five Debian ARM64 programs with glibc. | [Alpine](tests/distro.py) and [Debian](tests/glibc.py) |
+| Arch Linux ARM | A dependency scan follows the interpreter and linked libraries of dash, GNU cat, Lua and GNU awk. | [Loader](loader/plan.py) and [tests](tests/loader.py) |
 | Linux processes | One BusyBox image supports shell child processes, command pipelines, scripts and shared Linux files. | [Process tests](tests/session.py) |
 | Linux root | The Alpine ARM64 release supplies the shell, interpreter, commands and files on a read-only ext4 or Btrfs test image. | [Root discovery](lab/root.c) and [end-to-end tests](tests/root.py) |
 | Persistence | A separate test writes an unlinked disposable file and reads it after shutdown and restart. | [Durability tests](tests/durability.py) |
 | Wayland | A packaged ARM64 Weston client connects over a private socket, negotiates xdg-shell and shares buffers with the window. | [Server](wayland/server.c) and [pixel tests](tests/wayland.py) |
+| OpenGL ES | A Linux ARM64 module draws offscreen using EGL and GLES. The Mac test targets ANGLE’s Metal backend and checks the pixels against Mesa. | [Rendering](gpu/draw.c) and [comparison](tests/gpu.py) |
 | Graphics client | A Linux drawing client responds to input and renders into shared memory. | [Client](graphics/canvas.c) and [frame comparison](tests/canvas.py) |
 | Mac shell | A separate ARM64 build of BusyBox ash runs as part of a native process. Its Linux file operations use LKL. | [Build adapter](tools/ash.py) and [shell regression](tests/native_shell.py) |
 | Read-only storage | Linux reads ext4 and Btrfs on demand, including a partition inside a GPT image. | [Block driver](linux/volume.c) and [read-only tests](tests/volumes.py) |
@@ -26,7 +28,7 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 The Mac path lets XNU schedule normal threads. A separate lab in this repository tests equal authority over transferable resources. Neither uses a custom hypervisor.
 
-On x86 Linux, the board tests use QEMU software emulation with EL2 disabled. Package and graphics checks can use qemu-user as an ARM64 development reference. In the peer test each image installs its own exception vectors and translation tables. The macOS test uses neither QEMU nor a VM. A supported XNU-to-Linux CPU handoff remains unresolved. There is no general Linux SMP support, process loader, desktop session, physical root, GPU command bridge or load-based resource allocation. No benchmark here estimates M5 performance.
+On x86 Linux, the board tests use QEMU software emulation with EL2 disabled. Package and graphics checks can use qemu-user as an ARM64 development reference. In the peer test each image installs its own exception vectors and translation tables. The macOS test uses neither QEMU nor a VM. A supported XNU-to-Linux CPU handoff remains unresolved. There is no general Linux SMP support, process loader, desktop session, physical root, general GPU support or load-based resource allocation. No benchmark here estimates M5 performance.
 
 Read the [feasibility study and engineering plan](docs/architecture.md) for the host, Aurora driver reuse, partition integrity and performance criteria. The [Blood assessment](docs/blood.md) includes a working C comparison and a bounded display buffer test.
 
@@ -105,6 +107,8 @@ The [host](macos/storage.c) accepts an inherited, locked read-only descriptor fo
 
 [Tests](tests/volumes.py) exercise whole filesystem images and partitions on 512-byte and 4096-byte logical sectors. The 16 MiB ext4 sample uses an internal journal. The 128 MiB single-device Btrfs sample has an `@` subvolume, 4 KiB sectors, 16 KiB nodes and a Zstd-compressed marker. Both mounts disable replay. Tests check nested reads, denied writes and the entire image digest after unmount. Hashing and partition construction happen in the test harness.
 
+For the [Alpine root test](tests/root.py), run `make linux-root` and `make build/root.s root-index root-images` on Linux. On macOS, use `make mac-root` with the resulting assembly, index and image recipes from the `root-data` artifact. Linux uses `make arm-root`. The test selects one Linux root within the virtual filesystem of the library. It never changes the host’s root directory.
+
 The write test uses a separate build. On Linux run `make linux-durability` then `make build/durability.s`. With this assembly, the distro index and fixtures in `build`, run `make mac-durability` on Apple silicon. [The harness](tests/durability.py) creates a temporary file, unlinks it, then passes its descriptor to two successive Linux sessions. It verifies a shell append and a 65,537-byte binary file after unmount, checks that the source is unchanged and runs external filesystem checks where installed. The regular build has no write callback. The test build rejects linked files, device nodes, partitions and unexpected layouts.
 
 These are trusted, generated inputs. Filesystem checks are intentionally narrow. Device ownership, encryption, other subvolume layouts, physical writes and crash recovery on a real Mac are unresolved. The advisory file lock is sufficient only for the cooperating test processes.
@@ -117,11 +121,15 @@ With the corresponding artifacts in `build`, `make mac-distro-storage` fetches t
 
 `make glibc-index` on Linux prepares a second index for the Debian packages. The Mac job uses `make mac-glibc` to test their loader, `true`, `cat`, `echo`, `uname` and `dash`. Only the prelinked libc mapping sequence for those packages is implemented.
 
+`make arch-index` on Linux scans the signed Arch Linux ARM packages with GNU objdump. `make mac-arch` and `make arm-arch` use the same index and pinned packages. Both hosts need GnuPG and Python with XZ support. [These tests](tests/loader.py) exercise up to eight ELF objects together, including glibc, libm, libedit, ncurses, GMP and MPFR across the four programs. A package update requires new pins and a new index.
+
 `make mac-session` tests the separate process runtime on Apple silicon with the Alpine index, kernel and storage assembly, and sample filesystems. To run a pipeline manually after that test, use `printf 'seq 1 50000 | grep 7 | wc -l\n' | build/session`. Expect `17195`. This program supports only the trusted BusyBox image, its applets and compatible shell scripts. It has no host filesystem path passthrough. The test checks shared file offsets, directory changes, child exit status, background wait and pipelines. See the [process implementation](macos/process.c) and [filesystem service](macos/vfs.c).
 
 `make mac-canvas` runs the graphics client in an ARM64 Mac process. The Linux client uses the CPU for drawing. On the Mac it writes directly into a shared IOSurface. The test checks the pixels against every Linux reference frame. It also checks Metal texture transfer when the runner provides a Metal device. `./build/canvas-window --canvas` opens the interactive version. Drag to draw, use 1 through 5 for colors, square brackets for brush size, Z to undo, C to clear and Esc to close. The test covers neither Linux GPU rendering nor a complete Wayland compositor.
 
 `make wayland` on Linux checks the private Wayland server, runs the original ARM64 Alpine `weston-simple-shm` with libwayland-client, libffi and musl, and records three frame hashes. With the matching kernel assembly, Wayland index and hashes, run `make mac-wayland` on Apple silicon to compare the adapted client against that reference. The Mac reads the IOSurface and checks a Metal copy if a device is available. Run `build/wayland-window` for fullscreen display. Press Q or Esc to close. This handles a single CPU-rendered xdg-shell client. Niri, Pond, multi-window input, accelerated Linux drawing and physical panel timing remain unverified.
+
+`make gpu-linux` runs a [GLES program](gpu/draw.c) on ARM64 Linux with Mesa. The build checks every import and the original instruction bytes, then compares the rebound code against Mesa and an independent pixel calculation. `make gpu-mac` uses the resulting assembly and pixel hashes. It checks a pinned ANGLE package and its Apple signatures, binds the same program to EGL and GLES, and requests hardware Metal rendering to an IOSurface. A machine without a Metal device reports a skip. This test runs offscreen, separately from the Wayland window.
 
 The Linux cross-check can also run locally after producing the kernel, storage and durability assembly, fixtures, package indexes and Wayland frame hashes. Use `make arm-programs` on an x86 Linux development host with the AArch64 cross compiler, static libc and qemu-user. CI uses an ARM Linux runner with `ARM_RUN= CC=gcc` to test without emulation. Its offline checks use `e2fsck` and `btrfs check` on the unlinked temporary files.
 
