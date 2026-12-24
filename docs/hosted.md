@@ -28,6 +28,12 @@ The test program now uses that exact leaf pattern for getpid and checks live con
 
 This works for one trusted program with a known stack frame. General programs also need thread-local storage, full register conventions, process creation, signals, memory mappings and often a dynamic loader. LKL and the fixture share one address space. The wrapper provides no isolation from untrusted code. It cannot load arbitrary ELF programs or start Pond.
 
+The Mac shell test extends the same idea to a separate build of BusyBox ash. The original Debian executable uses fixed Linux addresses and stays in the ARM board lab. [The shell recipe](../tools/build-ash.sh) builds BusyBox 1.37.0 from upstream sources with musl 1.2.5 and LLVM compiler-rt 19.1.7 arithmetic routines. It asks the compiler to reserve x18 and produce position-independent code, retains linker metadata, and checks for accidental use of x18. The generated shell assembly travels with those three source archives in the short-lived CI artifact.
+
+[The build adapter](../tools/ash.py) accepts that static shell layout. It resolves addresses for the Darwin linker, routes Linux system calls to ordinary functions and gives the single Linux thread its own thread pointer in data memory. The [entry code](../macos/ash_entry.S) saves the outer application context, switches to a separate stack and restores the caller when ash exits. The Mac never runs the Linux kernel at EL1. There is no runtime code generation or writable executable memory.
+
+[The shell process](../macos/shell.c) provides a 4 MiB stack and up to 16 MiB of anonymous mappings. Standard input and output go to the terminal. Flat file names use LKL ramfs, with no host path forwarding. Commands can use shell builtins, redirection and sourced scripts. Threads, child processes, signal delivery, job control, external applications and pipes are unsupported. This is one trusted program in the same address space as LKL. A bug could crash the Mac process. Treat scripts as trusted code.
+
 ## Existing approaches worth comparing
 
 [elfuse](https://github.com/sysprog21/elfuse) and [mSL/NABI](https://github.com/mslxnu/native_abi) already use Apple's Hypervisor framework to run Linux programs with syscall translation. [vee](https://github.com/Benehiko/vee) documents a full VM approach with [graphics acceleration on macOS](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md). These are project descriptions. No independent performance or compatibility measurements were made here.

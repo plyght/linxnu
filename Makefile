@@ -99,4 +99,17 @@ terminal: verify-image build/terminal.elf
 shell: build/terminal.elf
 	python3 tests/terminal.py --interactive
 
+build/ash/ash.elf: tools/build-ash.sh | build
+	bash tools/build-ash.sh build/ash
+build/ash.s: build/ash/ash.elf tools/ash.py
+	python3 tools/ash.py $< $@
+
+.PHONY: mac-shell
+mac-shell: | build
+	xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror macos/shell.c macos/ash_entry.S build/ash.s build/kernel.s -o build/native-shell
+	otool -L build/native-shell > build/native-libraries.txt
+	cat build/native-libraries.txt
+	! grep -E '(Hypervisor|Virtualization)\.framework' build/native-libraries.txt
+	python3 tests/native_shell.py build/native-shell
+
 include tools/quality.mk

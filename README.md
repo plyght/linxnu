@@ -8,7 +8,8 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 | Experiment | What runs | Evidence |
 | --- | --- | --- |
-| BusyBox shell | The ARM board runs an unchanged Debian arm64 BusyBox executable at EL0. The shell can run builtins and source scripts from Linux ramfs. | [Loader](lab/image.c) and [shell tests](tests/terminal.py) |
+| Mac shell | A separate ARM64 build of BusyBox ash runs as part of a native process. Its Linux file operations use LKL. | [Build adapter](tools/ash.py) and [shell regression](tests/native_shell.py) |
+| Board shell | The ARM board runs an unchanged Debian arm64 BusyBox executable at EL0. The shell can run builtins and source scripts from Linux ramfs. | [Loader](lab/image.c) and [shell tests](tests/terminal.py) |
 | Peer CPU and page handoff | Two EL1 images with separate Linux instances exchange an emulated ARM CPU and one 16 KiB page. Both can refuse. The two injected stalls leave the resources unavailable. | [Board tests](tests/peers.py) |
 | Native peer protocol | Two Mac processes negotiate use of a shared scratch page while XNU retains scheduling control. | [Mac test](macos/peers.c) |
 | ARM64 EL1 lab | A freestanding test host and Linux 6.18 LKL at EL1. A static ARM64 ELF at EL0 calls Linux, checks errors and creates, writes, reads and removes a file in Linux ramfs. | [Boot test](https://github.com/plyght/linxnu/actions/runs/51486928605/job/159112964529) |
@@ -48,7 +49,7 @@ exit
 
 Expect `answer=51`. The executable runs one shell using its own ARM64 instructions and Linux syscall sites. The [board adapter](lab/terminal.c) manages memory, serial input and exit. The [I/O code](core/stream.c) copies bounded data into Linux and tracks up to 64 descriptors. Use simple filenames in the root directory. Every boot starts with empty scratch storage. External programs, fork, pipes, a dynamic loader, signals and persistent storage are unavailable. Unsupported syscalls return errors. Use only trusted test input. The initial stack has deterministic test bytes for AT_RANDOM.
 
-`make quality terminal` runs the Linux checks after the kernel build. On an Apple silicon runner, `make quality verify-image` checks the Mac code and compares both loaded BusyBox segments against the package in ordinary data memory. BusyBox itself runs only on the simulated board. The Mac smoke test exercises the same redirection code against Linux ramfs. With Blood installed, `make blood-quality` runs the optional language checks.
+`make quality terminal` runs the Linux checks after the kernel build. On an Apple silicon runner, `make quality verify-image` checks the Mac code and compares both loaded BusyBox segments against the package in ordinary data memory. Only the simulated board executes that exact Debian file. The Mac smoke test exercises the same redirection code against Linux ramfs. With Blood installed, `make blood-quality` runs the optional language checks.
 
 ## Run the Mac experiment
 
@@ -62,6 +63,15 @@ make mac-peers
 make mac-display
 ./build/display
 ```
+
+For a command line on the Mac, also download `shell-assembly` from the **same** run into `build`, or generate `build/ash.s` with `make build/ash.s` on the Linux build machine. Run the following from the checkout.
+
+```sh
+make mac-shell
+./build/native-shell
+```
+
+Wait for the ready message. Run the shell example above, ending with `exit`. The shell reads from standard input with no prompt. It has its own empty RAM filesystem on each launch. Only enter trusted commands. The [Mac shell design](docs/hosted.md) uses a purpose-built BusyBox test executable. It cannot run an installed distribution or arbitrary external programs.
 
 The smoke test exits after Linux shuts down. The console window remains open for inspection. Press Q or Esc to close. The display requires a Metal device. The Linux message about an unavailable initial console is expected because LKL has no real tty here. This trusted test build has no Linux kernel memory protection. Do not load untrusted code, run with sudo, supply a partition or use the lab image as a boot kernel.
 

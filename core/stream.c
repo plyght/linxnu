@@ -46,7 +46,7 @@ static long file_at(const word *r, int (*valid)(word, word, int)) {
             if (!length || (path[start] == '.' && (length == 1 ||
                 (length == 2 && path[start + 1] == '.')))) return -13;
             if (r[8] == 35) return r[2] ? -22 : invoke(35, -100, (word)path, 0, 0);
-            if (r[2] & ~(word)(3 | 64 | 128 | 512 | 1024 | 040000 | 02000000)) return -22;
+            if (r[2] & ~(word)(3 | 64 | 128 | 512 | 1024 | 0400000 | 02000000)) return -22;
             word dst = 0;
             while (dst < LIMIT && slots[dst]) ++dst;
             if (dst == LIMIT) return -24;
@@ -61,9 +61,12 @@ static long file_at(const word *r, int (*valid)(word, word, int)) {
     return -36;
 }
 
-long stream_call(const word *r, int (*valid)(word, word, int), long (*input)(unsigned char *)) {
+long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsigned char *),
+                void (*send)(int, const char *, int)) {
     word nr = r[8], x = r[0], y = r[1], z = r[2];
     unsigned char buf[CAP];
+    if (nr == 96) return invoke(172, 0, 0, 0, 0);
+    if (nr >= 172 && nr <= 178) return invoke(nr, 0, 0, 0, 0);
     if (nr == 35 || nr == 56) return file_at(r, valid);
     if (nr == 17 || nr == 160 || nr == 113) {
         word dst = nr == 113 ? y : x;
@@ -117,7 +120,8 @@ long stream_call(const word *r, int (*valid)(word, word, int), long (*input)(uns
             if (source == INPUT) return -9;
             for (word i = 0; i < n; ++i) buf[i] = ((const unsigned char *)y)[i];
             if (source > 0) return invoke(64, source - 1, (word)buf, n, 0);
-            console((const char *)buf, n);
+            if (send) send(source == ERROR ? 2 : 1, (const char *)buf, n);
+            else console((const char *)buf, n);
             return n;
         }
         if (source == OUTPUT || source == ERROR) return -9;
@@ -129,4 +133,8 @@ long stream_call(const word *r, int (*valid)(word, word, int), long (*input)(uns
     }
     default: return -38;
     }
+}
+
+long stream_call(const word *r, int (*valid)(word, word, int), long (*input)(unsigned char *)) {
+    return shell_call(r, valid, input, 0);
 }

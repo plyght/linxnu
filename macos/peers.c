@@ -30,7 +30,8 @@ static unsigned long long now(void) {
 static void output(const char *s,int n) {
     if (n>0) fwrite(s,1,(size_t)n,stderr);
 }
-static int exercise(linux_uname_fn linux_uname) {
+static int exercise(linux_uname_fn linux_uname, service_fn service) {
+    (void)service;
     unsigned grants=0, visits=0, refusals=0;
     // The first request in each direction arrives while the current peer
     // still has work. It declines, uses the page, then allows the retry.

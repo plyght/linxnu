@@ -17,6 +17,24 @@ jobs:
           sh tools/xnu-audit.sh
           xcrun clang -arch arm64e -ffreestanding -O2 -Wall -Werror -c core/peer.c -o build/peer-mac.o
           file build/gate-mac.o
+  ash:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - run: make build/ash.s
+      - uses: actions/upload-artifact@v6
+        with:
+          name: shell-assembly
+          path: |
+            build/ash.s
+            build/ash/busybox.tar.bz2
+            build/ash/musl.tar.gz
+            build/ash/rt.tar.xz
+          retention-days: 1
   el1:
     runs-on: ubuntu-24.04
     env:
@@ -36,7 +54,7 @@ jobs:
           path: build/kernel.s
           retention-days: 1
   darwin-smoke:
-    needs: el1
+    needs: [el1, ash]
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -47,6 +65,10 @@ jobs:
         with:
           name: darwin-assembly
           path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: shell-assembly
+          path: build
       - name: Link and run the hosted Linux kernel in a normal arm64 test process
         run: |
           test "$(uname -m)" = arm64
@@ -54,3 +76,4 @@ jobs:
           python3 -c "import subprocess; subprocess.run(['build/smoke'], check=True, timeout=45)"
           make mac-display
           make mac-peers
+          make mac-shell

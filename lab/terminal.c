@@ -63,11 +63,6 @@ static long protect(word p, word n, word flags) {
     return 0;
 }
 
-static long kernel(word nr, word x, word y, word z, word w) {
-    long args[] = {x, y, z, w, 0, 0};
-    return lkl_syscall(nr, args);
-}
-
 static long receive(unsigned char *dst) {
     while (uart[6] & 16) {}
     if (!dst) return 1;
@@ -81,11 +76,9 @@ static long service(word *r) {
     word x = r[0], y = r[1], z = r[2];
     switch (r[8]) {
     case 17: case 23: case 24: case 25: case 29: case 35: case 56: case 57:
-    case 62: case 63: case 64: case 73: case 113: case 160:
-        return stream_call(r, valid, receive);
-    case 96: return kernel(172, 0, 0, 0, 0);
+    case 62: case 63: case 64: case 73: case 96: case 113: case 160:
     case 172: case 173: case 174: case 175: case 176: case 177: case 178:
-        return kernel(r[8], 0, 0, 0, 0);
+        return stream_call(r, valid, receive);
     case 214: return change_brk(x);
     case 226: return protect(x, y, z);
     default: return -38;

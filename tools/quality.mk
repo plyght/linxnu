@@ -8,11 +8,12 @@ format-check:
 
 lint:
 	bash -n tools/build-linux.sh
-	@set -e; for script in $(filter-out tools/build-linux.sh,$(wildcard tools/*.sh)); do sh -n "$$script"; done
+	bash -n tools/build-ash.sh
+	@set -e; for script in $(filter-out tools/build-linux.sh tools/build-ash.sh,$(wildcard tools/*.sh)); do sh -n "$$script"; done
 	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py
 
 typecheck:
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
 quality: format-check lint typecheck check
