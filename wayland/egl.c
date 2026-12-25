@@ -3,6 +3,9 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#ifdef __APPLE__
+#include <GLES2/gl2ext.h>
+#endif
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -65,7 +68,7 @@ static struct connection {
     EGLDisplay native;
     EGLSurface surface;
     int width, height, fd, busy, failed;
-    unsigned frames, platform_display, platform_window;
+    unsigned frames, platform_display, platform_window, fallback;
     void *pixels;
     unsigned char *rgba;
 } w;
@@ -609,6 +612,76 @@ static EGLSurface create_pixmap(EGLDisplay dpy, EGLConfig config, void *pixmap, 
     return EGL_NO_SURFACE;
 }
 
+#ifdef __APPLE__
+static PFNGLBLITFRAMEBUFFERANGLEPROC native_blit;
+static PFNGLTEXSUBIMAGE3DOESPROC native_subimage;
+static PFNGLCOMPRESSEDTEXSUBIMAGE3DOESPROC native_compressed;
+static PFNGLCOPYIMAGESUBDATAOESPROC native_copy;
+
+union linux_slot { uint64_t word; GLint i; GLenum u; };
+
+static void blit(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                 union linux_slot mask, GLenum filter) {
+    native_blit(sx0,sy0,sx1,sy1,dx0,dy0,dx1,dy1,mask.u,filter);
+}
+
+static void subimage(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width, GLsizei height,
+                     GLsizei depth, union linux_slot format, GLenum type, const void *pixels) {
+    native_subimage(target,level,x,y,z,width,height,depth,format.u,type,pixels);
+}
+
+static void compressed(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width, GLsizei height,
+                       GLsizei depth, union linux_slot format, GLsizei size, const void *data) {
+    native_compressed(target,level,x,y,z,width,height,depth,format.u,size,data);
+}
+
+static void copy_image(GLuint src, GLenum source, GLint level, GLint sx, GLint sy, GLint sz, GLuint dst, GLenum dest,
+                       union linux_slot dstlevel, union linux_slot dx, union linux_slot dy, union linux_slot dz,
+                       union linux_slot width, union linux_slot height, GLsizei depth) {
+    native_copy(src,source,level,sx,sy,sz,dst,dest,dstlevel.i,dx.i,dy.i,dz.i,width.i,height.i,depth);
+}
+#endif
+
+#if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
+static PFNGLSHADERSOURCEPROC native_shader;
+
+static int external_texture(void) {
+    const char *list = (const char *)gl_string(GL_EXTENSIONS);
+    static const char name[] = "GL_OES_EGL_image_external";
+    if (!list) return 0;
+    while (*list) {
+        size_t n = strcspn(list," ");
+        if (n == sizeof name-1 && !memcmp(list,name,n)) return 1;
+        list += n;
+        while (*list == ' ') ++list;
+    }
+    return 0;
+}
+
+static void shader_source(GLuint shader, GLsizei count, const GLchar *const *source, const GLint *length) {
+    static const char prefix[] = "#version 100\n\n#define EXTERNAL\n";
+    static const char debug[] = "#define DEBUG_FLAGS\n";
+    static const char branch[] = "\n\n#if defined(EXTERNAL)\n#extension GL_OES_EGL_image_external : require\n#endif\n"
+                                 "\nprecision highp float;\n#if defined(EXTERNAL)\nuniform samplerExternalOES tex;\n"
+                                 "#else\nuniform sampler2D tex;\n#endif\n";
+    if (count == 1 && source && *source && length && *length >= (GLint)(sizeof prefix-1) &&
+        !memcmp(*source,prefix,sizeof prefix-1)) {
+        const GLchar *body = *source+sizeof prefix-1;
+        size_t remaining = (size_t)*length-(sizeof prefix-1);
+        size_t flags = remaining >= sizeof debug-1 && !memcmp(body,debug,sizeof debug-1) ? sizeof debug-1 : 0;
+        if (remaining-flags >= sizeof branch-1 && !memcmp(body+flags,branch,sizeof branch-1) &&
+            !external_texture()) {
+            const GLchar *parts[] = {*source,body};
+            const GLint sizes[] = {sizeof "#version 100\n\n"-1,(GLint)remaining};
+            if (!w.fallback++) fprintf(stderr,"Wayland GLES using sampler2D without GL_OES_EGL_image_external\n");
+            native_shader(shader,2,parts,sizes);
+            return;
+        }
+    }
+    native_shader(shader,count,source,length);
+}
+#endif
+
 static __eglMustCastToProperFunctionPointerType lookup(const char *name) {
     return lx_egl_resolve(name);
 }
@@ -643,12 +716,21 @@ void *lx_egl_resolve(const char *name) {
         if (address) return address;
         return native_proc(name);
     }
+#ifdef __APPLE__
+    if (!strcmp(name,"glBlitFramebuffer")) return native_blit ? blit : NULL;
+    if (!strcmp(name,"glTexSubImage3D")) return native_subimage ? subimage : NULL;
+    if (!strcmp(name,"glCompressedTexSubImage3D")) return native_compressed ? compressed : NULL;
+    if (!strcmp(name,"glCopyImageSubData")) return native_copy ? copy_image : NULL;
+#endif
+#if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
+    if (!strcmp(name,"glShaderSource")) return native_shader ? shader_source : NULL;
+#endif
     if (!strncmp(name,"gl",2) && name[2]>='A' && name[2]<='Z' && name[2]!='X')
         return native_proc(name);
     return NULL;
 }
 
-#ifndef PACKAGED_WAYLAND
+#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT)
 extern void *imports[64] __asm__("_lx_imports");
 extern const char names[] __asm__("_lx_names");
 extern const uint32_t count __asm__("_lx_count");
@@ -672,6 +754,15 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     gl_string = dlsym(lib.gles,"glGetString");
     gl_error = dlsym(lib.gles,"glGetError");
     finish = dlsym(lib.gles,"glFinish");
+#ifdef __APPLE__
+    native_blit = dlsym(lib.gles,"glBlitFramebuffer");
+    native_subimage = dlsym(lib.gles,"glTexSubImage3D");
+    native_compressed = dlsym(lib.gles,"glCompressedTexSubImage3D");
+    native_copy = dlsym(lib.gles,"glCopyImageSubData");
+#endif
+#if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
+    native_shader = dlsym(lib.gles,"glShaderSource");
+#endif
     make_current = dlsym(lib.egl,"eglMakeCurrent");
     get_context = dlsym(lib.egl,"eglGetCurrentContext");
     query_surface = dlsym(lib.egl,"eglQuerySurface");
@@ -686,7 +777,7 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
            read_pixels && gl_string && gl_error && finish;
 }
 
-#ifndef PACKAGED_WAYLAND
+#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT)
 int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
     if (!lx_egl_open(lib,platform,pbuffer) || !lx_bind(lib,display,NULL)) return 0;
     const char *name=names;

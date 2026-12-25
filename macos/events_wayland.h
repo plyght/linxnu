@@ -1,0 +1,513 @@
+enum {
+    PAGE_SIZE_GUEST = 16384, MAX_BUFFER = 128 << 20, BACKING_LIMIT = 256 << 20,
+    MAX_MAPS = 128, MAX_RIGHTS = 16, MAX_TICKETS = 64, MAP_LIMIT = 512 << 20
+};
+
+struct mapped_file {
+    struct object *owner;
+    word base, span, start, length;
+    int access, shared;
+};
+
+struct linux_message {
+    word name;
+    uint32_t name_length, reserved;
+    word vec, count, control, bytes;
+    uint32_t flags, pad;
+};
+
+struct linux_ancillary {
+    word length;
+    int level, type;
+};
+
+struct rights {
+    int count, fd[MAX_RIGHTS];
+    word token[MAX_RIGHTS];
+};
+
+union control_buffer {
+    struct cmsghdr header;
+    unsigned char data[CMSG_SPACE(MAX_RIGHTS * sizeof(int))];
+};
+
+_Static_assert(sizeof(struct linux_message) == 56 && sizeof(struct linux_ancillary) == 16,
+               "AArch64 message");
+
+static struct mapped_file maps[MAX_MAPS];
+static word backing_bytes, mapped_bytes;
+static int keymap = -1, connected;
+static int tickets[MAX_TICKETS], ticket_count;
+static pthread_mutex_t ticket_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void display_reset(void) {
+    for (int i = 0; i < MAX_MAPS; ++i)
+        if (maps[i].owner) munmap((void *)maps[i].base, maps[i].span);
+    memset(maps, 0, sizeof maps);
+    backing_bytes = mapped_bytes = 0;
+    if (keymap >= 0) close(keymap);
+    keymap = -1;
+    connected = 0;
+    pthread_mutex_lock(&ticket_lock);
+    while (ticket_count) close(tickets[--ticket_count]);
+    pthread_mutex_unlock(&ticket_lock);
+}
+
+static int anonymous_file(int fd, struct stat *st) {
+    return !fstat(fd, st) && S_ISREG(st->st_mode) && !st->st_nlink &&
+           st->st_uid == geteuid() && st->st_size >= 0 && st->st_size <= MAX_BUFFER;
+}
+
+static int same_file(int first, int second) {
+    struct stat a, b;
+    return anonymous_file(first, &a) && anonymous_file(second, &b) &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+int desktop_wayland_import(int fd) {
+    struct stat st;
+    if (channel[0] < 0 || keymap >= 0 || !anonymous_file(fd, &st) || st.st_size > (1 << 20))
+        return 0;
+    keymap = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    return keymap >= 0;
+}
+
+int desktop_wayland_allowed(void *context, int fd) {
+    (void)context;
+    pthread_mutex_lock(&ticket_lock);
+    int ok = 0;
+    for (int i = 0; i < ticket_count; ++i) {
+        if (!same_file(fd, tickets[i])) continue;
+        close(tickets[i]);
+        tickets[i] = tickets[--ticket_count];
+        ok = 1;
+        break;
+    }
+    pthread_mutex_unlock(&ticket_lock);
+    return ok;
+}
+
+int desktop_wayland_pair(int *server) {
+    if (!server || channel[0] < 0 || connected) return -22;
+    int pair[2], rc = pair_create(pair);
+    if (rc) return rc;
+    int flags = fcntl(pair[1], F_GETFL);
+    if (flags < 0 || fcntl(pair[1], F_SETFL, flags & ~O_NONBLOCK)) {
+        close_pair(pair);
+        return -5;
+    }
+    int fd = create(DISPLAY, 0, pair[0]);
+    if (fd < 0) close_pair(pair);
+    else {
+        connected = 1;
+        *server = pair[1];
+    }
+    return fd;
+}
+
+void desktop_wayland_stop(void) {
+    listeners_stop();
+    for (int i = 0; i < COUNT; ++i)
+        if (objects[i].kind == DISPLAY || objects[i].kind == PEER) shutdown(objects[i].handle, SHUT_RDWR);
+}
+
+static int private_file(void) {
+#ifdef __linux__
+    int fd = memfd_create("linxnu-display", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+#else
+    char name[] = "/tmp/.linxnu-display.XXXXXX";
+    int fd = mkstemp(name);
+    if (fd >= 0 && (unlink(name) || fcntl(fd, F_SETFD, FD_CLOEXEC))) {
+        close(fd);
+        return -1;
+    }
+#endif
+    struct stat st;
+    if (fd >= 0 && !anonymous_file(fd, &st)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int backing_install(int host, int flags, int readonly, int seals) {
+    struct stat st;
+    if (!anonymous_file(host, &st) || (word)st.st_size > BACKING_LIMIT - backing_bytes) return -12;
+    int fd = create(SHARED, flags, host);
+    if (fd < 0) return fd;
+    struct object *o = lookup(fd);
+    o->size = (word)st.st_size;
+    o->identity = generation;
+    o->readonly = readonly;
+    o->seals = seals;
+    backing_bytes += o->size;
+    return fd;
+}
+
+static long backing_create(const word *r, thread_range valid) {
+    if (r[1] & ~3ul) return -22;
+    for (word i = 0;; ++i) {
+        if (i > 249) return -22;
+        if (r[0] > ULONG_MAX - i || !valid(r[0] + i, 1, 0)) return -14;
+        if (!*(const unsigned char *)(r[0] + i)) break;
+    }
+    int host = private_file();
+    if (host < 0) return failure(errno);
+    int fd = backing_install(host, (r[1] & 1) ? CE : 0, 0, r[1] & 2 ? 0 : 1);
+    if (fd < 0) close(host);
+    return fd;
+}
+
+static void backing_closed(struct object *o) {
+    if (o->maps || o->refs) return;
+    backing_bytes -= o->size;
+    close(o->handle);
+    *o = (struct object){0};
+}
+
+static long backing_control(struct object *o, const word *r) {
+    if (o->kind != SHARED) return -22;
+    if (r[1] == 1034) return o->seals;
+    if (r[2] & ~15ul) return -22;
+    if (o->readonly || (o->seals & 1)) return -1;
+    if (r[2] & 8) {
+        for (int i = 0; i < MAX_MAPS; ++i)
+            if (maps[i].owner == o && maps[i].shared && (maps[i].access & 2)) return -16;
+    }
+    o->seals |= (int)r[2];
+    return 0;
+}
+
+static long backing_resize(struct object *o, word size) {
+    if (o->readonly) return -9;
+    if (size > MAX_BUFFER) return -27;
+    if (size == o->size) return 0;
+    if ((o->seals & (size < o->size ? 2 : 4))) return -1;
+    if (size < o->size && o->maps) return -16;
+    if (size > BACKING_LIMIT - backing_bytes + o->size) return -12;
+    if (ftruncate(o->handle, (off_t)size)) return failure(errno);
+    backing_bytes = backing_bytes - o->size + size;
+    o->size = size;
+    return 0;
+}
+
+static long backing_at(struct object *o, struct request *req, int receive, word start) {
+    if (start > MAX_BUFFER) return -22;
+    if (!receive) {
+        if (o->readonly) return -9;
+        if (o->seals & 8) return -1;
+        if (req->total > MAX_BUFFER - start) return -27;
+        if (req->total && start + req->total > o->size) {
+            long rc = backing_resize(o, start + req->total);
+            if (rc) return rc;
+        }
+    }
+    word done = 0;
+    for (int i = 0; i < req->count; ++i) {
+        struct iovec v = req->vec[i];
+        if (!v.iov_len) continue;
+        if (start + done >= o->size) break;
+        if (v.iov_len > o->size - start - done) v.iov_len = o->size - start - done;
+        off_t offset = (off_t)(start + done);
+        ssize_t n = receive ? pread(o->handle, v.iov_base, v.iov_len, offset) :
+                              pwrite(o->handle, v.iov_base, v.iov_len, offset);
+        if (n < 0) return done ? (long)done : failure(errno);
+        done += (word)n;
+        if ((word)n != v.iov_len) break;
+    }
+    return (long)done;
+}
+
+static long backing_io(struct object *o, struct request *req, int receive) {
+    long rc = backing_at(o, req, receive, o->value);
+    if (rc > 0) o->value += (word)rc;
+    return rc;
+}
+
+static long file_stat(thread_range valid, int extended, word address, uint32_t mode,
+                      uint32_t links, word inode, word length) {
+    word size = extended ? 256 : 128;
+    if (!valid(address, size, 1)) return -14;
+    unsigned char data[256] = {0};
+    uint64_t blocks = (length + 511) / 512;
+    uint32_t block = PAGE_SIZE_GUEST;
+    if (extended) {
+        uint32_t mask = 0x71f;
+        memcpy(data, &mask, 4);
+        memcpy(data + 4, &block, 4);
+        memcpy(data + 16, &links, 4);
+        memcpy(data + 28, &mode, 2);
+        memcpy(data + 32, &inode, 8);
+        memcpy(data + 40, &length, 8);
+        memcpy(data + 48, &blocks, 8);
+    } else {
+        memcpy(data + 8, &inode, 8);
+        memcpy(data + 16, &mode, 4);
+        memcpy(data + 20, &links, 4);
+        memcpy(data + 48, &length, 8);
+        memcpy(data + 56, &block, 4);
+        memcpy(data + 64, &blocks, 8);
+    }
+    memcpy((void *)address, data, size);
+    return 0;
+}
+
+static long backing_stat(const word *r, thread_range valid, struct object *o) {
+    int extended = r[8] == 291;
+    word address = r[1];
+    if (r[8] != 80) {
+        if (!valid(r[1], 1, 0)) return -14;
+        if (*(const unsigned char *)r[1]) return -20;
+        if (!(r[extended ? 2 : 3] & 0x1000)) return -2;
+        address = r[extended ? 4 : 2];
+    }
+    return file_stat(valid, extended, address, 0100000 | (o->readonly ? 0400 : 0600),
+                     0, o->identity, o->size);
+}
+
+static long backing_call(const word *r, thread_range valid, struct object *o) {
+    if (o->kind != SHARED) return r[8] == 62 ? -29 : -95;
+    switch (r[8]) {
+    case 46: return backing_resize(o, r[1]);
+    case 62: {
+        if (r[2] > 2) return -22;
+        long base = r[2] == 2 ? (long)o->size : r[2] ? (long)o->value : 0;
+        long offset = (long)r[1];
+        if (offset < -base || offset > MAX_BUFFER - base) return -22;
+        o->value = (word)(base + offset);
+        return (long)o->value;
+    }
+    case 67: case 68: {
+        if (r[2] > INT_MAX) return -22;
+        struct request req = {.vec = {{(void *)r[1], r[2]}}, .count = 1, .total = r[2]};
+        if (!accessible(&req, valid, r[8] == 67)) return -14;
+        return backing_at(o, &req, r[8] == 67, r[3]);
+    }
+    default: return backing_stat(r, valid, o);
+    }
+}
+
+static word page_size(word n) {
+    return (n + PAGE_SIZE_GUEST - 1) & ~(word)(PAGE_SIZE_GUEST - 1);
+}
+
+static int permission(word mode) {
+    return ((mode & 1) ? PROT_READ : 0) | ((mode & 2) ? PROT_WRITE : 0);
+}
+
+static long backing_map(const word *r, struct object *o) {
+    if (!o || o->kind != SHARED) return -9;
+    word length = r[1], offset = r[5], access = r[2];
+    int shared = r[3] == 1;
+    if (!length || (!shared && r[3] != 2) || offset % PAGE_SIZE_GUEST ||
+        offset > o->size || length > o->size - offset) return -22;
+    if ((access & ~3ul) || (shared && (access & 2) && (o->readonly || (o->seals & 8)))) return -13;
+    int i = 0;
+    while (i < MAX_MAPS && maps[i].owner) ++i;
+    if (i == MAX_MAPS || page_size(length) > MAP_LIMIT - mapped_bytes) return -12;
+    long host_page = sysconf(_SC_PAGESIZE);
+    if (host_page < 1 || PAGE_SIZE_GUEST % host_page) return -22;
+    word span = page_size(length) + 3 * PAGE_SIZE_GUEST;
+    void *reserved = mmap(NULL, span, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (reserved == MAP_FAILED) return -12;
+    word base = (word)reserved, start = page_size(base) + PAGE_SIZE_GUEST;
+    if (!base || base > LONG_MAX - span || start < base || start - base > span - page_size(length)) {
+        munmap(reserved, span);
+        return -12;
+    }
+    int flags = shared ? MAP_SHARED : MAP_PRIVATE;
+    void *data = mmap((void *)start, length, permission(access), flags | MAP_FIXED,
+                      o->handle, (off_t)offset);
+    if (data == MAP_FAILED) {
+        munmap(reserved, span);
+        return -12;
+    }
+    maps[i] = (struct mapped_file){o, base, span, start, length, (int)access, shared};
+    mapped_bytes += page_size(length);
+    ++o->maps;
+    return (long)start;
+}
+
+int desktop_events_valid(word pointer, word length, int writing) {
+    if (!length || !mapped_bytes) return 0;
+    for (int i = 0; i < MAX_MAPS; ++i) {
+        const struct mapped_file *m = &maps[i];
+        if (m->owner && pointer >= m->start && length <= m->length &&
+            pointer - m->start <= m->length - length && (m->access & (writing ? 2 : 1))) return 1;
+    }
+    return 0;
+}
+
+static int backing_change(const word *r, long *result) {
+    if (!mapped_bytes) return 0;
+    for (int i = 0; i < MAX_MAPS; ++i) {
+        struct mapped_file *m = &maps[i];
+        if (!m->owner || r[0] < m->base || r[0] - m->base >= m->span) continue;
+        *result = -22;
+        if (r[0] != m->start || !r[1] || r[1] > MAX_BUFFER ||
+            page_size(r[1]) != page_size(m->length)) return 1;
+        if (r[8] == 215) {
+            struct object *o = m->owner;
+            if (munmap((void *)m->base, m->span)) return 1;
+            mapped_bytes -= page_size(m->length);
+            *m = (struct mapped_file){0};
+            --o->maps;
+            backing_closed(o);
+            *result = 0;
+        } else if (r[8] == 226) {
+            if (r[2] & ~(word)m->access) *result = -13;
+            else if (!mprotect((void *)m->start, m->length, permission(r[2]))) {
+                m->access = (int)r[2];
+                *result = 0;
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static long outgoing(const struct linux_message *header, struct rights *rights) {
+    if (!header->bytes) return 0;
+    struct linux_ancillary c;
+    if (header->bytes < sizeof c + 4 || header->bytes > sizeof c + MAX_RIGHTS * 4) return -22;
+    memcpy(&c, (void *)header->control, sizeof c);
+    if (c.level != 1 || c.type != 1 || c.length < sizeof c + 4 || c.length > header->bytes ||
+        c.length % 4 || (header->bytes != c.length &&
+                         header->bytes != ((c.length + 7) & ~7ul))) return -22;
+    rights->count = (int)((c.length - sizeof c) / 4);
+    memcpy(rights->fd, (void *)(header->control + sizeof c), rights->count * 4);
+    for (int i = 0; i < rights->count; ++i) {
+        int fd = rights->fd[i];
+        struct object *o = lookup(fd);
+        if (!o) return -9;
+        if (o->kind != SHARED || o->readonly) return -1;
+        rights->token[i] = slots[fd - FIRST].generation;
+    }
+    return 0;
+}
+
+static long transmit(struct object *o, struct msghdr *msg, const struct rights *rights) {
+    union control_buffer control = {0};
+    int count = rights->count;
+    if (count) {
+        size_t bytes = count * sizeof(int);
+        msg->msg_control = control.data;
+        msg->msg_controllen = CMSG_SPACE(bytes);
+        struct cmsghdr *c = CMSG_FIRSTHDR(msg);
+        if (!c) return -22;
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(bytes);
+        for (int i = 0; i < count; ++i) {
+            int fd = rights->fd[i];
+            struct object *target = lookup(fd);
+            if (!target || slots[fd - FIRST].generation != rights->token[i]) return -9;
+            memcpy((unsigned char *)CMSG_DATA(c) + i * sizeof(int), &target->handle, sizeof(int));
+        }
+    }
+    pthread_mutex_lock(&ticket_lock);
+    int previous = ticket_count;
+    long result = -24;
+    if (ticket_count + count > MAX_TICKETS) goto finished;
+    for (int i = 0; i < count; ++i) {
+        int host = lookup(rights->fd[i])->handle;
+        int pin = fcntl(host, F_DUPFD_CLOEXEC, 3);
+        if (pin < 0) goto finished;
+        tickets[ticket_count++] = pin;
+    }
+    result = sendmsg(o->handle, msg, MSG_DONTWAIT | send_flags());
+    if (result < 0) result = failure(errno);
+finished:
+    if (result <= 0) while (ticket_count > previous) close(tickets[--ticket_count]);
+    pthread_mutex_unlock(&ticket_lock);
+    return result;
+}
+
+static long incoming(struct object *o, struct msghdr *msg, struct linux_message *header, int flags) {
+    union control_buffer control = {0};
+    msg->msg_control = control.data;
+    msg->msg_controllen = sizeof control.data;
+    int options = MSG_DONTWAIT;
+#ifdef MSG_CMSG_CLOEXEC
+    options |= MSG_CMSG_CLOEXEC;
+#endif
+    ssize_t bytes = recvmsg(o->handle, msg, options);
+    if (bytes < 0) return failure(errno);
+    header->flags = (msg->msg_flags & MSG_CTRUNC) ? 8 : 0;
+    int descriptors[MAX_RIGHTS], count = 0;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+            c->cmsg_len < CMSG_LEN(0)) {
+            header->flags |= 8;
+            continue;
+        }
+        size_t length = c->cmsg_len - CMSG_LEN(0);
+        if (length % sizeof(int)) header->flags |= 8;
+        for (size_t pos = 0; pos + sizeof(int) <= length; pos += sizeof(int)) {
+            int host, guest = -1;
+            memcpy(&host, (unsigned char *)CMSG_DATA(c) + pos, sizeof host);
+            if (count < MAX_RIGHTS && header->bytes >= 16 + (word)(count + 1) * 4 &&
+                keymap >= 0 && same_file(host, keymap) && !fcntl(host, F_SETFD, FD_CLOEXEC))
+                guest = backing_install(host, (flags & 0x40000000) ? CE : 0, 1, 15);
+            if (guest < 0) {
+                close(host);
+                header->flags |= 8;
+            } else descriptors[count++] = guest;
+        }
+    }
+    if (count) {
+        struct linux_ancillary answer = {16 + (word)count * 4, 1, 1};
+        word space = (answer.length + 7) & ~7ul;
+        if (header->bytes > space) header->bytes = space;
+        memset((void *)header->control, 0, header->bytes);
+        memcpy((void *)header->control, &answer, sizeof answer);
+        memcpy((void *)(header->control + 16), descriptors, count * 4);
+    } else header->bytes = 0;
+    header->name_length = 0;
+    return bytes;
+}
+
+static long message_call(const word *r, thread_range valid, int fd, struct object *o) {
+    int receive = r[8] == 212;
+    if (o->kind != DISPLAY && o->kind != PEER) return -88;
+    if (r[2] & ~(receive ? 0x40000040ul : 0x4040ul)) return -95;
+    struct linux_message header;
+    if (!valid(r[1], sizeof header, 0) || (receive && !valid(r[1], sizeof header, 1))) return -14;
+    memcpy(&header, (void *)r[1], sizeof header);
+    if (header.name || header.name_length || header.bytes > 65536) return -22;
+    if (header.bytes && !valid(header.control, header.bytes, receive)) return -14;
+    struct request req;
+    long rc = vectors(&req, valid, header.vec, header.count);
+    if (rc) return rc;
+    if (!req.total || req.total > (1 << 20)) return -22;
+    struct rights rights = {0};
+    if (!receive) {
+        rc = outgoing(&header, &rights);
+        if (rc) return rc;
+    }
+    word token = slots[fd - FIRST].generation;
+    for (;;) {
+        if (slots[fd - FIRST].generation != token) return -9;
+        if (!accessible(&req, valid, receive) ||
+            (receive && (!valid(r[1], sizeof header, 1) ||
+                         (header.bytes && !valid(header.control, header.bytes, 1))))) return -14;
+        struct msghdr msg = {.msg_iov = req.vec, .msg_iovlen = req.count};
+        rc = receive ? incoming(o, &msg, &header, (int)r[2]) : transmit(o, &msg, &rights);
+        if (rc >= 0 && receive) memcpy((void *)r[1], &header, sizeof header);
+        if (rc != -11) {
+            if (rc > 0) {
+                struct pollfd ready_fd = {o->handle, receive ? POLLIN : POLLOUT, 0};
+                if (poll(&ready_fd, 1, 0) == 0) refresh(o, receive ? IN : OUT);
+                else notify();
+            }
+            return rc;
+        }
+        refresh(o, receive ? IN : OUT);
+        if ((r[2] & 0x40) || (o->flags & NB)) return -11;
+        signal_pending();
+        struct survey s = {.until = UINT64_MAX, .count = 1};
+        s.fds[0] = (struct pollfd){o->handle, receive ? POLLIN : POLLOUT, 0};
+        rc = wait_survey(&s);
+        if (rc) return rc;
+    }
+}

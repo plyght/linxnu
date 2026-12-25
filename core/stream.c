@@ -33,6 +33,18 @@ static long duplicate(int source, word index, int exact, int close_on_exec) {
     return index;
 }
 
+static int prefix(const char *path, const char *directory) {
+    while (*directory) if (*path++ != *directory++) return 0;
+    return 1;
+}
+
+static int resource_path(const char *path) {
+    if (!prefix(path, "/usr/share/") && !prefix(path, "/etc/fonts/")) return 0;
+    for (word i = 1; path[i]; ++i)
+        if (path[i - 1] == '/' && (path[i] == '.' || path[i] == '/')) return 0;
+    return 1;
+}
+
 static long file_at(const word *r, int (*valid)(word, word, int)) {
     if ((int)r[0] != -100) return -9;
     char path[128];
@@ -41,22 +53,30 @@ static long file_at(const word *r, int (*valid)(word, word, int)) {
         char c = *(const char *)(r[1] + i);
         path[i] = c;
         if (c == 0) {
-            word start = i >= 2 && path[1] == '/' ? 2 : 0;
+            word start = i >= 2 && path[0] == '.' && path[1] == '/' ? 2 : 0;
             word length = i - start;
             if (!length || (path[start] == '.' && (length == 1 ||
                 (length == 2 && path[start + 1] == '.')))) return -13;
-            if (r[8] == 35) return r[2] ? -22 : invoke(35, -100, (word)path, 0, 0);
-            if (r[2] & ~(word)(3 | 64 | 128 | 512 | 1024 | 0400000 | 02000000)) return -22;
+            word flags = r[2] & 0x7ff;
+            if (path[0] == '/') {
+                if (r[8] != 56 || !resource_path(path) ||
+                    (r[2] & ~(word)(04000 | 040000 | 0100000 | 0400000 | 02000000))) return -13;
+                flags = (r[2] & (04000 | 02000000)) | ((r[2] & (040000 | 0100000)) << 2) |
+                        ((r[2] & 0400000) >> 2);
+            } else {
+                if (r[8] == 35) return r[2] ? -22 : invoke(35, -100, (word)path, 0, 0);
+                if (r[2] & ~(word)(3 | 64 | 128 | 512 | 1024 | 0400000 | 02000000)) return -22;
+            }
             word dst = 0;
             while (dst < LIMIT && slots[dst]) ++dst;
             if (dst == LIMIT) return -24;
-            long fd = invoke(56, -100, (word)path, r[2] & 0x7ff, r[3] & 0777);
+            long fd = invoke(56, -100, (word)path, flags, r[3] & 0777);
             if (fd < 0) return fd;
             slots[dst] = fd + 1;
             cloexec[dst] = !!(r[2] & 02000000);
             return dst;
         }
-        if ((c == '/' && !(i == 1 && path[0] == '.')) || c < 32 || c > 126) return -13;
+        if ((c == '/' && path[0] != '/' && !(i == 1 && path[0] == '.')) || c < 32 || c > 126) return -13;
     }
     return -36;
 }
@@ -144,7 +164,12 @@ long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsi
         if (y == 0 || y == 1030) return duplicate(source, z, 0, y == 1030);
         if (y == 1) return cloexec[x];
         if (y == 2) { cloexec[x] = z & 1; return 0; }
-        if (y == 3) return source > 0 ? invoke(25, source - 1, 3, 0, 0) : source != INPUT;
+        if (y == 3) {
+            if (source < 0) return source != INPUT;
+            long flags = invoke(25, source - 1, 3, 0, 0);
+            if (flags < 0) return flags;
+            return (flags & ~0740000l) | ((flags & 0600000l) >> 2) | ((flags & 0140000l) << 2);
+        }
         return -22;
     case 29: return -25;
     case 46: return source < 0 ? -22 : invoke(46, source - 1, y, 0, 0);

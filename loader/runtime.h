@@ -106,7 +106,13 @@ static int active_range(word p, word n, int write_access) {
 }
 #else
 static word *glibc_stack(unsigned char *top) {
-    const char *env[] = {"HOME=/", "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C"};
+    const char *env[] = {"HOME=/", "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C",
+#ifdef LINXNU_WINIT
+        "XDG_RUNTIME_DIR=/tmp", "XDG_CACHE_HOME=/tmp", "XDG_SESSION_TYPE=wayland",
+        "WAYLAND_DISPLAY=linxnu-private", "WAYLAND_SOCKET=64", "XKB_CONFIG_ROOT=/usr/share/X11/xkb",
+        "XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose", "FONTCONFIG_FILE=/etc/fonts/fonts.conf",
+#endif
+    };
     enum { ENVC = sizeof env / sizeof *env };
     word header[MAX_ARGS + ENVC + 3];
     int used = 0;

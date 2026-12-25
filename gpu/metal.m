@@ -187,7 +187,11 @@ static int load(void) {
     struct lx_library lib = {dlopen("@executable_path/angle/libEGL.dylib",RTLD_NOW|RTLD_LOCAL),
                              dlopen("@executable_path/angle/libGLESv2.dylib",RTLD_NOW|RTLD_LOCAL)};
 #ifdef WAYLAND_EGL
+#ifdef LINXNU_WINIT
+    if (!lx_egl_open(lib,metal_display,shared_buffer)) return 0;
+#else
     if (!lx_egl_init(lib,metal_display,shared_buffer)) return 0;
+#endif
     create_sync = dlsym(lib.egl,"eglCreateSync");
     destroy_sync = dlsym(lib.egl,"eglDestroySync");
     flush_gl = dlsym(lib.gles,"glFlush");

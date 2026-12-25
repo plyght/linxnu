@@ -5,6 +5,10 @@
 #endif
 #ifdef LINXNU_DESKTOP
 #include "events.h"
+#ifdef LINXNU_WINIT
+#include "winit.h"
+int desktop_assets(syscall_fn);
+#endif
 #endif
 #ifdef SESSION
 #include "session.h"
@@ -17,6 +21,10 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef LINXNU_DISPLAY_FIXTURE
+#include "../threads/events_server.h"
+#endif
 
 typedef unsigned long word;
 enum { PAGE = 16384, STACK = 4 << 20 };
@@ -60,10 +68,59 @@ static int valid(word p, word n, int write_access) {
         inside(p, n, (word)ash_data, (word)ash_data_end - (word)ash_data)) return 1;
     if (!write_access && inside(p, n, (word)ash_text, (word)ash_text_end - (word)ash_text)) return 1;
 #endif
+#ifdef LINXNU_DESKTOP
+    if (desktop_events_valid(p, n, write_access)) return 1;
+#endif
     return memory_valid(p, n, write_access);
 }
 
+#ifdef LINXNU_WINIT
+static long mapped_file(const word *r) {
+    word length = r[1], offset = r[5];
+    if (!length || length > 64ul << 20 || offset % PAGE || offset > 0x7ffffffffffffffful - length)
+        return -22;
+    word flags = r[3] & ~0x4000ul;
+    int shared = flags == 1 && r[2] == 1;
+    if (r[2] & ~3ul || (!shared && flags != 2)) return -13;
+    word request[9] = {0, length, 3, 0x22, ~0ul, [8] = 222};
+    long addr = memory_call(request);
+    if (addr < 0) return addr;
+    request[0] = (word)addr;
+    word stat[9] = {r[4], (word)addr, [8] = 80};
+    long rc = dispatch(stat, valid, NULL, NULL);
+    if (rc < 0) goto failed;
+    const word *info = (const word *)addr;
+    if ((info[2] & 0170000) != 0100000 || (shared && (info[2] & 0222))) {
+        rc = -13;
+        goto failed;
+    }
+    memset((void *)addr, 0, 128);
+    for (word done = 0; done < length;) {
+        word read[9] = {r[4], (word)addr + done, length - done, offset + done, [8] = 67};
+        rc = dispatch(read, valid, NULL, NULL);
+        if (rc <= 0) {
+            if (!rc && (!done || page_end(done) < length)) rc = -22;
+            break;
+        }
+        done += (word)rc;
+    }
+    if (rc >= 0) {
+        request[2] = r[2];
+        request[8] = 226;
+        rc = memory_call(request);
+        if (!rc) return addr;
+    }
+failed:
+    request[8] = 215;
+    memory_call(request);
+    return rc;
+}
+#endif
+
 static long memory(const word *r) {
+#ifdef LINXNU_WINIT
+    if (r[8] == 222 && !(r[3] & 32) && r[4] >= 3 && r[4] < 64) return mapped_file(r);
+#endif
 #ifdef DISTRO
     if (r[8] == 226 && r[2] == 1 && (r[0] == (word)ash_data || r[0] == (word)distro_ld_data))
         return distro_protect(r[0], r[1]);
@@ -195,8 +252,17 @@ long ash_syscall(const word *r) {
 #endif
     case 134: return pipe_action(r);
     case 261: {
-        if (r[0] || r[1] != 3 || r[2]) return -38;
         word limit[2] = {STACK, STACK};
+#ifdef LINXNU_DESKTOP
+        if (!r[0] && r[1] == 7) {
+            limit[0] = limit[1] = 256;
+            if (r[2]) {
+                if (!valid(r[2], sizeof limit, 0)) return -14;
+                if (memcmp((void *)r[2], limit, sizeof limit)) return -1;
+            }
+        } else
+#endif
+        if (r[0] || r[1] != 3 || r[2]) return -38;
         if (r[3]) {
             if (!valid(r[3], sizeof limit, 1)) return -14;
             memcpy((void *)r[3], limit, sizeof limit);
@@ -321,6 +387,9 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     dispatch = service;
 #ifdef LINXNU_DESKTOP
     if (supply_file(linux_call)) return 1;
+#ifdef LINXNU_WINIT
+    if (desktop_assets(linux_call)) return 1;
+#endif
 #endif
 #ifdef SESSION
     exit_status = session_server(linux_call, run_processes);
@@ -359,9 +428,30 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #ifdef LINXNU_THREADS
 #ifdef LINXNU_DESKTOP
     if (!desktop_events_start()) return 1;
+#ifdef LINXNU_WINIT
+    if (!desktop_winit_start()) {
+        desktop_events_reset();
+        return 1;
+    }
+#endif
+#ifdef LINXNU_DISPLAY_FIXTURE
+    int test_display = glibc_argc == 2 && !strcmp(glibc_argv[1], "display");
+    int test_listener = glibc_argc == 2 && !strcmp(glibc_argv[1], "listener");
+    if ((test_display && !start_server()) || (test_listener && !start_client())) {
+        desktop_events_reset();
+        return 1;
+    }
+#endif
 #endif
     exit_status = (int)(thread_run(sp, valid, ash_syscall, 0, NULL) & 255);
 #ifdef LINXNU_DESKTOP
+#ifdef LINXNU_DISPLAY_FIXTURE
+    if (test_display && !stop_server() && !exit_status) exit_status = 126;
+    if (test_listener && !stop_client() && !exit_status) exit_status = 126;
+#endif
+#ifdef LINXNU_WINIT
+    if (!desktop_winit_stop() && !exit_status) exit_status = 126;
+#endif
     desktop_events_reset();
 #endif
 #else

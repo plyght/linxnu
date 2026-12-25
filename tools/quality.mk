@@ -18,6 +18,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c
+	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/winit.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/storage.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/storage.c core/partition.c lab/btrfs.c

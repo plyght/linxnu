@@ -1,0 +1,503 @@
+enum { NODE_COUNT = 32, BACKLOG = 16, UNIX_PATH = 108 };
+
+struct node {
+    char path[UNIX_PATH];
+    word inode;
+    int linked, refs, lock_file, writer, limit, count;
+    int queued[BACKLOG];
+    enum desktop_endpoint endpoint;
+};
+
+struct unix_name {
+    uint16_t family;
+    char path[UNIX_PATH];
+};
+
+static struct node nodes[NODE_COUNT];
+static pthread_mutex_t local_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t local_change = PTHREAD_COND_INITIALIZER;
+static int online;
+static word incarnation;
+
+static int local_socket(const struct object *o) {
+    return o->kind == UNBOUND || o->kind == LISTENER || o->kind == PEER || o->kind == DISPLAY;
+}
+
+static void drain(struct node *n) {
+    while (n->count) close(n->queued[--n->count]);
+    if (n->limit) close(n->writer);
+    n->limit = 0;
+    n->writer = -1;
+}
+
+static void listeners_start(void) {
+    pthread_mutex_lock(&local_lock);
+    ++incarnation;
+    online = 1;
+    pthread_mutex_unlock(&local_lock);
+}
+
+static void listeners_stop(void) {
+    pthread_mutex_lock(&local_lock);
+    online = 0;
+    for (int i = 0; i < NODE_COUNT; ++i) drain(&nodes[i]);
+    memset(nodes, 0, sizeof nodes);
+    pthread_cond_broadcast(&local_change);
+    pthread_mutex_unlock(&local_lock);
+}
+
+static void detach(struct object *o) {
+    pthread_mutex_lock(&local_lock);
+    struct node *n = o->node;
+    if (n->refs && !--n->refs) {
+        drain(n);
+        if (!n->linked) *n = (struct node){0};
+    }
+    o->node = NULL;
+    pthread_cond_broadcast(&local_change);
+    pthread_mutex_unlock(&local_lock);
+}
+
+static int decimal(const char **cursor, unsigned limit, unsigned *result) {
+    const char *p = *cursor;
+    unsigned value = 0, digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned digit = (unsigned)(*p++ - '0');
+        if (++digits > 10 || value > (limit - digit) / 10) return 0;
+        value = value * 10 + digit;
+    }
+    if (!digits) return 0;
+    *result = value;
+    *cursor = p;
+    return 1;
+}
+
+static enum desktop_endpoint classify(const char *path, int *lock_file) {
+    *lock_file = 0;
+    if (strncmp(path, "/tmp/", 5)) return 0;
+    const char *cursor = path + 5;
+    int ipc = !strncmp(cursor, "niri.", 5);
+    if (ipc) cursor += 5;
+    if (strncmp(cursor, "wayland-", 8)) return 0;
+    cursor += 8;
+    unsigned number;
+    if (!decimal(&cursor, 65535, &number)) return 0;
+    if (ipc) {
+        unsigned pid;
+        if (*cursor++ != '.' || !decimal(&cursor, INT_MAX, &pid) ||
+            pid != (unsigned)getpid() || strcmp(cursor, ".sock")) return 0;
+        return DESKTOP_NIRI_IPC;
+    }
+    if (*cursor) {
+        if (strcmp(cursor, ".lock")) return 0;
+        *lock_file = 1;
+    }
+    return DESKTOP_WAYLAND;
+}
+
+static struct node *find_node(const char *path) {
+    for (int i = 0; i < NODE_COUNT; ++i)
+        if (nodes[i].linked && !strcmp(path, nodes[i].path)) return &nodes[i];
+    return NULL;
+}
+
+static struct node *add_node(const char *path, enum desktop_endpoint endpoint, int lock_file) {
+    for (int i = 0; i < NODE_COUNT; ++i) {
+        struct node *n = &nodes[i];
+        if (n->linked || n->refs) continue;
+        *n = (struct node){.inode = ++generation, .linked = 1, .writer = -1,
+                           .lock_file = lock_file, .endpoint = endpoint};
+        memcpy(n->path, path, strlen(path) + 1);
+        return n;
+    }
+    return NULL;
+}
+
+static long open_lock(const char *path, struct node *n, word flags) {
+    if ((flags & 3) != 2 || (flags & ~(word)(CE | NB | 131072 | 64 | 128 | 512 | 2))) return -22;
+    if (n && (flags & 128) && (flags & 64)) return -17;
+    if (!n && !(flags & 64)) return -2;
+    int fd = create(LOCKFILE, (int)flags, -1);
+    if (fd < 0) return fd;
+    if (!n) n = add_node(path, DESKTOP_WAYLAND, 1);
+    if (!n) {
+        release(fd);
+        return -28;
+    }
+    struct object *o = lookup(fd);
+    o->node = n;
+    o->identity = n->inode;
+    ++n->refs;
+    return fd;
+}
+
+static int local_path(const word *r, thread_range valid, long *result) {
+    char path[UNIX_PATH];
+    word i = 0;
+    for (; i < sizeof path; ++i) {
+        if (r[1] > ULONG_MAX - i || !valid(r[1] + i, 1, 0)) return 0;
+        path[i] = *(const char *)(r[1] + i);
+        if (!path[i]) break;
+        if (i < 5 && path[i] != "/tmp/"[i]) return 0;
+    }
+    if (i == sizeof path) return 0;
+    int lock_file;
+    if (!classify(path, &lock_file)) return 0;
+    pthread_mutex_lock(&local_lock);
+    struct node *n = find_node(path);
+    long rc = -2;
+    if (r[8] == 56) {
+        if (lock_file) rc = open_lock(path, n, r[2]);
+        else if (n || (r[2] & 64)) rc = -6;
+    } else if (n) {
+        if (r[8] == 35) {
+            if (r[2]) rc = -22;
+            else {
+                n->linked = 0;
+                if (!n->refs) *n = (struct node){0};
+                pthread_cond_broadcast(&local_change);
+                rc = 0;
+            }
+        } else if (r[8] == 48 || r[8] == 439) rc = r[2] & 1 ? -13 : 0;
+        else {
+            int extended = r[8] == 291;
+            uint32_t mode = lock_file ? 0100600 : 0140600;
+            rc = file_stat(valid, extended, r[extended ? 4 : 2], mode, 1, n->inode, 0);
+        }
+    }
+    pthread_mutex_unlock(&local_lock);
+    *result = rc;
+    return 1;
+}
+
+static long local_stat(const word *r, thread_range valid, struct object *o) {
+    int extended = r[8] == 291;
+    word address = r[1];
+    if (r[8] != 80) {
+        if (!valid(r[1], 1, 0)) return -14;
+        if (*(const unsigned char *)r[1]) return -20;
+        if (!(r[extended ? 2 : 3] & 0x1000)) return -2;
+        address = r[extended ? 4 : 2];
+    }
+    uint32_t mode = o->kind == LOCKFILE ? 0100600 : 0140600;
+    return file_stat(valid, extended, address, mode, o->node ? o->node->linked : 0,
+                     o->identity, 0);
+}
+
+static long file_lock(const word *r, int fd, struct object *o) {
+    if (o->kind != LOCKFILE) return -95;
+    int op = (int)r[1] & ~4;
+    if (op != 1 && op != 2 && op != 8) return -22;
+    if (op == 8) {
+        o->locked = 0;
+        notify();
+        return 0;
+    }
+    word token = slots[fd - FIRST].generation;
+    for (;;) {
+        if (slots[fd - FIRST].generation != token) return -9;
+        int busy = 0;
+        for (int i = 0; i < COUNT; ++i) {
+            struct object *other = &objects[i];
+            if (other != o && other->node == o->node && other->locked &&
+                (op == 2 || other->locked == 2)) busy = 1;
+        }
+        if (!busy) {
+            o->locked = op;
+            notify();
+            return 0;
+        }
+        if (r[1] & 4) return -11;
+        signal_pending();
+        struct survey s = {.until = UINT64_MAX};
+        int rc = wait_survey(&s);
+        if (rc) return rc;
+    }
+}
+
+static int queue_client(struct node *n, int host) {
+    if (!n->limit) return -111;
+    if (n->count >= n->limit) return -11;
+    int pair[2], rc = pair_create(pair);
+    if (rc) return rc;
+    if (host) {
+        int flags = fcntl(pair[0], F_GETFL);
+        if (flags < 0 || fcntl(pair[0], F_SETFL, flags & ~O_NONBLOCK)) {
+            close_pair(pair);
+            return -5;
+        }
+    }
+    unsigned char byte = 1;
+    ssize_t written;
+    do written = write(n->writer, &byte, 1); while (written < 0 && errno == EINTR);
+    if (written != 1) {
+        close_pair(pair);
+        return -5;
+    }
+    n->queued[n->count++] = pair[1];
+    return pair[0];
+}
+
+static void cancel_connect(void *context) {
+    int fd = *(int *)context;
+    if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&local_lock);
+}
+
+int desktop_listener_connect(enum desktop_endpoint endpoint, int timeout_ms) {
+    if ((endpoint != DESKTOP_WAYLAND && endpoint != DESKTOP_NIRI_IPC) ||
+        timeout_ms < 0 || timeout_ms > 300000) return -22;
+    uint64_t until = now(0) + (uint64_t)timeout_ms * MS;
+    struct timespec limit = {(time_t)(until / NS), (long)(until % NS)};
+    pthread_mutex_lock(&local_lock);
+    word epoch = incarnation;
+    int result = -125;
+    pthread_cleanup_push(cancel_connect, &result);
+    while (online && epoch == incarnation) {
+        struct node *match = NULL;
+        for (int i = 0; i < NODE_COUNT; ++i) {
+            struct node *n = &nodes[i];
+            if (n->linked && n->endpoint == endpoint && n->limit && !n->lock_file) {
+                match = n;
+                break;
+            }
+        }
+        if (match && match->count < match->limit) {
+            int previous;
+            pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous);
+            result = queue_client(match, 1);
+            pthread_setcancelstate(previous, NULL);
+            pthread_testcancel();
+            break;
+        }
+        if (!timeout_ms) {
+            result = match ? -11 : -2;
+            break;
+        }
+        int error = pthread_cond_timedwait(&local_change, &local_lock, &limit);
+        if (error) {
+            result = error == ETIMEDOUT ? -110 : -5;
+            break;
+        }
+    }
+    pthread_cleanup_pop(0);
+    pthread_mutex_unlock(&local_lock);
+    return result;
+}
+
+static int make_local(enum kind kind, int flags, int handle) {
+    int fd = create(kind, flags, handle);
+    if (fd >= 0) lookup(fd)->identity = generation;
+    return fd;
+}
+
+static long local_create(const word *r, thread_range valid) {
+    if ((int)r[0] != 1) return -97;
+    if (((int)r[1] & ~(CE | NB)) != 1 || (int)r[2]) return -93;
+    if (r[8] == 198) return make_local(UNBOUND, (int)r[1], -1);
+    if (!valid(r[3], 8, 1)) return -14;
+    int pair[2], fds[2], rc = pair_create(pair);
+    if (rc) return rc;
+    fds[0] = make_local(PEER, (int)r[1], pair[0]);
+    if (fds[0] < 0) {
+        close_pair(pair);
+        return fds[0];
+    }
+    fds[1] = make_local(PEER, (int)r[1], pair[1]);
+    if (fds[1] < 0) {
+        release(fds[0]);
+        close(pair[1]);
+        return fds[1];
+    }
+    memcpy((void *)r[3], fds, sizeof fds);
+    return 0;
+}
+
+static long local_bind_or_connect(const word *r, thread_range valid, struct object *o) {
+    struct unix_name name = {0};
+    if (o->kind != UNBOUND || o->node) return -22;
+    if (r[2] <= 2 || r[2] > sizeof name) return -22;
+    if (!valid(r[1], r[2], 0)) return -14;
+    memcpy(&name, (void *)r[1], r[2]);
+    if (name.family != 1) return -97;
+    int lock_file, bind_name = r[8] == 200;
+    if (!memchr(name.path, 0, sizeof name.path)) return -36;
+    enum desktop_endpoint endpoint = classify(name.path, &lock_file);
+    if (!endpoint || lock_file) return bind_name ? -13 : -2;
+    pthread_mutex_lock(&local_lock);
+    struct node *n = find_node(name.path);
+    long rc = 0;
+    if (bind_name) {
+        if (n) rc = -98;
+        else if (!(n = add_node(name.path, endpoint, 0))) rc = -28;
+        else {
+            o->node = n;
+            ++n->refs;
+            memcpy(o->address, name.path, sizeof o->address);
+        }
+    } else if (!n) rc = -2;
+    else {
+        int client = queue_client(n, 0);
+        if (client < 0) rc = client;
+        else {
+            o->handle = client;
+            o->kind = PEER;
+            memcpy(o->peer, name.path, sizeof o->peer);
+        }
+    }
+    pthread_mutex_unlock(&local_lock);
+    if (!rc) refresh(o, IN | OUT | HUP);
+    return rc;
+}
+
+static long listen_local(const word *r, struct object *o) {
+    if (!o->node || (o->kind != UNBOUND && o->kind != LISTENER)) return -22;
+    int limit = (int)r[1];
+    if (limit < 0 || limit > BACKLOG) limit = BACKLOG;
+    if (!limit) limit = 1;
+    int pair[2] = {-1, -1};
+    if (o->kind != LISTENER) {
+        if (pipe(pair)) return failure(errno);
+        if (configure(pair[0]) || configure(pair[1])) {
+            close_pair(pair);
+            return -5;
+        }
+    }
+    pthread_mutex_lock(&local_lock);
+    if (o->kind != LISTENER) {
+        o->kind = LISTENER;
+        o->handle = pair[0];
+        o->node->writer = pair[1];
+    }
+    o->node->limit = limit;
+    pthread_cond_broadcast(&local_change);
+    pthread_mutex_unlock(&local_lock);
+    refresh(o, IN);
+    return 0;
+}
+
+static long address_output(thread_range valid, word data, word pointer, const char *path, int copy) {
+    if (!valid(pointer, 4, 0) || !valid(pointer, 4, 1)) return -14;
+    uint32_t length;
+    memcpy(&length, (void *)pointer, 4);
+    if (length > INT_MAX) return -22;
+    uint32_t full = *path ? (uint32_t)strlen(path) + 3 : 2;
+    if (length > full) length = full;
+    if (length && !valid(data, length, 1)) return -14;
+    if (copy) {
+        struct unix_name address = {.family = 1};
+        if (*path) memcpy(address.path, path, full - 2);
+        if (length) memcpy((void *)data, &address, length);
+        memcpy((void *)pointer, &full, 4);
+    }
+    return 0;
+}
+
+static long accept_local(const word *r, thread_range valid, int fd, struct object *o) {
+    if (o->kind != LISTENER) return -22;
+    int flags = r[8] == 242 ? (int)r[3] : 0;
+    if (flags & ~(CE | NB)) return -22;
+    word token = slots[fd - FIRST].generation;
+    for (;;) {
+        if (slots[fd - FIRST].generation != token) return -9;
+        if (r[1]) {
+            long rc = address_output(valid, r[1], r[2], "", 0);
+            if (rc) return rc;
+        }
+        pthread_mutex_lock(&local_lock);
+        struct node *n = o->node;
+        if (n->count) {
+            int accepted = make_local(PEER, flags, n->queued[0]);
+            if (accepted < 0) {
+                pthread_mutex_unlock(&local_lock);
+                return accepted;
+            }
+            unsigned char byte;
+            ssize_t consumed;
+            do consumed = read(o->handle, &byte, 1); while (consumed < 0 && errno == EINTR);
+            --n->count;
+            memmove(n->queued, n->queued + 1, n->count * sizeof(int));
+            int empty = !n->count;
+            pthread_cond_broadcast(&local_change);
+            pthread_mutex_unlock(&local_lock);
+            if (empty) refresh(o, IN);
+            struct object *peer = lookup(accepted);
+            memcpy(peer->address, o->address, sizeof peer->address);
+            peer->passcred = o->passcred;
+            long rc = r[1] ? address_output(valid, r[1], r[2], "", 1) : 0;
+            if (rc || consumed != 1) {
+                release(accepted);
+                return rc ? rc : -5;
+            }
+            return accepted;
+        }
+        pthread_mutex_unlock(&local_lock);
+        if (o->flags & NB) return -11;
+        signal_pending();
+        struct survey s = {.until = UINT64_MAX, .count = 1};
+        s.fds[0] = (struct pollfd){o->handle, POLLIN, 0};
+        int rc = wait_survey(&s);
+        if (rc) return rc;
+    }
+}
+
+static long socket_options(const word *r, thread_range valid, struct object *o) {
+    if (r[1] != 1) return -92;
+    int option = (int)r[2];
+    if (r[8] == 208) {
+        if (option != 16) return -92;
+        if (r[4] < 4) return -22;
+        if (!valid(r[3], 4, 0)) return -14;
+        int value;
+        memcpy(&value, (void *)r[3], 4);
+        o->passcred = !!value;
+        return 0;
+    }
+    if (!valid(r[4], 4, 0) || !valid(r[4], 4, 1)) return -14;
+    uint32_t n;
+    memcpy(&n, (void *)r[4], 4);
+    if (n > INT_MAX) return -22;
+    int answer[3] = {0};
+    uint32_t length = 4;
+    switch (option) {
+    case 3: case 39: answer[0] = 1; break;
+    case 4: case 38: break;
+    case 16: answer[0] = o->passcred; break;
+    case 17:
+        if (o->kind != PEER && o->kind != DISPLAY) return -107;
+        answer[0] = getpid();
+        length = 12;
+        break;
+    case 30: answer[0] = o->kind == LISTENER; break;
+    default: return -92;
+    }
+    if (n > length) n = length;
+    if (n && !valid(r[3], n, 1)) return -14;
+    if (n) memcpy((void *)r[3], answer, n);
+    memcpy((void *)r[4], &n, 4);
+    return 0;
+}
+
+static long local_call(const word *r, thread_range valid, int fd, struct object *o) {
+    if (!local_socket(o)) return -88;
+    switch (r[8]) {
+    case 200: case 203: return local_bind_or_connect(r, valid, o);
+    case 201: return listen_local(r, o);
+    case 202: case 242: return accept_local(r, valid, fd, o);
+    case 204: return address_output(valid, r[1], r[2], o->address, 1);
+    case 205:
+        if (o->kind != PEER && o->kind != DISPLAY) return -107;
+        return address_output(valid, r[1], r[2], o->peer, 1);
+    case 206: case 207: return io_wait(r, valid, fd, o);
+    case 208: case 209: return socket_options(r, valid, o);
+    case 210: {
+        if (o->kind != PEER && o->kind != DISPLAY) return -107;
+        if (r[1] > 2) return -22;
+        int how = r[1] == 0 ? SHUT_RD : r[1] == 1 ? SHUT_WR : SHUT_RDWR;
+        if (shutdown(o->handle, how)) return failure(errno);
+        refresh(o, IN | OUT | RDHUP | HUP);
+        return 0;
+    }
+    default: return -38;
+    }
+}

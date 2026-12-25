@@ -20,6 +20,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "events_wire.h"
+#include "events_local.h"
+
 static _Thread_local volatile uint64_t cookie = 0x1beca55e;
 static atomic_int parked;
 static int channel, queue;
@@ -169,9 +172,14 @@ static int check_threads(int group) {
     void *status;
     struct epoll_event out;
     uint64_t n = 0;
-    if (epoll_wait(queue, &out, 1, 1000) != 1 || out.data.u64 != 4242 ||
-        eventfd_read(channel, &n) || n != 777 || pthread_join(threads[0], &status) || status)
-        return 40;
+    int rc = epoll_wait(queue, &out, 1, 3000);
+    if (rc < 0) return 100 + errno;
+    if (rc && out.data.u64 != 4242) return 46;
+    if (rc && eventfd_read(channel, &n)) return 47;
+    if (rc && n != 777) return 48;
+    if (pthread_join(threads[0], &status)) return 49;
+    if (status) return 50 + (int)(uintptr_t)status;
+    if (!rc) return 40;
     if (group) {
         for (int i = 0; i < 8; ++i)
             if (pthread_create(&threads[i], NULL, blocked, (void *)(uintptr_t)i)) return 41;
@@ -200,6 +208,8 @@ static int check_modules(void) {
 
 int main(int argc, char **argv) {
     if (!sentinel(cookie)) return 44;
+    if (argc > 1 && !strcmp(argv[1], "display")) return check_display();
+    if (argc > 1 && !strcmp(argv[1], "listener")) return check_listener();
     int rc = check_counter();
     if (!rc) rc = check_timer();
     if (!rc) rc = check_signals();

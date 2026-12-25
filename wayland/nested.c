@@ -5,6 +5,7 @@
 #include <EGL/egl.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,6 +79,33 @@ static void *serve(void *context) {
     return NULL;
 }
 
+static int keymap(int fd) {
+    struct names {
+        const char *rules, *model, *layout, *variant, *options;
+    };
+    void *lib = dlopen("libxkbcommon.so.0",RTLD_NOW|RTLD_LOCAL);
+    if (!lib) return 0;
+    void *(*context_new)(int) = dlsym(lib,"xkb_context_new");
+    void (*context_unref)(void *) = dlsym(lib,"xkb_context_unref");
+    void *(*map_new)(void *,const struct names *,int) = dlsym(lib,"xkb_keymap_new_from_names");
+    char *(*serialize)(void *,int) = dlsym(lib,"xkb_keymap_get_as_string");
+    void (*map_unref)(void *) = dlsym(lib,"xkb_keymap_unref");
+    if (!context_new || !context_unref || !map_new || !serialize || !map_unref) return 0;
+    struct names layout = {"evdev","pc105","us",NULL,NULL};
+    void *context = context_new(0);
+    void *map = context ? map_new(context,&layout,0) : NULL;
+    char *text = map ? serialize(map,1) : NULL;
+    if (map) map_unref(map);
+    if (context) context_unref(context);
+    dlclose(lib);
+    if (!text) return 0;
+    size_t len = strlen(text)+1;
+    int seals = F_SEAL_SEAL|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_WRITE;
+    int ok = len <= 1<<20 && pwrite(fd,text,len,0) == (ssize_t)len && !fcntl(fd,F_ADD_SEALS,seals);
+    free(text);
+    return ok;
+}
+
 static void __attribute__((constructor)) start(void) {
     struct lx_library lib = {dlopen("libEGL-native.so",RTLD_NOW|RTLD_LOCAL),
                              dlopen("libGLESv2.so.2",RTLD_NOW|RTLD_LOCAL)};
@@ -85,8 +113,16 @@ static void __attribute__((constructor)) start(void) {
     if (!getenv("LINXNU_DIRECT")) return;
     direct = 1;
     output = (struct lx_output){256,192,60000,NULL,allowed,present,stamp,key,NULL,
-                                memfd_create("keymap",MFD_CLOEXEC),lx_egl_targets(1)};
-    if (output.keymap < 0 || pthread_create(&worker,NULL,serve,NULL)) lx_drop_connection();
+                                memfd_create("keymap",MFD_CLOEXEC|MFD_ALLOW_SEALING),lx_egl_targets(1),-1};
+    if (output.keymap < 0) lx_drop_connection();
+    const char *keyboard = getenv("LINXNU_INPUT");
+    if (keyboard) {
+        char *end;
+        long n = strtol(keyboard,&end,10);
+        if (*end || n < 3 || n > INT_MAX || !keymap(output.keymap)) lx_drop_connection();
+        output.events = (int)n;
+    }
+    if (pthread_create(&worker,NULL,serve,NULL)) lx_drop_connection();
 }
 
 __attribute__((visibility("default"))) __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *name) {
@@ -97,6 +133,7 @@ static void __attribute__((destructor)) report(void) {
     if (direct) {
         shutdown(STDIN_FILENO,SHUT_RD);
         if (pthread_join(worker,NULL) || failed || frames != 3 || close(output.keymap)) lx_drop_connection();
+        if (output.events >= 0 && close(output.events)) lx_drop_connection();
     }
     if (!lx_egl_ok() || fd != -1) lx_drop_connection();
     fprintf(stderr,"Wayland EGL shutdown with %s\n",direct ? "direct buffers" : "wl_shm");

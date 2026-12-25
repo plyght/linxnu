@@ -47,7 +47,7 @@ def environment(work, mode, guest):
     return env
 
 
-def command(work, mode, runner, client):
+def command(work, mode, runner, client, keyboard):
     ld = work / "ld-linux-aarch64.so.1"
     ld.write_bytes(read("usr/lib/" + ld.name))
     ld.chmod(0o700)
@@ -64,6 +64,8 @@ def command(work, mode, runner, client):
     settings = 'workspace "One"\n'
     if client:
         settings += "animations {\n    off\n}\nhotkey-overlay {\n    skip-at-startup\n}\n"
+    if keyboard:
+        settings += "binds {\n    Ctrl+F11 { focus-workspace 2; }\n}\n"
     config.write_text(settings)
     return [*runner, ld, "--inhibit-cache", *preload, "--library-path",
             f"{work}:{ARCH}:{ARCH}/libproxy:{LIB}", (ROOT / "usr/bin/niri").absolute(), "--config", config]
@@ -128,7 +130,22 @@ def run_client(process, ipc, work, env, runner, errors):
             require(child.wait(timeout=10) == 0, "Weston did not exit cleanly")
 
 
-def exercise(process, work, frames, client, env, runner, errors):
+def switch_by_keyboard(ipc, keyboard, workspace):
+    with request_stream(ipc, "EventStream") as (reply, stream):
+        require(reply == "Handled", "No Niri workspace events")
+        for code, value in ((29, 1), (87, 1), (87, 0), (29, 0)):
+            now = time.monotonic_ns()
+            keyboard.sendall(struct.pack("<qqHHi", now//1000000000, now//1000%1000000, 1, code, value))
+        for _ in range(64):
+            event = read_message(stream)
+            if "WorkspaceActivated" in event:
+                require(event["WorkspaceActivated"] == {"id": workspace, "focused": True},
+                        "Wrong workspace after Ctrl+F11")
+                return
+        raise ValueError("Keyboard failed to wake idle Niri")
+
+
+def exercise(process, work, frames, client, env, runner, errors, keyboard):
     end = time.monotonic()+90
     while time.monotonic() < end:
         require(process.poll() is None, "Niri exited before IPC")
@@ -150,8 +167,11 @@ def exercise(process, work, frames, client, env, runner, errors):
             and any(s["idx"] == 2 and not s["is_active"] for s in spaces), "Missing Niri workspaces")
     if client:
         return run_client(process, ipc, work, env, runner, errors)
-    action = {"Action": {"FocusWorkspace": {"reference": {"Index": 2}}}}
-    require(query(ipc, action) == "Handled", "Niri rejected workspace change")
+    if keyboard:
+        switch_by_keyboard(ipc, keyboard, next(s["id"] for s in spaces if s["idx"] == 2))
+    else:
+        action = {"Action": {"FocusWorkspace": {"reference": {"Index": 2}}}}
+        require(query(ipc, action) == "Handled", "Niri rejected workspace change")
     require(process.wait(timeout=30) == 0, "Niri did not exit cleanly")
 
 
@@ -165,31 +185,42 @@ def launch(command, **options):
                 process.kill()
 
 
-def capture(mode, runner, work, frames, errors, client):
-    command_line = command(work, mode, runner, client)
+def capture(mode, runner, work, frames, errors, client, keyboard):
+    command_line = command(work, mode, runner, client, keyboard)
     with contextlib.ExitStack() as stack:
         host, guest = map(stack.enter_context, socket.socketpair())
         env = environment(work, mode, guest)
+        if mode == "direct" and client:
+            env["MESA_GLES_VERSION_OVERRIDE"] = "3.0"
+            env["MESA_EXTENSION_OVERRIDE"] = "-GL_OES_EGL_image_external -GL_OES_EGL_image_external_essl3"
+        fds = [guest.fileno()]
+        trigger = None
+        if keyboard:
+            trigger, events = map(stack.enter_context, socket.socketpair(type=socket.SOCK_DGRAM))
+            env["LINXNU_INPUT"] = str(events.fileno())
+            fds.append(events.fileno())
         if mode != "direct":
             server = stack.enter_context(launch([Path("build/wayland-check").absolute(), "--reference"],
                                                 cwd=work, stdin=host, stdout=frames, stderr=errors))
-        process = stack.enter_context(launch(command_line, cwd=work, env=env, pass_fds=(guest.fileno(),),
+        process = stack.enter_context(launch(command_line, cwd=work, env=env, pass_fds=fds,
                                              stdin=host if mode == "direct" else subprocess.DEVNULL,
                                              stdout=frames if mode == "direct" else errors, stderr=errors))
         host.close()
         guest.close()
-        exercise(process, work, frames, client, env, runner, errors)
+        if keyboard:
+            events.close()
+        exercise(process, work, frames, client, env, runner, errors, trigger)
         if mode != "direct":
             require(server.wait(timeout=10) == 0, "Wayland server exited uncleanly")
 
 
-def validate(mode, data, log, client):
+def validate(mode, data, log, client, keyboard):
     require(len(data) == 3*SIZE, "Expected three untruncated Niri frames")
     frames = []
     for offset in range(0, len(data), SIZE):
         require(struct.unpack_from("<IIII", data, offset) == (WIDTH, HEIGHT, 0, 1), "Wrong frame metadata")
         frame = data[offset+16:offset+SIZE]
-        if offset or not client:
+        if (offset and not keyboard) or (not offset and not client):
             require(len(set(struct.iter_unpack("<I", frame))) > 64, "Missing rendered Niri content")
         frames.append(frame)
     if client:
@@ -208,6 +239,9 @@ def validate(mode, data, log, client):
                 b"Wayland GLES renderer softpipe" in log and b"Wayland EGL shutdown with " + label in log,
                 "Missing EGL platform or clean shutdown")
     if mode == "direct":
+        if client:
+            require(b"Wayland GLES using sampler2D without GL_OES_EGL_image_external" in log,
+                    "Missing shared-memory shader fallback")
         result = re.findall(rb"Wayland GPU buffers (\d+) submitted, (\d+) released, (\d+) callbacks, "
                             rb"(\d+) peak in flight", log)
         require(len(result) == 1, "Missing buffer lifetime result")
@@ -216,13 +250,13 @@ def validate(mode, data, log, client):
     return frames[:2] if client else frames[:1]
 
 
-def run(mode, runner, client):
+def run(mode, runner, client, keyboard=False):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
-            capture(mode, runner, Path(tmp).resolve(), frames, errors, client)
+            capture(mode, runner, Path(tmp).resolve(), frames, errors, client, keyboard)
             frames.seek(0)
             errors.seek(0)
-            return validate(mode, frames.read(3*SIZE+1), errors.read(1 << 20), client)
+            return validate(mode, frames.read(3*SIZE+1), errors.read(1 << 20), client, keyboard)
         except Exception:
             errors.seek(max(0, os.fstat(errors.fileno()).st_size - 3000))
             sys.stderr.buffer.write(errors.read(3000))
@@ -241,3 +275,5 @@ if __name__ == "__main__":
             require(run(mode, runner, client) == baseline, f"Niri frames changed on {mode}")
             pixels = "desktop and app pixels match" if client else "startup pixels match"
             print(f"PASS Niri {mode}, {label}, {pixels}, repaint and clean shutdown", flush=True)
+    run("direct", runner, False, keyboard=True)
+    print("PASS XKBv1 Ctrl+F11 changed the focused workspace while Niri was idle", flush=True)

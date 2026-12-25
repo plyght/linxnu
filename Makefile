@@ -357,6 +357,8 @@ mac-egl: build/egl-index.json
 
 DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH) macos/events.c
 MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
+WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
+WINIT_RUN ?= $(ARM_RUN)
 .PHONY: module-packages module-index mac-modules arm-modules
 module-packages: arch-packages
 	python3 -B loader/modules.py --fetch
@@ -369,13 +371,13 @@ mac-modules: build/arch-index.json build/module-index.json module-packages
 	python3 -B loader/modules.py
 	$(MAC_CC) $(MODULE_FLAGS) build/modules.s build/kernel.s -o build/modules-lua
 	python3 -B threads/emit.py --events build/events.s
-	$(MAC_CC) $(MODULE_FLAGS) build/events.s build/kernel.s -o build/events
+	$(MAC_CC) $(MODULE_FLAGS) -DLINXNU_DISPLAY_FIXTURE wayland/server.c build/events.s build/kernel.s -o build/events
 	python3 -B tests/modules.py hosted
 arm-modules: build/ref-kernel.o build/arch-index.json build/module-index.json module-packages
 	python3 -B loader/modules.py --linux > build/modules.log
 	$(ARM_CC) $(MODULE_FLAGS) build/modules.s $(ARM_KERNEL) $$(tail -1 build/modules.log) -o build/modules-lua
 	python3 -B threads/emit.py --events build/events.s --linux > build/events.log
-	$(ARM_CC) $(MODULE_FLAGS) build/events.s $(ARM_KERNEL) $$(tail -1 build/events.log) -o build/events
+	$(ARM_CC) $(MODULE_FLAGS) -DLINXNU_DISPLAY_FIXTURE wayland/server.c build/events.s $(ARM_KERNEL) $$(tail -1 build/events.log) -o build/events
 	python3 -B tests/modules.py hosted $(ARM_RUN)
 
 DESKTOP_APPS = niri quickshell
@@ -387,6 +389,24 @@ desktop-index: desktop-packages
 	python3 -B loader/desktop.py --index
 desktop-reference: desktop-packages
 	python3 -B tests/desktop.py reference $(ARM_RUN)
+	python3 -B loader/assets.py --keymap $(ARM_RUN)
+	python3 -B tests/assets.py
+.PHONY: arm-winit mac-winit
+arm-winit: build/ref-kernel.o build/desktop-index.json build/keymap.xkb desktop-packages
+	python3 -B loader/assets.py build/assets.s --linux
+	$(ARM_CC) tests/assets.c macos/assets.c build/assets.s $(ARM_KERNEL) -o build/test-assets
+	$(ARM_RUN) build/test-assets
+	python3 -B loader/winit.py --linux > build/winit.log
+	$(filter-out -static,$(ARM_CC)) $(WINIT_FLAGS) build/assets.s build/winit.s $(ARM_KERNEL) $$(tail -1 build/winit.log) -ldl -o build/winit
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/winit.py linux $(WINIT_RUN) build/winit
+mac-winit: build/desktop-index.json build/keymap.xkb desktop-packages
+	python3 -B loader/assets.py build/assets.s
+	$(MAC_CC) tests/assets.c macos/assets.c build/assets.s build/kernel.s -o build/test-assets
+	build/test-assets
+	python3 -B gpu/angle.py
+	python3 -B loader/winit.py > build/winit.log
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_FLAGS) gpu/metal.m gpu/bridge.m build/assets.s build/winit.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/winit
+	python3 -B tests/winit.py metal build/winit
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \

@@ -5,7 +5,10 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -15,14 +18,14 @@
 typedef unsigned long word;
 enum {
     FIRST = 64, LIMIT = 256, COUNT = LIMIT - FIRST, WATCHES = 1024, VECTORS = 64,
-    NB = 2048, CE = 524288, IN = 1, OUT = 4, ERR = 8, HUP = 16, NVAL = 32, RDHUP = 8192,
-    ONCE = 1u << 30, TASKS = IN | OUT | RDHUP | ERR | HUP,
+    NB = 2048, CE = 524288, IN = 1, PRI = 2, OUT = 4, ERR = 8, HUP = 16, NVAL = 32, RDHUP = 8192,
+    ONCE = 1u << 30, TASKS = IN | PRI | OUT | RDHUP | ERR | HUP,
     NS = 1000000000, MS = 1000000
 };
 
 static const uint32_t EDGE = 1u << 31;
 
-enum kind { FREE, COUNTER, TIMER, SIGNALS, QUEUE, READER, WRITER };
+enum kind { FREE, COUNTER, TIMER, SIGNALS, QUEUE, READER, WRITER, DISPLAY, SHARED, UNBOUND, LISTENER, PEER, LOCKFILE };
 
 struct event {
     uint32_t flags, padding;
@@ -33,6 +36,10 @@ struct object {
     enum kind kind;
     int refs, flags, handle, semaphore, monotonic, cursor;
     uint64_t value, deadline, interval, mask;
+    word size, identity;
+    int seals, readonly, maps, passcred, locked;
+    struct node *node;
+    char address[108], peer[108];
 };
 
 struct slot {
@@ -46,6 +53,11 @@ struct watch {
     int fd, disabled;
     uint32_t seen;
     struct event event;
+};
+
+struct linux_pollfd {
+    int32_t fd;
+    int16_t events, revents;
 };
 
 struct survey {
@@ -71,7 +83,7 @@ struct signal_info {
     unsigned char rest[112];
 };
 
-_Static_assert(sizeof(struct event) == 16 && sizeof(struct pollfd) == 8 &&
+_Static_assert(sizeof(struct event) == 16 && sizeof(struct linux_pollfd) == 8 &&
                sizeof(struct iovec) == 16 && sizeof(struct signal_info) == 128,
                "AArch64 events");
 
@@ -82,6 +94,13 @@ static word generation;
 static pthread_mutex_t signal_lock = PTHREAD_MUTEX_INITIALIZER;
 static int channel[2] = {-1, -1};
 static uint64_t posted, pending;
+static void display_reset(void);
+static void listeners_start(void);
+static void listeners_stop(void);
+static void detach(struct object *);
+static void backing_closed(struct object *);
+static long backing_control(struct object *, const word *);
+static long backing_io(struct object *, struct request *, int);
 
 static long failure(int error) {
     switch (error) {
@@ -116,10 +135,13 @@ int desktop_events_start(void) {
         ready = 0;
     }
     pthread_mutex_unlock(&signal_lock);
+    if (ready) listeners_start();
     return ready;
 }
 
 void desktop_events_reset(void) {
+    listeners_stop();
+    display_reset();
     for (int i = 0; i < COUNT; ++i)
         if (objects[i].kind != FREE && objects[i].handle >= 0) close(objects[i].handle);
     memset(objects, 0, sizeof objects);
@@ -210,6 +232,11 @@ static void release(int fd) {
     struct object *o = lookup(fd);
     slots[fd - FIRST] = (struct slot){0};
     if (!--o->refs) {
+        if (o->node) detach(o);
+        if (o->kind == SHARED) {
+            backing_closed(o);
+            return;
+        }
         if (o->handle >= 0) {
             thread_interrupt_io(o->handle);
             close(o->handle);
@@ -235,13 +262,18 @@ static long control(const word *r, int fd, struct object *o) {
     case 0: return duplicate(o, (int)r[2], 0);
     case 1: return s->cloexec;
     case 2: s->cloexec = (int)r[2] & 1; return 0;
-    case 3: return o->flags | (o->kind == READER ? 0 : o->kind == WRITER ? 1 : 2);
+    case 3:
+        if (o->kind == LOCKFILE || o->kind == PEER || o->kind == UNBOUND ||
+            o->kind == LISTENER || o->kind == DISPLAY) return o->flags | 131072 | 2;
+        if (o->kind == SHARED) return o->flags | 131072 | (o->readonly ? 0 : 2);
+        return o->flags | (o->kind == READER ? 0 : o->kind == WRITER ? 1 : 2);
     case 4:
-        if (r[2] & ~(word)(NB | 3)) return -22;
+        if (r[2] & ~(word)(NB | 131072 | 3)) return -22;
         o->flags = (int)r[2] & NB;
         notify();
         return 0;
     case 1030: return duplicate(o, (int)r[2], CE);
+    case 1033: case 1034: return backing_control(o, r);
     default: return -22;
     }
 }
@@ -415,6 +447,7 @@ static long epoll_control(const word *r, thread_range valid, struct object *o) {
     struct object *target = lookup(fd);
     if (o->kind != QUEUE || target == o || op < 1 || op > 3) return -22;
     if (!target) return -9;
+    if (target->kind == SHARED || target->kind == LOCKFILE) return -1;
     struct event event = {0};
     if (op != 2) {
         if (!valid(r[3], sizeof event, 0)) return -14;
@@ -471,19 +504,36 @@ static void watch_timer(struct object *o, struct survey *s) {
 static short interests(uint32_t mask) {
     short result = 0;
     if (mask & IN) result |= POLLIN;
+    if (mask & PRI) result |= POLLPRI;
     if (mask & OUT) result |= POLLOUT;
+#ifdef POLLRDHUP
+    if (mask & RDHUP) result |= POLLRDHUP;
+#else
+    if (mask & RDHUP) result |= POLLIN;
+#endif
     return result;
 }
 
 static uint32_t host_ready(struct object *o, struct survey *s, uint32_t mask, uint32_t seen) {
+    if (o->kind != DISPLAY && o->kind != PEER) mask &= ~RDHUP;
     short flags = interests(mask);
-    if (o->kind == READER) flags &= ~POLLOUT;
+    if (o->kind == READER || o->kind == LISTENER) flags &= ~POLLOUT;
     if (o->kind == WRITER) flags &= ~POLLIN;
     struct pollfd fd = {o->handle, flags, 0};
     if (poll(&fd, 1, 0) < 0) return ERR;
     uint32_t bits = 0;
     if (fd.revents & POLLIN) bits |= IN;
+    if (fd.revents & POLLPRI) bits |= PRI;
     if (fd.revents & POLLOUT) bits |= OUT;
+#ifdef POLLRDHUP
+    if (fd.revents & POLLRDHUP) bits |= RDHUP;
+#else
+    if ((mask & RDHUP) && (fd.revents & POLLIN)) {
+        unsigned char byte;
+        if (!recv(o->handle, &byte, 1, MSG_PEEK | MSG_DONTWAIT)) bits |= RDHUP;
+        else if (!(mask & IN) || (seen & IN)) flags &= ~POLLIN;
+    }
+#endif
     if (fd.revents & (POLLERR | POLLNVAL)) bits |= ERR;
     if (fd.revents & POLLHUP) {
         if (o->kind == WRITER) bits |= ERR;
@@ -536,7 +586,9 @@ static uint32_t ready(struct object *o, struct survey *s, uint32_t mask) {
     case SIGNALS:
         if (pending & o->mask) bits = IN;
         break;
-    case READER: case WRITER:
+    case SHARED: case LOCKFILE: bits = IN | OUT; break;
+    case UNBOUND: bits = OUT | HUP; break;
+    case READER: case WRITER: case DISPLAY: case LISTENER: case PEER:
         return host_ready(o, s, mask, 0);
     default: break;
     }
@@ -595,7 +647,7 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
 }
 
 static int poll_many(const word *r, thread_range valid, long *result) {
-    struct pollfd pollset[LIMIT];
+    struct linux_pollfd pollset[LIMIT];
     word tokens[LIMIT];
     if (r[1] > LIMIT) {
         *result = -22;
@@ -720,8 +772,11 @@ static long stream_io(struct object *o, struct request *req, int receive) {
 }
 
 static long io_once(struct object *o, struct request *req, int receive, struct survey *s) {
-    if (o->kind == READER || o->kind == WRITER) {
-        if ((o->kind == READER) != receive) return -9;
+    if (o->kind == SHARED) return backing_io(o, req, receive);
+    if (o->kind == LOCKFILE) return receive ? 0 : -95;
+    if (o->kind == UNBOUND || o->kind == LISTENER) return -107;
+    if (o->kind == READER || o->kind == WRITER || o->kind == DISPLAY || o->kind == PEER) {
+        if ((o->kind == READER && !receive) || (o->kind == WRITER && receive)) return -9;
         long rc = stream_io(o, req, receive);
         if (rc == -11) s->fds[s->count++] = (struct pollfd){o->handle, receive ? POLLIN : POLLOUT, 0};
         return rc;
@@ -765,7 +820,13 @@ static long io_once(struct object *o, struct request *req, int receive, struct s
 }
 
 static long io_wait(const word *r, thread_range valid, int fd, struct object *o) {
-    int receive = r[8] == 63 || r[8] == 65;
+    int receive = r[8] == 63 || r[8] == 65 || r[8] == 207;
+    int force = 0;
+    if (r[8] == 206 || r[8] == 207) {
+        if (o->kind != PEER && o->kind != DISPLAY) return -107;
+        if (r[4] || (r[3] & ~(receive ? 0x40ul : 0x4040ul))) return -95;
+        force = !!(r[3] & 0x40);
+    }
     struct request req;
     if (r[8] == 65 || r[8] == 66) {
         long rc = vectors(&req, valid, r[1], r[2]);
@@ -784,11 +845,14 @@ static long io_wait(const word *r, thread_range valid, int fd, struct object *o)
         signal_pending();
         struct survey s = {.until = UINT64_MAX};
         long rc = io_once(o, &req, receive, &s);
-        if (rc != -11 || (o->flags & NB)) return rc;
+        if (rc != -11 || force || (o->flags & NB)) return rc;
         rc = wait_survey(&s);
         if (rc) return rc;
     }
 }
+
+#include "events_wayland.h"
+#include "events_local.h"
 
 static long descriptor_call(const word *r, thread_range valid, int fd, struct object *o) {
     if (!o) return -9;
@@ -813,6 +877,15 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
         notify();
         return 0;
     }
+    case 79: case 80: case 291:
+        if (o->kind == LOCKFILE || local_socket(o)) return local_stat(r, valid, o);
+        return backing_call(r, valid, o);
+    case 46: case 62: case 67: case 68:
+        return backing_call(r, valid, o);
+    case 32: return file_lock(r, fd, o);
+    case 200: case 201: case 202: case 203: case 204: case 205: case 206: case 207:
+    case 208: case 209: case 210: case 242: return local_call(r, valid, fd, o);
+    case 211: case 212: return message_call(r, valid, fd, o);
     case 57: release(fd); return 0;
     case 63: case 64: case 65: case 66: return io_wait(r, valid, fd, o);
     case 86: case 87: return timer(r, valid, o);
@@ -822,7 +895,10 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
 
 int desktop_events_call(const word *r, thread_range valid, long *result) {
     int fd = (int)r[0];
+    if ((r[8] == 35 || r[8] == 56 || r[8] == 79 || r[8] == 291 || r[8] == 48 || r[8] == 439) &&
+        !in_range(fd) && local_path(r, valid, result)) return 1;
     switch (r[8]) {
+    case 198: case 199: *result = local_create(r, valid); break;
     case 19:
         if (r[1] & ~(word)(NB | CE | 1)) *result = -22;
         else {
@@ -838,6 +914,15 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         *result = (r[0] & ~(word)CE) ? -22 : create(QUEUE, fd, -1);
         break;
     case 59: *result = pipe_create(r, valid); break;
+    case 279:
+        if (!connected) return 0;
+        *result = backing_create(r, valid);
+        break;
+    case 215: case 216: case 226: return backing_change(r, result);
+    case 222:
+        if ((r[3] & 32) || !in_range((int)r[4])) return 0;
+        *result = backing_map(r, lookup((int)r[4]));
+        break;
     case 73: return poll_many(r, valid, result);
     case 74: *result = signal_fd(r, valid); break;
     case 85:
@@ -848,10 +933,14 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         }
         break;
     case 129: *result = signal_self(r); break;
+    case 200: case 201: case 202: case 203: case 204: case 205: case 206: case 207:
+    case 208: case 209: case 210: case 242:
     case 21: case 22: case 86: case 87: case 441:
         *result = descriptor_call(r, valid, fd, lookup(fd));
         break;
-    case 23: case 24: case 25: case 29: case 57:
+    case 23: case 24: case 25: case 29: case 32: case 57:
+    case 46: case 62: case 67: case 68: case 79: case 80: case 291:
+    case 211: case 212:
     case 63: case 64: case 65: case 66:
         if (!in_range(fd)) return 0;
         *result = descriptor_call(r, valid, fd, lookup(fd));

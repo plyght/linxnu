@@ -152,7 +152,7 @@ static void fullscreen(void *p, int enabled) {
     _check = check;
     _released = dispatch_semaphore_create(0);
     _output = (struct lx_output){800,600,60000,(__bridge void *)self,NULL,present,
-                                 check ? timestamp : NULL,NULL,NULL,-1,NULL};
+                                 check ? timestamp : NULL,NULL,NULL,-1,NULL,-1};
 #ifdef WAYLAND_EGL
     _output.width = 256;
     _output.height = 192;

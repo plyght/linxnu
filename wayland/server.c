@@ -1,8 +1,12 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "server.h"
 #include "slots.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -62,7 +66,8 @@ struct session {
     struct pool pools[MAX_FDS];
     uint32_t wm, surface, role, top, serial, configure, scale;
     uint32_t callbacks[MAX_CALLBACKS], count;
-    uint32_t attached, cursor, keyboard;
+    uint32_t attached, cursor, keyboard, keymap, mods, locked;
+    uint8_t down[256];
     int focused, fullscreen, offered_fullscreen;
     uint64_t offered_size;
     struct buffer pending;
@@ -343,6 +348,12 @@ static int configure(struct session *s) {
     return emit(s,s->top,0,cfg,s->fullscreen ? 4 : 3) && value(s,s->role,0,s->configure);
 }
 
+static int send_key(struct session *s, uint32_t ms, uint32_t code, int pressed) {
+    if (!code || code > 767) return 0;
+    uint32_t data[] = {++s->serial,ms,code,(uint32_t)pressed};
+    return emit(s,s->keyboard,3,data,4);
+}
+
 static int keyboard(struct session *s, uint32_t ms) {
     if (!s->keyboard || s->closing) return 1;
     if (!s->focused) {
@@ -351,14 +362,59 @@ static int keyboard(struct session *s, uint32_t ms) {
         if (!emit(s,s->keyboard,1,enter,3) || !emit(s,s->keyboard,4,modifiers,5)) return 0;
         s->focused = 1;
     }
+    if (s->output->events >= 0) return 1;
     uint32_t key = s->output->key(s->output->context);
-    if (!key) return 1;
-    if (key > 767) return 0;
-    uint32_t event[] = {++s->serial,ms,key,1};
-    if (!emit(s,s->keyboard,3,event,4)) return 0;
-    event[0] = ++s->serial;
-    event[3] = 0;
-    return emit(s,s->keyboard,3,event,4);
+    return !key || (send_key(s,ms,key,1) && send_key(s,ms,key,0));
+}
+
+enum {
+    LX_LCTRL = 29, LX_LSHIFT = 42, LX_RSHIFT = 54, LX_LALT = 56, LX_CAPSLOCK = 58, LX_NUMLOCK = 69,
+    LX_RCTRL = 97, LX_RALT = 100, LX_LMETA = 125, LX_RMETA = 126
+};
+enum {
+    LX_SHIFT = 1, LX_CAPS = 2, LX_CTRL = 4, LX_ALT = 8, LX_NUM = 16, LX_META = 64
+};
+
+static int key_event(struct session *s) {
+    struct lx_key_event key;
+    struct iovec io = {&key,sizeof key};
+    struct msghdr message = {.msg_iov=&io,.msg_iovlen=1};
+    ssize_t size;
+    do size = recvmsg(s->output->events,&message,0); while (size < 0 && errno == EINTR);
+    if (size != sizeof key || message.msg_flags & (MSG_TRUNC | MSG_CTRUNC) ||
+        key.seconds < 0 || key.microseconds < 0 || key.microseconds >= 1000000) return 0;
+    if (!key.type && !key.code && !key.value) return 1;
+    if (key.type != 1 || !key.code || key.code >= sizeof s->down || key.value < 0 || key.value > 2) return 0;
+    if (key.value == 2 || s->down[key.code] == key.value) return 1;
+    uint32_t ms = (uint32_t)key.seconds*1000+(uint32_t)key.microseconds/1000;
+    if (!send_key(s,ms,key.code,key.value)) return 0;
+    uint8_t *down = s->down;
+    down[key.code] = (uint8_t)key.value;
+    uint32_t depressed = 0, locked = s->locked;
+    if (down[LX_LSHIFT] || down[LX_RSHIFT]) depressed |= LX_SHIFT;
+    if (down[LX_LCTRL] || down[LX_RCTRL]) depressed |= LX_CTRL;
+    if (down[LX_LALT] || down[LX_RALT]) depressed |= LX_ALT;
+    if (down[LX_LMETA] || down[LX_RMETA]) depressed |= LX_META;
+    if (key.value && key.code == LX_CAPSLOCK) locked ^= LX_CAPS;
+    if (key.value && key.code == LX_NUMLOCK) locked ^= LX_NUM;
+    if (depressed == s->mods && locked == s->locked) return 1;
+    s->mods = depressed;
+    s->locked = locked;
+    uint32_t modifiers[] = {++s->serial,depressed,0,locked,0};
+    return emit(s,s->keyboard,4,modifiers,5);
+}
+
+static int wait_ready(struct session *s) {
+    if (!s->focused || s->closing || s->output->events < 0) return 1;
+    struct pollfd fds[] = {{s->socket,POLLIN,0},{s->output->events,POLLIN,0}};
+    for (;;) {
+        int n = poll(fds,2,-1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 1 || fds[1].revents & (POLLERR|POLLNVAL)) return 0;
+        if ((fds[1].revents & POLLIN) && !key_event(s)) return 0;
+        if (fds[0].revents) return 1;
+        if (fds[1].revents & POLLHUP) return 0;
+    }
 }
 
 static int commit(struct session *s) {
@@ -376,6 +432,8 @@ static int commit(struct session *s) {
                 uint32_t leave[] = {++s->serial,s->surface};
                 if (!emit(s,s->keyboard,2,leave,2)) return 0;
                 s->focused = 0;
+                memset(s->down,0,sizeof s->down);
+                s->mods = s->locked = 0;
             }
             s->configured = s->mapped = 0;
             return 1;
@@ -527,7 +585,7 @@ static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, uns
     case SEAT:
         if (op == 1 && n == 1 && !s->keyboard && create(s,p[0],KEYBOARD,1)) {
             s->keyboard = p[0];
-            uint32_t map[] = {0,0};
+            uint32_t map[] = {s->keymap ? 1u : 0u,s->keymap};
             return send_event(s,s->keyboard,0,map,2,s->output->keymap);
         }
         break;
@@ -573,6 +631,7 @@ static int session(struct session *s) {
     if (!create(s,1,DISPLAY,1)) return -1;
     for (;;) {
         uint32_t header[2], data[MAX_REQUEST/4];
+        if (!wait_ready(s)) break;
         int ok = receive(s,header,sizeof header);
         if (!ok && !s->fds) return 0;
         if (ok != 1) break;
@@ -614,15 +673,31 @@ int lx_serve(int fd, const struct lx_output *output) {
     int on = 1;
     if (setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)) return -1;
 #endif
+    uint32_t keymap = 0;
     if (output->key) {
         struct stat st;
-        if (fstat(output->keymap,&st) || st.st_size || st.st_uid != geteuid() ||
+        if (fstat(output->keymap,&st) || st.st_uid != geteuid() ||
             st.st_nlink || !S_ISREG(st.st_mode)) return -1;
+        if (output->events >= 0) {
+            char end, start[10];
+            if (st.st_size < 32 || st.st_size > 1<<20 || !anonymous_pair(output->events) ||
+                getsockopt(output->events,SOL_SOCKET,SO_TYPE,&type,&size) || type != SOCK_DGRAM ||
+                pread(output->keymap,&end,1,st.st_size-1) != 1 || end ||
+                pread(output->keymap,start,sizeof start,0) != sizeof start ||
+                memcmp(start,"xkb_keymap",sizeof start)) return -1;
+#ifdef F_GET_SEALS
+            int seals = fcntl(output->keymap,F_GET_SEALS);
+            int required = F_SEAL_SEAL|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_WRITE;
+            if (seals < 0 || (seals & required) != required) return -1;
+#endif
+            keymap = (uint32_t)st.st_size;
+        } else if (st.st_size) return -1;
     }
     struct session *s = calloc(1,sizeof *s);
     if (!s) return -1;
     s->socket = fd;
     s->output = output;
+    s->keymap = keymap;
     int result = session(s);
     for (unsigned i = 0; i < s->fds; ++i) close(s->passed[i]);
     for (unsigned i = 0; i < MAX_FDS; ++i) {

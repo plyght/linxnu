@@ -47,9 +47,9 @@ def verify(reference, runner, directory):
         lua = root / "usr/bin/lua"
         path = FOLDER.absolute() / path.relative_to("/")
 
-    def run(command, output):
+    def run(command, output, errors=b""):
         result = subprocess.run([*runner, *command], cwd=directory, input=b"", timeout=30, capture_output=True)
-        if result.returncode or result.stdout != output or result.stderr:
+        if result.returncode or result.stdout != output or result.stderr != errors:
             raise SystemExit(f"Unexpected result {result.returncode} {result.stdout!r} {result.stderr!r}")
 
     program = "local path = " + json.dumps(str(path) + "/") + SCRIPT
@@ -61,6 +61,11 @@ def verify(reference, runner, directory):
     print("PASS Arch Lua loaded LPeg and LuaFileSystem, resolved MPFR and rejected missing modules and symbols")
     run([guest], b"events ok\n")
     run([guest, "group"], b"")
+    if not reference:
+        run([guest, "display"], b"", b"display server=0 frames=1\n")
+        print("PASS Linux shared frame, descriptor transfer, keymap and mapping permissions")
+        run([guest, "listener"], b"")
+        print("PASS private Wayland and IPC listeners, lock lifetime, peer shutdown and cancellation")
     print("PASS repeated libm reload, nested epoll, eventfd, timerfd, signalfd, pipe and blocked worker exit")
 
 

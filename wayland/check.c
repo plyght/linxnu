@@ -67,7 +67,7 @@ static void fullscreen(void *context, int enabled) {
 
 int main(int argc, char **argv) {
     struct state state = {0};
-    struct lx_output output = {800,600,60000,&state,NULL,present,timestamp,NULL,NULL,-1,NULL};
+    struct lx_output output = {800,600,60000,&state,NULL,present,timestamp,NULL,NULL,-1,NULL,-1};
 #ifdef WAYLAND_EGL
     if (argc != 2) return 2;
     int direct = !strcmp(argv[1],"--direct-check") || !strcmp(argv[1],"--direct-triangle-check");

@@ -6,6 +6,12 @@ struct lx_frame {
     uint32_t width, height, format, scale, image;
 };
 
+struct lx_key_event {
+    int64_t seconds, microseconds;
+    uint16_t type, code;
+    int32_t value;
+};
+
 struct lx_output {
     uint32_t width, height, millihertz;
     void *context;
@@ -16,6 +22,7 @@ struct lx_output {
     void (*fullscreen)(void *, int);
     int keymap;
     struct lx_exchange *targets;
+    int events;
 };
 
 int lx_serve(int, const struct lx_output *);

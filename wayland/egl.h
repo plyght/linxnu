@@ -18,6 +18,9 @@ const uint32_t *lx_egl_capture(uint32_t);
 
 #ifdef __APPLE__
 int lx_metal_start(void);
+#ifdef LINXNU_WINIT
+int lx_metal_capture(uint32_t, uint32_t, uint32_t);
+#endif
 int lx_metal_fence(void *, uint32_t);
 int lx_metal_finish(void);
 void lx_metal_retire(void);

@@ -5,3 +5,11 @@ int desktop_events_start(void);
 void desktop_events_reset(void);
 int desktop_events_call(const unsigned long *, thread_range, long *);
 int desktop_events_signal(int);
+int desktop_events_valid(unsigned long, unsigned long, int);
+int desktop_wayland_pair(int *);
+int desktop_wayland_allowed(void *, int);
+int desktop_wayland_import(int);
+void desktop_wayland_stop(void);
+
+enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2 };
+int desktop_listener_connect(enum desktop_endpoint, int);

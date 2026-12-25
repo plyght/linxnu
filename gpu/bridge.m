@@ -84,6 +84,20 @@
 }
 @end
 
+#ifdef LINXNU_WINIT
+int lx_metal_capture(uint32_t token, uint32_t width, uint32_t height) {
+    @autoreleasepool {
+        static LXProjector *projector;
+        if (!projector) {
+            id<MTLTexture> image = lx_metal_texture(token);
+            if (!image) return 0;
+            projector = [[LXProjector alloc] initWithQueue:[image.device newCommandQueue]];
+        }
+        return [projector verify:token width:width height:height];
+    }
+}
+#endif
+
 @implementation LXMetrics {
     dispatch_group_t _pending;
     unsigned _submitted, _shown, _dropped, _idle, _timeouts;
