@@ -8,11 +8,16 @@ int desktop_events_call(const unsigned long *, thread_range, long *);
 int desktop_events_signal(int);
 int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
+#ifdef LINXNU_QT
+#include "port.h"
+int desktop_wayland_attach(int, int);
+long desktop_sendfile(const unsigned long *, syscall_fn, service_fn, thread_range);
+#endif
 int desktop_wayland_allowed(void *, int);
 int desktop_wayland_import(int);
 void desktop_wayland_stop(void);
 
-enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2 };
+enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2, DESKTOP_QS_IPC = 3 };
 int desktop_listener_connect(enum desktop_endpoint, int);
 int desktop_wayland_pool(int, size_t);
 int desktop_wayland_keymap(int, int);

@@ -395,17 +395,17 @@ jobs:
         with:
           name: program-data
           path: build
-      - name: Render Arch Niri and a separate Weston client on Apple silicon using ANGLE Metal
+      - name: Run Arch Niri, Quickshell and Weston on Apple silicon using ANGLE Metal
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-winit
-      - name: Render both adapted programs on ARM Linux using Mesa
+          make mac-desktop-session
+      - name: Run the hosted desktop session on ARM Linux using Mesa
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
           sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg
-          make -o build/kernel.s arm-winit CC=gcc ARM_RUN=
+          make -o build/kernel.s arm-desktop-session CC=gcc ARM_RUN=
   desktop:
     needs: [desktop-index, el1, programs, linux-root]
     strategy:

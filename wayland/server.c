@@ -434,6 +434,13 @@ static int input_event(struct session *s) {
     if (size != sizeof key || message.msg_flags & (MSG_TRUNC | MSG_CTRUNC) ||
         key.seconds < 0 || key.microseconds < 0 || key.microseconds >= 1000000) return 0;
     if (!key.type && !key.code && !key.value) return 1;
+    if (key.type == LX_CLOSE && !key.code && !key.value) {
+        if (s->closing) return 1;
+        s->closing = 1;
+        return emit(s,s->top,1,NULL,0);
+    }
+    if (key.type == LX_RESIZE && !key.code && !key.value)
+        return s->closing || s->configure || s->offered_size == requested(s) || configure(s);
     uint32_t ms = (uint32_t)key.seconds*1000+(uint32_t)key.microseconds/1000;
     if (key.type == LX_ABSOLUTE) return motion(s,ms,key.code,key.value);
     if (key.type == LX_AXIS) return scroll(s,ms,key.code,key.value);
@@ -466,7 +473,7 @@ static int wait_ready(struct session *s) {
         if (n < 0 && errno == EINTR) continue;
         if (n < 1 || fds[1].revents & (POLLERR|POLLNVAL)) return 0;
         if ((fds[1].revents & POLLIN) && !input_event(s)) return 0;
-        if (fds[0].revents) return 1;
+        if (fds[0].revents || s->closing) return 1;
         if (fds[1].revents & POLLHUP) return 0;
     }
 }

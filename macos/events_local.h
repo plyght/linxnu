@@ -85,6 +85,14 @@ static enum desktop_endpoint classify(const char *path, int *lock_file) {
     *lock_file = 0;
     if (strncmp(path, "/tmp/", 5)) return 0;
     const char *cursor = path + 5;
+#ifdef LINXNU_QT
+    const char directory[] = "quickshell/by-id/";
+    if (!strncmp(cursor, directory, sizeof directory - 1)) {
+        cursor += sizeof directory - 1;
+        size_t n = strspn(cursor, "abcdefghijklmnopqrstuvwxyz0123456789");
+        return n && n <= 32 && !strcmp(cursor + n, "/ipc.sock") ? DESKTOP_QS_IPC : 0;
+    }
+#endif
     int ipc = !strncmp(cursor, "niri.", 5);
     if (ipc) cursor += 5;
     if (strncmp(cursor, "wayland-", 8)) return 0;
@@ -263,7 +271,7 @@ static void cancel_connect(void *context) {
 }
 
 int desktop_listener_connect(enum desktop_endpoint endpoint, int timeout_ms) {
-    if ((endpoint != DESKTOP_WAYLAND && endpoint != DESKTOP_NIRI_IPC) ||
+    if ((endpoint != DESKTOP_WAYLAND && endpoint != DESKTOP_NIRI_IPC && endpoint != DESKTOP_QS_IPC) ||
         timeout_ms < 0 || timeout_ms > 300000) return -22;
     uint64_t until = now(0) + (uint64_t)timeout_ms * MS;
     struct timespec limit = {(time_t)(until / NS), (long)(until % NS)};

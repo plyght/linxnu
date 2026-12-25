@@ -7,7 +7,7 @@ struct lx_frame {
 };
 
 enum {
-    LX_KEY = 1, LX_AXIS = 2, LX_ABSOLUTE = 3,
+    LX_KEY = 1, LX_AXIS = 2, LX_ABSOLUTE = 3, LX_CLOSE = 4, LX_RESIZE = 5,
     LX_HORIZONTAL = 6, LX_VERTICAL = 8, LX_POINTER_LEAVE = UINT16_MAX,
     LX_BTN_LEFT = 272, LX_BTN_RIGHT = 273, LX_BTN_MIDDLE = 274
 };

@@ -45,6 +45,17 @@ static int resource_path(const char *path) {
     return 1;
 }
 
+static long open_file(const char *path, word flags, word mode, int close_on_exec) {
+    word dst = 0;
+    while (dst < LIMIT && slots[dst]) ++dst;
+    if (dst == LIMIT) return -24;
+    long fd = invoke(56, -100, (word)path, flags, mode & 0777);
+    if (fd < 0) return fd;
+    slots[dst] = fd + 1;
+    cloexec[dst] = close_on_exec;
+    return dst;
+}
+
 static long file_at(const word *r, int (*valid)(word, word, int)) {
     if ((int)r[0] != -100) return -9;
     char path[128];
@@ -67,14 +78,7 @@ static long file_at(const word *r, int (*valid)(word, word, int)) {
                 if (r[8] == 35) return r[2] ? -22 : invoke(35, -100, (word)path, 0, 0);
                 if (r[2] & ~(word)(3 | 64 | 128 | 512 | 1024 | 0400000 | 02000000)) return -22;
             }
-            word dst = 0;
-            while (dst < LIMIT && slots[dst]) ++dst;
-            if (dst == LIMIT) return -24;
-            long fd = invoke(56, -100, (word)path, flags, r[3] & 0777);
-            if (fd < 0) return fd;
-            slots[dst] = fd + 1;
-            cloexec[dst] = !!(r[2] & 02000000);
-            return dst;
+            return open_file(path, flags, r[3], !!(r[2] & 02000000));
         }
         if ((c == '/' && path[0] != '/' && !(i == 1 && path[0] == '.')) || c < 32 || c > 126) return -13;
     }
@@ -104,6 +108,11 @@ long shell_call(const word *r, int (*valid)(word, word, int), long (*input)(unsi
                 void (*send)(int, const char *, int)) {
     word nr = r[8], x = r[0], y = r[1], z = r[2];
     unsigned char buf[CAP];
+    if (!valid && !input && !send) {
+        if (nr == STREAM_OPEN) return open_file((const char *)x, y, z, !!(y & 02000000));
+        if (nr == STREAM_FD) return x < LIMIT && slots[x] > 0 ? slots[x] - 1 : -9;
+        return -38;
+    }
     if (nr == 279) return memory_file(x, y, valid);
     if (nr == 96) return invoke(172, 0, 0, 0, 0);
     if (nr >= 172 && nr <= 178) return invoke(nr, 0, 0, 0, 0);

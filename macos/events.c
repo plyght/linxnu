@@ -922,6 +922,7 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         break;
     case 215: case 216: case 226: return backing_change(r, result);
     case 222:
+        if (r[3] == 0x32) return backing_change(r, result);
         if ((r[3] & 32) || !in_range((int)r[4])) return 0;
         *result = backing_map(r, lookup((int)r[4]));
         break;

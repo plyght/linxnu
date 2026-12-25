@@ -107,10 +107,17 @@ static int active_range(word p, word n, int write_access) {
 #else
 static word *glibc_stack(unsigned char *top) {
     const char *env[] = {"HOME=/", "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C",
-#ifdef LINXNU_WINIT
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
         "XDG_RUNTIME_DIR=/tmp", "XDG_CACHE_HOME=/tmp", "XDG_SESSION_TYPE=wayland",
         "WAYLAND_DISPLAY=linxnu-private", "WAYLAND_SOCKET=64", "XKB_CONFIG_ROOT=/usr/share/X11/xkb",
         "XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose", "FONTCONFIG_FILE=/etc/fonts/fonts.conf",
+#endif
+#ifdef LINXNU_QT
+        "LC_CTYPE=C.utf8",
+        "QS_CONFIG_PATH=/etc/xdg/quickshell/shell.qml", "QT_PLUGIN_PATH=/usr/lib/qt6/plugins",
+        "QT_QPA_PLATFORM=wayland", "QT_QUICK_BACKEND=software", "QSG_RENDER_LOOP=basic",
+        "QV4_FORCE_INTERPRETER=1", "QML_DISABLE_DISK_CACHE=1", "QT_WAYLAND_DISABLE_WINDOWDECORATION=1",
+        "QS_DISABLE_CRASH_HANDLER=1", "QS_DISABLE_DMABUF=1", "QS_DISABLE_FILE_WATCHER=1",
 #endif
     };
     enum { ENVC = sizeof env / sizeof *env };
@@ -207,7 +214,57 @@ static long open_image(int i) {
 }
 
 #ifdef LINXNU_MODULES
+#ifdef LINXNU_QT
+extern const unsigned char qt_platform[] __asm__("_lx_qt_platform");
+extern const unsigned char qt_platform_end[] __asm__("_lx_qt_platform_end");
+extern const unsigned char qt_shell[] __asm__("_lx_qt_shell");
+extern const unsigned char qt_shell_end[] __asm__("_lx_qt_shell_end");
+
+static long plugin_metadata(const struct mapped_image *m, const word *r) {
+    const unsigned char *data, *end;
+    if (!strcmp(m->spec->name, "libqwayland.so")) {
+        data = qt_platform;
+        end = qt_platform_end;
+    } else if (!strcmp(m->spec->name, "libxdg-shell.so")) {
+        data = qt_shell;
+        end = qt_shell_end;
+    } else return -9;
+    word length = (word)end - (word)data;
+    if (!length || length > 1 << 20) return -5;
+    if (r[8] == 291) {
+        if (!(r[2] & 0x1000) || r[2] & ~0x1900ul || !glibc_path(r[1], "")) return -22;
+        if (!valid(r[4], 256, 1)) return -14;
+        word stat[32] = {(4096ul << 32) | 0x707, 0, 1, 0100444ul << 32,
+                         FILE_BASE + (word)(m - images) + 1, length, (length + 511) / 512};
+        memcpy((void *)r[4], stat, sizeof stat);
+        return 0;
+    }
+    if (r[0] || r[1] != length || r[2] != 1 || r[3] != 1 || r[5]) return -13;
+    word request[9] = {0, length, 3, 0x22, ~0ul, [8] = 222};
+    long address = memory_call(request);
+    if (address < 0) return address;
+    memcpy((void *)address, data, length);
+    request[0] = (word)address;
+    request[2] = 1;
+    request[8] = 226;
+    long rc = memory_call(request);
+    if (!rc) return address;
+    request[8] = 215;
+    memory_call(request);
+    return rc;
+}
+#endif
+
 static int module_call(const word *r, long *result) {
+#ifdef LINXNU_QT
+    if (r[8] == 291 || (r[8] == 222 && r[3] == 1)) {
+        word fd = r[8] == 291 ? r[0] : r[4];
+        if (fd >= FILE_BASE && fd < FILE_BASE + MAX_IMAGES && files[fd - FILE_BASE].image) {
+            *result = plugin_metadata(files[fd - FILE_BASE].image, r);
+            return 1;
+        }
+    }
+#endif
     if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~02000000ul)) {
         for (word i = glibc_initial; i < active_count; ++i) {
             const char *path = glibc_paths[i];

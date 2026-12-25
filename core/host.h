@@ -11,6 +11,7 @@ void linux_stop(void);
 word switch_count(void);
 long lkl_syscall(long nr, long *args);
 
+enum { STREAM_OPEN = 1, STREAM_FD };
 long stream_call(const word *, int (*)(word, word, int), long (*)(unsigned char *));
 int check_stream(void);
 long shell_call(const word *, int (*)(word, word, int), long (*)(unsigned char *),

@@ -5,7 +5,12 @@
 #endif
 #ifdef LINXNU_DESKTOP
 #include "events.h"
-#ifdef LINXNU_WINIT
+#ifdef LINXNU_QT
+#include "channel.h"
+#include "qt_files.h"
+static int qt_control = -1;
+#endif
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
 #include "disposition.h"
 #include "winit.h"
 extern const char code_begin[] __asm__("_app_code_begin");
@@ -77,7 +82,7 @@ static int valid(word p, word n, int write_access) {
     return memory_valid(p, n, write_access);
 }
 
-#ifdef LINXNU_WINIT
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
 #ifdef LINXNU_TRACE_FAULT
 #include "fault.h"
 #endif
@@ -124,7 +129,7 @@ failed:
 #endif
 
 static long memory(const word *r) {
-#ifdef LINXNU_WINIT
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
     if (r[8] == 222 && !(r[3] & 32) && r[4] >= 3 && r[4] < 64) return mapped_file(r);
 #endif
 #ifdef DISTRO
@@ -135,14 +140,22 @@ static long memory(const word *r) {
 }
 
 static long receive(unsigned char *dst) {
+#ifdef LINXNU_QT
+    (void)dst;
+    return 0;
+#else
     if (!dst) return 1;
     int c = getchar();
     if (c == EOF) return ferror(stdin) ? -5 : 0;
     *dst = (unsigned char)c;
     return 1;
+#endif
 }
 
 static void send_bytes(int fd, const char *p, int n) {
+#ifdef LINXNU_QT
+    fd = 2;
+#endif
     FILE *out = fd == 1 ? stdout : stderr;
     if (fwrite(p, 1, n, out) != (size_t)n || fflush(out)) exit(125);
 }
@@ -240,7 +253,25 @@ long ash_syscall(const word *r) {
     long result;
     if (glibc_call(r, &result)) return result;
 #ifdef LINXNU_DESKTOP
-    if (desktop_events_call(r, valid, &result)) return result;
+    if (desktop_events_call(r, valid, &result)) {
+#ifdef LINXNU_QT
+        if (r[8] == 201 && !result && qt_control >= 0) {
+            int ipc = desktop_listener_connect(DESKTOP_QS_IPC, 0);
+            if (ipc >= 0) {
+                int ok = desktop_share(qt_control, 'Q', ipc, -1);
+                close(ipc);
+                close(qt_control);
+                qt_control = -1;
+                if (!ok) return -5;
+            }
+        }
+#endif
+        return result;
+    }
+#ifdef LINXNU_QT
+    if (r[8] == 71) return desktop_sendfile(r, ram_call, dispatch, valid);
+    if (qt_files_call(r, ram_call, dispatch, valid, &result)) return result;
+#endif
 #endif
 #endif
 #ifdef LINXNU_NIRI_ROOT
@@ -257,7 +288,7 @@ long ash_syscall(const word *r) {
     case 46: case 279: return dispatch(r, valid, receive, send_bytes);
 #endif
     case 134:
-#ifdef LINXNU_WINIT
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
         if (r[0] == 7) return guest_bus_action(ram_call, valid, (word)code_begin, (word)code_end, r);
 #endif
         return pipe_action(r);
@@ -397,7 +428,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     dispatch = service;
 #ifdef LINXNU_DESKTOP
     if (supply_file(linux_call)) return 1;
-#ifdef LINXNU_WINIT
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
     if (desktop_assets(linux_call)) return 1;
 #endif
 #endif
@@ -438,6 +469,12 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #ifdef LINXNU_THREADS
 #ifdef LINXNU_DESKTOP
     if (!desktop_events_start()) return 1;
+#ifdef LINXNU_QT
+    if (desktop_wayland_attach(STDIN_FILENO, STDOUT_FILENO) != 64) {
+        desktop_events_reset();
+        return 1;
+    }
+#endif
 #ifdef LINXNU_WINIT
     if (!desktop_winit_start()) {
         desktop_events_reset();
@@ -490,9 +527,19 @@ static void log_message(const char *p, int n) {
 int main(int argc, char **argv) {
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
+#ifdef LINXNU_QT
+    if (argc >= 2 && !strcmp(argv[1], "--ipc-fd")) {
+        if (argc < 3 || (qt_control = desktop_channel(argv[2])) < 0) return 64;
+        argc -= 2;
+        argv += 2;
+    }
+#endif
 #ifdef LINXNU_WINIT
-    if (argc >= 2 && (!strcmp(argv[1], "--control-fd") || !strcmp(argv[1], "--client-fd"))) {
-        if (argc < 3 || !desktop_winit_control(argv[2], !strcmp(argv[1], "--client-fd"))) return 64;
+    if (argc >= 2 && (!strcmp(argv[1], "--control-fd") || !strcmp(argv[1], "--client-fd") ||
+                      !strcmp(argv[1], "--session-fd"))) {
+        int mode = !strcmp(argv[1], "--session-fd") ? DESKTOP_SESSION :
+                   !strcmp(argv[1], "--client-fd") ? DESKTOP_CLIENT : DESKTOP_CONTROLLER;
+        if (argc < 3 || !desktop_winit_control(argv[2], mode)) return 64;
         argc -= 2;
         argv += 2;
     }

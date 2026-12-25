@@ -81,7 +81,7 @@ def resources(work, offline):
     return result
 
 
-def archive(files):
+def serialize(files, offsets=None):
     entries = {"tmp": b"", "tmp/fontconfig": b""}
     for name, data in files.items():
         path = Path(name)
@@ -97,8 +97,15 @@ def archive(files):
     for path, data in sorted(entries.items()):
         name = ("/" + path).encode("ascii") + b"\0"
         require(len(name) <= 96, "long resource path")
-        payload += struct.pack("<HI", len(name), len(data)) + name + data
-    return checked(bytes(payload), ARCHIVE_DIGEST, "desktop resources")
+        payload += struct.pack("<HI", len(name), len(data)) + name
+        if offsets is not None and data:
+            offsets[path] = len(payload)
+        payload += data
+    return bytes(payload)
+
+
+def archive(files):
+    return checked(serialize(files), ARCHIVE_DIGEST, "desktop resources")
 
 
 def compile_keymap(work, files, runner, offline):
@@ -141,16 +148,16 @@ def compile_keymap(work, files, runner, offline):
     print("Verified XKB v1 evdev pc105 US, Compose, DejaVu Sans and Mono")
 
 
-def assemble(work, data, target, linux):
+def assemble(work, data, target, linux, blob=ARCHIVE):
     regular(KEYMAP, 71416, MAP_DIGEST)
-    output = work / ARCHIVE.name
+    output = work / blob.name
     output.write_bytes(data)
-    output.replace(ARCHIVE)
+    output.replace(blob)
     section = ".section .rodata" if linux else ".section __TEXT,__const"
     assembly = work / "assets.s"
     with assembly.open("x") as out:
         print(section, file=out)
-        for name, path in (("assets", ARCHIVE), ("keymap", KEYMAP)):
+        for name, path in (("assets", blob), ("keymap", KEYMAP)):
             print(f".p2align 3\n.globl _lx_{name}\n_lx_{name}:", file=out)
             print(f'.incbin "{path}"', file=out)
             if name == "keymap":

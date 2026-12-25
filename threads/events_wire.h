@@ -66,7 +66,32 @@ static int bind_interface(uint32_t name, const char *interface, uint32_t version
     return emit(2, 0, args, words + 4, -1);
 }
 
+static int check_private_pages(void) {
+    enum { PAGE = 16384, LENGTH = 4 * PAGE };
+    int fd = memfd_create("private", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, LENGTH)) return 0;
+    unsigned char *base = mmap(NULL, LENGTH, PROT_NONE, MAP_PRIVATE | MAP_NORESERVE, fd, 0);
+    if (base == MAP_FAILED || (uintptr_t)base % PAGE ||
+        mprotect(base + PAGE, 2 * PAGE, PROT_READ | PROT_WRITE)) return 0;
+    memset(base + PAGE, 123, 2 * PAGE);
+    unsigned char b;
+    if (pread(fd, &b, 1, PAGE) != 1 || b ||
+        pread(fd, base + PAGE - 1, 2, 0) != -1 || errno != EFAULT ||
+        pread(fd, base + 3 * PAGE - 1, 2, 0) != -1 || errno != EFAULT ||
+        pread(fd, base + PAGE, 2, 0) != 2 || base[PAGE] || base[PAGE + 2] != 123) return 0;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+    if (mmap(base + 3 * PAGE, 2 * PAGE, PROT_NONE, flags, fd, 0) != MAP_FAILED ||
+        mmap(base + 2 * PAGE, PAGE, PROT_WRITE, flags, fd, 0) != MAP_FAILED ||
+        mprotect(base + 2 * PAGE, PAGE, PROT_READ | PROT_EXEC) != -1 || errno != EACCES ||
+        base[2 * PAGE] != 123 || mmap(base + 2 * PAGE, PAGE, PROT_NONE, flags, fd, 0) != base + 2 * PAGE ||
+        pread(fd, base + 2 * PAGE, 1, 0) != -1 || errno != EFAULT || close(fd) ||
+        mprotect(base + 2 * PAGE, PAGE, PROT_READ) || base[2 * PAGE] ||
+        base[2 * PAGE - 1] != 123 || munmap(base, LENGTH)) return 0;
+    return 1;
+}
+
 static int check_display(void) {
+    if (!check_private_pages()) return 78;
     if (fcntl(WAYLAND, F_SETFD, FD_CLOEXEC)) return 60;
     if (emit(1, 1, (uint32_t[]){2}, 1, 1) || errno != EBADF) return 61;
     if (!emit(1, 1, (uint32_t[]){2}, 1, -1)) return 62;

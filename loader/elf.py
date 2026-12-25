@@ -11,6 +11,10 @@ PAGE = 16384
 MAX_FILE = 32 << 20
 MAX_PLAN = 256 << 20
 MAX_IMAGES = 256
+QT_PLUGINS = {
+    "libqwayland.so": Path("usr/lib/qt6/plugins/platforms"),
+    "libxdg-shell.so": Path("usr/lib/qt6/plugins/wayland-shell-integration"),
+}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 
 
@@ -192,6 +196,7 @@ class Elf:
         runpath, = tags.get(29, [None])
         self.runpath = self.string(strings, runpath).split(":") if runpath is not None else []
         require(all(item in ("$ORIGIN", "$ORIGIN/../lib", "/usr/lib/libproxy")
+                    or (item == "$ORIGIN/../../../" and self.name in QT_PLUGINS)
                     for item in self.runpath), "unsupported library search directory")
         self.needed = [self.string(strings, n) for n in tags.get(1, [])]
         soname, = tags.get(14, [None])
@@ -208,6 +213,9 @@ def dependency(elf, parent, name, catalog):
             locations.append(parent)
         elif directory == "$ORIGIN/../lib":
             require(parent in (Path("usr/bin"), Path("usr/lib")), "unsupported origin")
+            locations.append(Path("usr/lib"))
+        elif directory == "$ORIGIN/../../../":
+            require(QT_PLUGINS.get(elf.name) == parent, "unsupported Qt plugin origin")
             locations.append(Path("usr/lib"))
         elif directory == "/usr/lib/libproxy":
             locations.append(Path("usr/lib/libproxy"))

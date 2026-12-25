@@ -11,6 +11,12 @@ extern const unsigned char assets[] __asm__("_lx_assets");
 extern const unsigned char assets_end[] __asm__("_lx_assets_end");
 extern const char keymap[] __asm__("_lx_keymap");
 extern const char keymap_end[] __asm__("_lx_keymap_end");
+#ifdef LINXNU_QT
+extern const unsigned char platform[] __asm__("_lx_qt_platform");
+extern const unsigned char platform_end[] __asm__("_lx_qt_platform_end");
+extern const unsigned char shell[] __asm__("_lx_qt_shell");
+extern const unsigned char shell_end[] __asm__("_lx_qt_shell_end");
+#endif
 
 static int conflicts(syscall_fn call) {
     long link[6] = {(long)"/", -100, (long)"/etc"};
@@ -115,7 +121,17 @@ static int exercise(linux_uname_fn identity, service_fn service, syscall_fn call
         } else ++directories;
         data += n + size;
     }
-    return directories != 21 || count != 37 || (uintptr_t)keymap_end - (uintptr_t)keymap != 71417 ||
+#ifdef LINXNU_QT
+    if (directories != 30 || count != 41 ||
+        (uintptr_t)platform_end - (uintptr_t)platform != 67936 ||
+        (uintptr_t)shell_end - (uintptr_t)shell != 199768 ||
+        check_file(call, "/usr/lib/qt6/plugins/platforms/libqwayland.so", platform, 67936) ||
+        check_file(call, "/usr/lib/qt6/plugins/wayland-shell-integration/libxdg-shell.so", shell, 199768))
+        return 1;
+#else
+    if (directories != 21 || count != 37) return 1;
+#endif
+    return (uintptr_t)keymap_end - (uintptr_t)keymap != 71417 ||
            strlen(keymap) != 71416 || strncmp(keymap, "xkb_keymap {", 12);
 }
 
@@ -136,6 +152,10 @@ int main(void) {
     long rc = linxnu_run(arena, size, output, now, exercise);
     free(arena);
     if (rc <= 0) return 1;
+#ifdef LINXNU_QT
+    puts("PASS 30 directories and 41 files in Linux RAM, UTF-8, Quickshell QML and Qt plugins verified");
+#else
     puts("PASS Linux SIGBUS registration, 21 directories and 37 desktop files in RAM, read-only fonts and XKB keymap");
+#endif
     return 0;
 }
