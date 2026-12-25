@@ -1,0 +1,412 @@
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#import "keyboard.h"
+#import "winit.h"
+#import "../wayland/server.h"
+#import "../gpu/bridge.h"
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { QUEUE_SIZE = 512 };
+
+@interface LXSeat : NSView {
+    NSTrackingArea *_area;
+    struct lx_keyboard _keyboard;
+    struct lx_key_event _events[QUEUE_SIZE];
+    unsigned _read, _count, _buttons;
+    int _fd;
+    BOOL _retry, _hidden;
+}
+@property (nonatomic) CGSize viewport;
+- (void)connect:(int)socket;
+- (void)disconnect;
+- (int)send:(uint16_t)kind code:(uint16_t)code value:(int32_t)value;
+- (void)focus;
+- (void)blur;
+@end
+
+static int key(void *context, uint16_t code, int32_t value) {
+    return [(__bridge LXSeat *)context send:LX_KEY code:code value:value];
+}
+
+@implementation LXSeat
+- (instancetype)initWithFrame:(NSRect)rect {
+    self = [super initWithFrame:rect];
+    if (self) {
+        _keyboard.emit = key;
+        _keyboard.context = (__bridge void *)self;
+        _fd = -1;
+    }
+    return self;
+}
+- (void)connect:(int)socket {
+    _fd = socket;
+    int on = 1;
+    setsockopt(_fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on);
+    if (self.window.isKeyWindow) [self focus];
+}
+- (void)cursor:(BOOL)hidden {
+    if (hidden == _hidden) return;
+    _hidden = hidden;
+    if (hidden) [NSCursor hide];
+    else [NSCursor unhide];
+}
+- (void)disconnect {
+    [self cursor:NO];
+    if (_fd >= 0) close(_fd);
+    _fd = -1;
+    _count = 0;
+}
+- (void)flush {
+    while (_count) {
+        struct lx_key_event *event = &_events[_read];
+        ssize_t n = send(_fd,event,sizeof *event,MSG_DONTWAIT);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)) {
+            if (!_retry) {
+                _retry = YES;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                    self->_retry = NO;
+                    [self flush];
+                });
+            }
+            return;
+        }
+        if (n != sizeof *event) { [self disconnect]; return; }
+        _read = (_read+1)%QUEUE_SIZE;
+        --_count;
+    }
+}
+- (int)send:(uint16_t)kind code:(uint16_t)code value:(int32_t)value {
+    if (_fd < 0) return 0;
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC,&time)) return 0;
+    struct lx_key_event event = {time.tv_sec,time.tv_nsec/1000,kind,code,value};
+    if (_count && (kind == LX_ABSOLUTE || kind == LX_RESIZE)) {
+        struct lx_key_event *tail = &_events[(_read+_count-1)%QUEUE_SIZE];
+        if (tail->type == kind) { *tail = event; return 1; }
+    }
+    if (_count == QUEUE_SIZE) return 0;
+    _events[(_read+_count++)%QUEUE_SIZE] = event;
+    [self flush];
+    return _fd >= 0;
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)keyDown:(NSEvent *)event {
+    if (event.isARepeat) return;
+    lx_keyboard_flags(&_keyboard,UINT16_MAX,event.modifierFlags);
+    lx_keyboard_key(&_keyboard,event.keyCode,1);
+}
+- (void)keyUp:(NSEvent *)event {
+    lx_keyboard_key(&_keyboard,event.keyCode,0);
+}
+- (void)flagsChanged:(NSEvent *)event {
+    lx_keyboard_flags(&_keyboard,event.keyCode,event.modifierFlags);
+}
+- (void)cancelOperation:(id)sender {
+    lx_keyboard_key(&_keyboard,53,1);
+    lx_keyboard_key(&_keyboard,53,0);
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_area) [self removeTrackingArea:_area];
+    _area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect|NSTrackingMouseEnteredAndExited|
+                NSTrackingMouseMoved|NSTrackingEnabledDuringMouseDrag
+        owner:self userInfo:nil];
+    [self addTrackingArea:_area];
+}
+- (void)position:(NSPoint)location {
+    NSPoint p = [self convertPoint:location fromView:nil];
+    NSRect bounds = self.bounds;
+    BOOL inside = NSPointInRect(p,bounds);
+    [self cursor:inside && self.window.isKeyWindow && _fd >= 0];
+    if (!inside && !_buttons) {
+        [self send:LX_ABSOLUTE code:LX_POINTER_LEAVE value:0];
+        return;
+    }
+    if (NSIsEmptyRect(bounds) || _viewport.width < 1 || _viewport.height < 1) return;
+    double x = (p.x-NSMinX(bounds))*_viewport.width/NSWidth(bounds);
+    double y = (NSMaxY(bounds)-p.y)*_viewport.height/NSHeight(bounds);
+    [self send:LX_ABSOLUTE code:(uint16_t)MIN(_viewport.width-1,MAX(0,x))
+                           value:(int32_t)MIN(_viewport.height-1,MAX(0,y))];
+}
+- (void)focus {
+    if (_fd < 0) return;
+    lx_keyboard_flags(&_keyboard,UINT16_MAX,NSEvent.modifierFlags);
+    [self position:self.window.mouseLocationOutsideOfEventStream];
+}
+- (void)blur {
+    [self cursor:NO];
+    lx_keyboard_release(&_keyboard);
+    for (unsigned i=0; i<3; ++i)
+        if (_buttons & (1u<<i)) [self send:LX_KEY code:LX_BTN_LEFT+i value:0];
+    _buttons = 0;
+    [self send:LX_ABSOLUTE code:LX_POINTER_LEAVE value:0];
+}
+- (void)button:(NSEvent *)event pressed:(BOOL)down {
+    if (event.buttonNumber < 0 || event.buttonNumber > 2) return;
+    [self position:event.locationInWindow];
+    unsigned bit = 1u<<event.buttonNumber;
+    if ([self send:LX_KEY code:LX_BTN_LEFT+event.buttonNumber value:down]) {
+        if (down) _buttons |= bit;
+        else _buttons &= ~bit;
+    }
+    if (!down) [self position:event.locationInWindow];
+}
+- (void)mouseDown:(NSEvent *)event { [self button:event pressed:YES]; }
+- (void)rightMouseDown:(NSEvent *)event { [self button:event pressed:YES]; }
+- (void)otherMouseDown:(NSEvent *)event { [self button:event pressed:YES]; }
+- (void)mouseUp:(NSEvent *)event { [self button:event pressed:NO]; }
+- (void)rightMouseUp:(NSEvent *)event { [self button:event pressed:NO]; }
+- (void)otherMouseUp:(NSEvent *)event { [self button:event pressed:NO]; }
+- (void)mouseMoved:(NSEvent *)event { [self position:event.locationInWindow]; }
+- (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)rightMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)otherMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)mouseExited:(NSEvent *)event {
+    [self cursor:NO];
+    [self send:LX_ABSOLUTE code:LX_POINTER_LEAVE value:0];
+}
+- (void)scrollWheel:(NSEvent *)event {
+    [self position:event.locationInWindow];
+    double scale = -256.0*(event.hasPreciseScrollingDeltas ? 1.0 : 15.0);
+    double x = scale*event.scrollingDeltaX, y = scale*event.scrollingDeltaY;
+    if (isfinite(x) && x) [self send:LX_AXIS code:LX_HORIZONTAL value:(int32_t)round(fmin(1e7,fmax(-1e7,x)))];
+    if (isfinite(y) && y) [self send:LX_AXIS code:LX_VERTICAL value:(int32_t)round(fmin(1e7,fmax(-1e7,y)))];
+}
+@end
+
+@interface LXDesktop : NSObject <NSApplicationDelegate, NSWindowDelegate> {
+    NSWindow *_window;
+    LXSeat *_view;
+    CAMetalLayer *_layer;
+    CADisplayLink *_link;
+    LXProjector *_projector;
+    LXMetrics *_metrics;
+    dispatch_semaphore_t _released;
+    struct lx_output _output;
+    struct lx_frame _pending;
+    CGSize _requested, _first;
+    unsigned _draws;
+    BOOL _closing, _running, _fullscreen, _check, _resized;
+    int _reply, _argc;
+    char **_argv;
+}
+@property (nonatomic, readonly) int status;
+- (instancetype)initWithArguments:(int)argc values:(char **)argv;
+- (int)submit:(const struct lx_frame *)frame;
+@end
+
+static int present(void *context, const struct lx_frame *frame) {
+    @autoreleasepool {
+        return [(__bridge LXDesktop *)context submit:frame];
+    }
+}
+
+@implementation LXDesktop
+- (instancetype)initWithArguments:(int)argc values:(char **)argv {
+    self = [super init];
+    if (!self) return nil;
+    _argc = argc-1;
+    _argv = argv+1;
+    _status = 1;
+    _fullscreen = !strcmp(argv[1],"--fullscreen");
+    _check = !strcmp(argv[1],"--window-check");
+    _released = dispatch_semaphore_create(0);
+    _metrics = [LXMetrics new];
+    return self;
+}
+- (void)finish:(int)status {
+    [_link invalidate];
+    [_view disconnect];
+    _status = status;
+    _running = NO;
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+- (int)refresh {
+    NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
+    int hz = (int)MIN(120,MAX(1,screen.maximumFramesPerSecond));
+    _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30,hz),hz,hz);
+    return hz;
+}
+- (void)resize {
+    if (!_layer || _closing) return;
+    NSSize size = [_view convertRectToBacking:_view.bounds].size;
+    if (size.width < 1 || size.height < 1) return;
+    double factor = MIN(1,MIN(8192/MAX(size.width,size.height),sqrt((double)(1u<<25)/(size.width*size.height))));
+    CGSize next = CGSizeMake(MAX(1,floor(size.width*factor)),MAX(1,floor(size.height*factor)));
+    _layer.contentsScale = _window.backingScaleFactor;
+    _layer.drawableSize = next;
+    if (!_running || _view.inLiveResize || CGSizeEqualToSize(next,_requested)) return;
+    if ([_view send:LX_RESIZE code:(uint16_t)next.width value:(int32_t)next.height]) _requested = next;
+}
+- (void)windowDidChangeScreen:(NSNotification *)notification {
+    [self refresh];
+    [self resize];
+}
+- (void)windowDidResize:(NSNotification *)notification { [self resize]; }
+- (void)windowDidEndLiveResize:(NSNotification *)notification { [self resize]; }
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification { [self resize]; }
+- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self resize]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { [self resize]; }
+- (void)windowDidBecomeKey:(NSNotification *)notification { [_view focus]; }
+- (void)windowDidResignKey:(NSNotification *)notification { [_view blur]; }
+- (void)releaseImage:(int)result {
+    _reply = result;
+    dispatch_semaphore_signal(_released);
+}
+- (int)submit:(const struct lx_frame *)image {
+    struct lx_frame frame = *image;
+    dispatch_async(dispatch_get_main_queue(),^{
+        if (self->_closing) { [self releaseImage:1]; return; }
+        self->_pending = frame;
+        self->_link.paused = NO;
+    });
+    dispatch_semaphore_wait(_released,DISPATCH_TIME_FOREVER);
+    return _reply;
+}
+- (void)tick:(CADisplayLink *)link {
+    if (!_pending.image) { link.paused = YES; return; }
+    id<CAMetalDrawable> drawable = [_layer nextDrawable];
+    if (!drawable) { [_metrics timeout]; return; }
+    link.paused = YES;
+    struct lx_frame frame = _pending;
+    _pending.image = 0;
+    id<MTLCommandBuffer> command = [_projector draw:frame.image to:drawable.texture];
+    if (!command) { [self releaseImage:-1]; return; }
+    [_metrics watch:drawable];
+    CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
+    _view.viewport = size;
+    ++_draws;
+    BOOL first = _draws == 1;
+    BOOL resized = _check && !first && !CGSizeEqualToSize(size,_first) && CGSizeEqualToSize(size,_requested);
+    if (first) _first = size;
+    if (resized) _resized = YES;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+        BOOL ok = finished.status == MTLCommandBufferStatusCompleted;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (!ok) fprintf(stderr,"Metal desktop command failed\n");
+            if (ok && self->_check && first) [self->_window setContentSize:NSMakeSize(704,416)];
+            [self releaseImage:ok ? (resized || self->_closing) : -1];
+        });
+    }];
+    [command presentDrawable:drawable];
+    [command commit];
+}
+- (void)closeSession {
+    if (_closing || !_running) return;
+    _closing = YES;
+    [_view blur];
+    if (_pending.image) {
+        _pending.image = 0;
+        [self releaseImage:1];
+    } else {
+        [_view send:LX_CLOSE code:0 value:0];
+    }
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [self closeSession];
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    if (!_running) return NSTerminateNow;
+    [self closeSession];
+    return NSTerminateCancel;
+}
+- (void)start {
+    _requested = _layer.drawableSize;
+    _view.viewport = _requested;
+    int hz = [self refresh];
+    _output = (struct lx_output){.width=(uint32_t)_requested.width,.height=(uint32_t)_requested.height,
+        .millihertz=(uint32_t)hz*1000,.context=(__bridge void *)self,.present=present};
+    int socket = desktop_winit_view(&_output);
+    if (socket < 0) { [self finish:1]; return; }
+    [_view connect:socket];
+    _running = YES;
+    fprintf(stderr,"Window starts at %ux%u, display link requests %d Hz\n",_output.width,_output.height,hz);
+    if (_fullscreen) [_window toggleFullScreen:nil];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        @autoreleasepool {
+            int status = desktop_linux_main(self->_argc,self->_argv);
+            [self->_metrics finish];
+            dispatch_async(dispatch_get_main_queue(),^{
+                int result = status;
+                if (self->_check) {
+                    if (!self->_resized || self->_draws < 2) result = 1;
+                    if (!result) fprintf(stderr,"PASS AppKit direct Metal desktop at two window sizes\n");
+                }
+                [self finish:result];
+            });
+        }
+    });
+    if (_check) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,45*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (self->_running) [self closeSession];
+    });
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    if (queue) _projector = [[LXProjector alloc] initWithQueue:queue];
+    if (!_projector) { [self finish:1]; return; }
+    NSRect rect = _check ? NSMakeRect(0,0,640,480) : NSMakeRect(0,0,1024,704);
+    _window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|
+        NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:NO];
+    _window.title = @"linxnu";
+    _window.delegate = self;
+    _window.releasedWhenClosed = NO;
+    _window.backgroundColor = NSColor.blackColor;
+    _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    _window.acceptsMouseMovedEvents = YES;
+    _window.contentMinSize = NSMakeSize(320,200);
+    _view = [[LXSeat alloc] initWithFrame:rect];
+    _layer = [CAMetalLayer layer];
+    _layer.device = device;
+    _layer.framebufferOnly = YES;
+    _layer.opaque = YES;
+    _layer.displaySyncEnabled = YES;
+    _layer.maximumDrawableCount = 3;
+    _layer.allowsNextDrawableTimeout = YES;
+    _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    _view.layer = _layer;
+    _view.wantsLayer = YES;
+    _window.contentView = _view;
+    [_window center];
+    [_window makeKeyAndOrderFront:nil];
+    [_window makeFirstResponder:_view];
+    [NSApp activate];
+    _link = [_view displayLinkWithTarget:self selector:@selector(tick:)];
+    if (!_link) { [self finish:1]; return; }
+    _link.paused = YES;
+    [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    [self resize];
+    [self start];
+}
+@end
+
+int main(int argc, char **argv) {
+    if (argc < 2 || (strcmp(argv[1],"--window") && strcmp(argv[1],"--fullscreen") &&
+        strcmp(argv[1],"--window-check"))) return desktop_linux_main(argc,argv);
+    @autoreleasepool {
+        NSApplication *application = NSApplication.sharedApplication;
+        [application setActivationPolicy:NSApplicationActivationPolicyRegular];
+        if (!NSScreen.screens.count) {
+            fputs("Cannot create an AppKit desktop without a display\n",stderr);
+            return 77;
+        }
+        LXDesktop *delegate = [[LXDesktop alloc] initWithArguments:argc values:argv];
+        application.delegate = delegate;
+        [application run];
+        return delegate.status;
+    }
+}

@@ -25,6 +25,7 @@ extern int guest_munmap(void *, size_t) __asm__("_lx_guest_munmap");
 extern int guest_close(int) __asm__("_lx_guest_close");
 
 static struct lx_output output;
+static const struct lx_output *window;
 static int server = -1, result = -1, pool = -1;
 static void *mapping;
 static size_t mapped;
@@ -43,6 +44,22 @@ static struct connection {
 } connections[MAX_CLIENTS];
 extern const char keymap[] __asm__("_lx_keymap");
 extern const char keymap_end[] __asm__("_lx_keymap_end");
+
+#ifdef LINXNU_WINDOW
+int desktop_winit_view(const struct lx_output *view) {
+    if (window || !view || !view->present || !view->width || !view->height ||
+        socketpair(AF_UNIX, SOCK_DGRAM, 0, input)) return -1;
+    int fd = fcntl(input[1], F_DUPFD_CLOEXEC, 3);
+    if (fd < 0) {
+        close(input[0]);
+        close(input[1]);
+        input[0] = input[1] = -1;
+        return -1;
+    }
+    window = view;
+    return fd;
+}
+#endif
 
 int desktop_winit_control(const char *name, int requested) {
     control = desktop_channel(name);
@@ -225,9 +242,7 @@ void lx_drop_connection(void) {
     if (server >= 0) shutdown(server, SHUT_RDWR);
 }
 
-static int present(void *context, const struct lx_frame *frame) {
-    (void)context;
-    if (!frame->image || frame->width != output.width || frame->height != output.height) return -1;
+static int capture(const struct lx_frame *frame) {
 #ifdef __APPLE__
     if (!lx_metal_capture(frame->image, frame->width, frame->height)) return -1;
 #else
@@ -237,9 +252,17 @@ static int present(void *context, const struct lx_frame *frame) {
     if (!pixels || fwrite(header, sizeof header, 1, stdout) != 1 ||
         fwrite(pixels, sizeof *pixels, count, stdout) != count) return -1;
 #endif
-    if (fflush(stdout)) return -1;
+    return fflush(stdout) ? -1 : 0;
+}
+
+static int present(void *context, const struct lx_frame *frame) {
+    (void)context;
+    if (!frame->image || (!window && mode != DESKTOP_SESSION &&
+        (frame->width != output.width || frame->height != output.height))) return -1;
+    int status = window ? window->present(window->context, frame) : capture(frame);
+    if (status < 0) return -1;
     ++frames;
-    if (control < 0) return 1;
+    if (control < 0) return window ? status : 1;
     if (frames == 1) {
         if (!share_ipc() || (mode == DESKTOP_CLIENT && !attach_client())) return -1;
         if (mode == DESKTOP_SESSION) {
@@ -247,7 +270,7 @@ static int present(void *context, const struct lx_frame *frame) {
             managing = 1;
         }
     }
-    return mode != DESKTOP_SESSION && frames >= 3;
+    return mode == DESKTOP_SESSION || window ? status : frames >= 3;
 }
 
 static uint32_t stamp(void *context) {
@@ -277,12 +300,20 @@ int desktop_winit_start(void) {
 #endif
     int fd = seat_file();
     if (fd < 0) return 0;
-    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, input)) {
+    if (!window && socketpair(AF_UNIX, SOCK_DGRAM, 0, input)) {
         close(fd);
         return 0;
     }
     output = (struct lx_output){1024, 768, 60000, NULL, desktop_wayland_allowed, present,
                                 stamp, key, NULL, fd, lx_egl_targets(1), input[0]};
+    if (window) {
+        output.width = window->width;
+        output.height = window->height;
+        output.millihertz = window->millihertz;
+        output.context = window->context;
+        output.timestamp = window->timestamp;
+        output.fullscreen = window->fullscreen;
+    } else if (mode == DESKTOP_SESSION) output.timestamp = NULL;
     if (fcntl(input[0], F_SETFD, FD_CLOEXEC) || fcntl(input[1], F_SETFD, FD_CLOEXEC) ||
         !output.targets || desktop_wayland_pair(&server) != 64 || !desktop_wayland_import(fd) ||
         pthread_create(&service, NULL, run, NULL)) {
@@ -318,6 +349,7 @@ int desktop_winit_stop(void) {
 #else
     int ok = lx_egl_ok();
 #endif
-    int complete = mode == DESKTOP_SESSION ? managing && frames : frames == (control < 0 ? 1u : 3u);
+    int complete = mode == DESKTOP_SESSION ? managing && frames :
+                   window ? frames > 0 : frames == (control < 0 ? 1u : 3u);
     return ok && client_ok && !result && complete && pool < 0;
 }

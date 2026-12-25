@@ -524,7 +524,11 @@ static void log_message(const char *p, int n) {
     }
 }
 
+#ifdef LINXNU_WINDOW
+int desktop_linux_main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
 #ifdef LINXNU_QT

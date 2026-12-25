@@ -439,8 +439,11 @@ static int input_event(struct session *s) {
         s->closing = 1;
         return emit(s,s->top,1,NULL,0);
     }
-    if (key.type == LX_RESIZE && !key.code && !key.value)
+    if (key.type == LX_RESIZE) {
+        if ((key.code || key.value) && !lx_request_size(s->output->targets,key.code,(uint32_t)key.value))
+            return 0;
         return s->closing || s->configure || s->offered_size == requested(s) || configure(s);
+    }
     uint32_t ms = (uint32_t)key.seconds*1000+(uint32_t)key.microseconds/1000;
     if (key.type == LX_ABSOLUTE) return motion(s,ms,key.code,key.value);
     if (key.type == LX_AXIS) return scroll(s,ms,key.code,key.value);

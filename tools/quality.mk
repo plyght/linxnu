@@ -20,6 +20,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/winit.c macos/assets.c
+	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -DLINXNU_WINDOW -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/winit.c macos/keyboard.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_QT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/assets.c macos/qt_files.c tests/qt_files.c tests/assets.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_WESTON_CLIENT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only wayland/host.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c

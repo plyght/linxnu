@@ -36,6 +36,8 @@ check: build/test-image | build
 	./build/test-peer
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror tests/address.c macos/address.c -o build/test-address
 	./build/test-address
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror tests/keyboard.c macos/keyboard.c -o build/test-keyboard
+	./build/test-keyboard
 test: check build/lab.elf
 	python3 tests/boot.py
 clean:
@@ -60,6 +62,7 @@ build/kernel.s: build/payload.elf tools/macho.py build/probe.elf tests/hosted.py
 mac-check: | build
 	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
+	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -DLINXNU_WINIT -DLINXNU_WINDOW -DWAYLAND_EGL -c macos/desktop.m -o build/desktop-window.o
 mac-display: mac-check
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 build/display.o build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/display
 
@@ -426,14 +429,16 @@ arm-winit: build/ref-kernel.o build/desktop-index.json build/keymap.xkb desktop-
 	python3 -B loader/winit.py --linux > build/winit.log
 	$(filter-out -static,$(ARM_CC)) $(WINIT_FLAGS) build/assets.s build/winit.s $(ARM_KERNEL) $$(tail -1 build/winit.log) -ldl -o build/winit
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/winit.py linux $(WINIT_RUN) build/winit build/weston-client
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/window.py linux $(WINIT_RUN) build/winit
 mac-winit: build/desktop-index.json build/keymap.xkb desktop-packages mac-weston-client
 	python3 -B loader/assets.py build/assets.s
 	$(MAC_CC) tests/assets.c macos/assets.c build/assets.s build/kernel.s -o build/test-assets
 	build/test-assets
 	python3 -B gpu/angle.py
 	python3 -B loader/winit.py > build/winit.log
-	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_FLAGS) gpu/metal.m gpu/bridge.m build/assets.s build/winit.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/winit
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/assets.s build/winit.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/winit
 	python3 -B tests/winit.py metal build/winit build/weston-client
+	python3 -B tests/window.py metal build/winit
 .PHONY: arm-desktop-session mac-desktop-session
 arm-desktop-session: arm-winit arm-quickshell
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux $(WINIT_RUN) build/winit build/qs-client build/weston-client
