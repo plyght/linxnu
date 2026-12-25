@@ -28,10 +28,11 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def environment(work, mode, guest):
-    fonts = work / "fonts"
-    fonts.mkdir()
-    shutil.copyfile("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", fonts / "DejaVuSans.ttf")
+def environment(work, mode, guest, fonts=None):
+    if fonts is None:
+        fonts = work / "fonts"
+        fonts.mkdir()
+        shutil.copyfile("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", fonts / "DejaVuSans.ttf")
     config = work / "fonts.conf"
     config.write_text(f"<fontconfig><dir>{fonts}</dir><cachedir>{work}/cache</cachedir></fontconfig>")
     env = {k: os.environ[k] for k in ("LD_LIBRARY_PATH", "QEMU_LD_PREFIX") if k in os.environ}
@@ -105,7 +106,28 @@ def client_command(runner):
     return [*runner, loader, "--library-path", lib, client]
 
 
-def run_client(process, ipc, work, env, runner, errors):
+def send_input(channel, events):
+    for kind, code, value in events:
+        now = time.monotonic_ns()
+        channel.sendall(struct.pack("<qqHHi", now//1000000000, now//1000%1000000, kind, code, value))
+
+
+def pick_window(ipc, channel, window):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as pick:
+        pick.settimeout(10)
+        pick.connect(str(ipc))
+        pick.sendall(b'"PickWindow"\n')
+        require(any(w["id"] == window["id"] for w in query(ipc, "Windows")["Windows"]),
+                "Weston disappeared before click")
+        send_input(channel, ((3, 210, 165), (3, 65, 75), (2, 8, 128), (2, 6, -160),
+                             (1, 272, 1), (1, 272, 0), (3, 65535, 0)))
+        with pick.makefile("rb") as stream:
+            selected = read_message(stream)["Ok"]["PickedWindow"]
+            require(selected and selected["id"] == window["id"] and selected["pid"] == window["pid"],
+                    "Pointer click missed the focused Weston window")
+
+
+def run_client(process, ipc, work, env, runner, errors, keyboard):
     displays = [p for p in work.glob("wayland-*") if p.is_socket()]
     require(len(displays) == 1 and query(ipc, "Windows") == {"Windows": []}, "Expected empty nested display")
     keys = ("PATH", "LANG", "HOME", "XDG_RUNTIME_DIR", "LD_LIBRARY_PATH", "QEMU_LD_PREFIX")
@@ -126,6 +148,8 @@ def run_client(process, ipc, work, env, runner, errors):
                     break
             else:
                 raise ValueError("Niri did not focus Weston")
+            if keyboard:
+                pick_window(ipc, keyboard, window)
             require(process.wait(timeout=30) == 0, "Niri did not exit cleanly")
             require(child.wait(timeout=10) == 0, "Weston did not exit cleanly")
 
@@ -133,9 +157,7 @@ def run_client(process, ipc, work, env, runner, errors):
 def switch_by_keyboard(ipc, keyboard, workspace):
     with request_stream(ipc, "EventStream") as (reply, stream):
         require(reply == "Handled", "No Niri workspace events")
-        for code, value in ((29, 1), (87, 1), (87, 0), (29, 0)):
-            now = time.monotonic_ns()
-            keyboard.sendall(struct.pack("<qqHHi", now//1000000000, now//1000%1000000, 1, code, value))
+        send_input(keyboard, ((1, 29, 1), (1, 87, 1), (1, 87, 0), (1, 29, 0)))
         for _ in range(64):
             event = read_message(stream)
             if "WorkspaceActivated" in event:
@@ -145,7 +167,7 @@ def switch_by_keyboard(ipc, keyboard, workspace):
         raise ValueError("Keyboard failed to wake idle Niri")
 
 
-def exercise(process, work, frames, client, env, runner, errors, keyboard):
+def exercise(process, work, frames, client, env, runner, errors, keyboard, panel=None):
     end = time.monotonic()+90
     while time.monotonic() < end:
         require(process.poll() is None, "Niri exited before IPC")
@@ -165,8 +187,10 @@ def exercise(process, work, frames, client, env, runner, errors, keyboard):
     spaces = query(ipc, "Workspaces")["Workspaces"]
     require(any(s["idx"] == 1 and s["is_active"] and s["name"] == "One" for s in spaces)
             and any(s["idx"] == 2 and not s["is_active"] for s in spaces), "Missing Niri workspaces")
+    if panel:
+        return panel(process, ipc, work, frames, env, runner, errors)
     if client:
-        return run_client(process, ipc, work, env, runner, errors)
+        return run_client(process, ipc, work, env, runner, errors, keyboard)
     if keyboard:
         switch_by_keyboard(ipc, keyboard, next(s["id"] for s in spaces if s["idx"] == 2))
     else:
@@ -185,11 +209,14 @@ def launch(command, **options):
                 process.kill()
 
 
-def capture(mode, runner, work, frames, errors, client, keyboard):
+def capture(mode, runner, work, frames, errors, client, keyboard, panel=None):
     command_line = command(work, mode, runner, client, keyboard)
     with contextlib.ExitStack() as stack:
         host, guest = map(stack.enter_context, socket.socketpair())
-        env = environment(work, mode, guest)
+        env = environment(work, mode, guest, work / "usr/share/fonts/TTF" if panel else None)
+        if panel:
+            env.update(XKB_CONFIG_ROOT=str(work / "usr/share/X11/xkb"),
+                       XCOMPOSEFILE=str(work / "usr/share/X11/locale/en_US.UTF-8/Compose"))
         if mode == "direct" and client:
             env["MESA_GLES_VERSION_OVERRIDE"] = "3.0"
             env["MESA_EXTENSION_OVERRIDE"] = "-GL_OES_EGL_image_external -GL_OES_EGL_image_external_essl3"
@@ -198,9 +225,12 @@ def capture(mode, runner, work, frames, errors, client, keyboard):
         if keyboard:
             trigger, events = map(stack.enter_context, socket.socketpair(type=socket.SOCK_DGRAM))
             env["LINXNU_INPUT"] = str(events.fileno())
+            if client:
+                env["LINXNU_PICK_WINDOW"] = "1"
             fds.append(events.fileno())
         if mode != "direct":
-            server = stack.enter_context(launch([Path("build/wayland-check").absolute(), "--reference"],
+            option = "--panel-reference" if panel else "--reference"
+            server = stack.enter_context(launch([Path("build/wayland-check").absolute(), option],
                                                 cwd=work, stdin=host, stdout=frames, stderr=errors))
         process = stack.enter_context(launch(command_line, cwd=work, env=env, pass_fds=fds,
                                              stdin=host if mode == "direct" else subprocess.DEVNULL,
@@ -209,13 +239,13 @@ def capture(mode, runner, work, frames, errors, client, keyboard):
         guest.close()
         if keyboard:
             events.close()
-        exercise(process, work, frames, client, env, runner, errors, trigger)
+        exercise(process, work, frames, client, env, runner, errors, trigger, panel)
         if mode != "direct":
             require(server.wait(timeout=10) == 0, "Wayland server exited uncleanly")
 
 
-def validate(mode, data, log, client, keyboard):
-    require(len(data) == 3*SIZE, "Expected three untruncated Niri frames")
+def validate(mode, data, log, client, keyboard, count):
+    require(len(data) == count*SIZE, f"Expected {count} untruncated Niri frames")
     frames = []
     for offset in range(0, len(data), SIZE):
         require(struct.unpack_from("<IIII", data, offset) == (WIDTH, HEIGHT, 0, 1), "Wrong frame metadata")
@@ -225,9 +255,12 @@ def validate(mode, data, log, client, keyboard):
         frames.append(frame)
     if client:
         require(b"simple-shm exiting" in log, "Missing Weston shutdown")
+        repaints = 0
         for a, b in zip(frames, frames[1:]):
             changed = sum(x != y for x, y in zip(struct.iter_unpack("<I", a), struct.iter_unpack("<I", b)))
-            require(changed > 2048, "Expected an animated Weston window")
+            if changed > 2048:
+                repaints += 1
+        require(repaints >= 2, "Expected an animated Weston window")
     else:
         require(len(set(frames)) > 1, "Workspace change did not repaint")
     require(b"ERROR" not in log and b"panicked" not in log, "Niri renderer error")
@@ -246,7 +279,7 @@ def validate(mode, data, log, client, keyboard):
                             rb"(\d+) peak in flight", log)
         require(len(result) == 1, "Missing buffer lifetime result")
         sent, released, callbacks, peak = map(int, result[0])
-        require(3 <= sent <= 5 and sent == released == callbacks and 1 <= peak <= 2, "GPU buffer leak")
+        require(count <= sent <= count+2 and sent == released == callbacks and 1 <= peak <= 2, "GPU buffer leak")
     return frames[:2] if client else frames[:1]
 
 
@@ -256,7 +289,8 @@ def run(mode, runner, client, keyboard=False):
             capture(mode, runner, Path(tmp).resolve(), frames, errors, client, keyboard)
             frames.seek(0)
             errors.seek(0)
-            return validate(mode, frames.read(3*SIZE+1), errors.read(1 << 20), client, keyboard)
+            count = 12 if client and keyboard else 3
+            return validate(mode, frames.read(count*SIZE+1), errors.read(1 << 20), client, keyboard, count)
         except Exception:
             errors.seek(max(0, os.fstat(errors.fileno()).st_size - 3000))
             sys.stderr.buffer.write(errors.read(3000))
@@ -277,3 +311,5 @@ if __name__ == "__main__":
             print(f"PASS Niri {mode}, {label}, {pixels}, repaint and clean shutdown", flush=True)
     run("direct", runner, False, keyboard=True)
     print("PASS XKBv1 Ctrl+F11 changed the focused workspace while Niri was idle", flush=True)
+    run("direct", runner, True, keyboard=True)
+    print("PASS Niri PickWindow confirmed a pointer click on the focused Weston window", flush=True)

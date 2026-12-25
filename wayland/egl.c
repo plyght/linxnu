@@ -698,13 +698,13 @@ static void copy_image(GLuint src, GLenum source, GLint level, GLint sx, GLint s
 #if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
 static PFNGLSHADERSOURCEPROC native_shader;
 
-static int external_texture(void) {
+static int gl_extension(const char *name) {
     const char *list = (const char *)gl_string(GL_EXTENSIONS);
-    static const char name[] = "GL_OES_EGL_image_external";
+    size_t size = strlen(name);
     if (!list) return 0;
     while (*list) {
         size_t n = strcspn(list," ");
-        if (n == sizeof name-1 && !memcmp(list,name,n)) return 1;
+        if (n == size && !memcmp(list,name,n)) return 1;
         list += n;
         while (*list == ' ') ++list;
     }
@@ -723,7 +723,7 @@ static void shader_source(GLuint shader, GLsizei count, const GLchar *const *sou
         size_t remaining = (size_t)*length-(sizeof prefix-1);
         size_t flags = remaining >= sizeof debug-1 && !memcmp(body,debug,sizeof debug-1) ? sizeof debug-1 : 0;
         if (remaining-flags >= sizeof branch-1 && !memcmp(body+flags,branch,sizeof branch-1) &&
-            !external_texture()) {
+            !gl_extension("GL_OES_EGL_image_external")) {
             const GLchar *parts[] = {*source,body};
             const GLint sizes[] = {sizeof "#version 100\n\n"-1,(GLint)remaining};
             if (!w.fallback++) fprintf(stderr,"Wayland GLES using sampler2D without GL_OES_EGL_image_external\n");
@@ -777,6 +777,10 @@ void *lx_egl_resolve(const char *name) {
 #endif
 #if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
     if (!strcmp(name,"glShaderSource")) return native_shader ? shader_source : NULL;
+    if (!strcmp(name,"glDebugMessageCallback") && get_context() && gl_extension("GL_KHR_debug")) {
+        void *callback = native_proc("glDebugMessageCallbackKHR");
+        if (callback) return callback;
+    }
 #endif
     if (!strncmp(name,"gl",2) && name[2]>='A' && name[2]<='Z' && name[2]!='X')
         return native_proc(name);

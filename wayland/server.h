@@ -6,6 +6,12 @@ struct lx_frame {
     uint32_t width, height, format, scale, image;
 };
 
+enum {
+    LX_KEY = 1, LX_AXIS = 2, LX_ABSOLUTE = 3,
+    LX_HORIZONTAL = 6, LX_VERTICAL = 8, LX_POINTER_LEAVE = UINT16_MAX,
+    LX_BTN_LEFT = 272, LX_BTN_RIGHT = 273, LX_BTN_MIDDLE = 274
+};
+
 struct lx_key_event {
     int64_t seconds, microseconds;
     uint16_t type, code;

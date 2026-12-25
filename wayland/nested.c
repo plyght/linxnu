@@ -18,7 +18,7 @@ static int fd = -1;
 static size_t bytes;
 static void *area;
 static int direct, failed;
-static unsigned frames;
+static unsigned frames, limit = 3;
 static pthread_t worker;
 static struct lx_output output;
 
@@ -69,7 +69,7 @@ static int present(void *context, const struct lx_frame *frame) {
     uint32_t header[] = {frame->width,frame->height,frame->format,frame->scale};
     if (!pixels || fwrite(header,sizeof header,1,stdout) != 1 || fwrite(pixels,4,count,stdout) != count ||
         fflush(stdout)) return -1;
-    return ++frames == 3;
+    return ++frames == limit;
 }
 
 static void *serve(void *context) {
@@ -121,6 +121,7 @@ static void __attribute__((constructor)) start(void) {
         long n = strtol(keyboard,&end,10);
         if (*end || n < 3 || n > INT_MAX || !keymap(output.keymap)) lx_drop_connection();
         output.events = (int)n;
+        if (getenv("LINXNU_PICK_WINDOW")) limit = 12;
     }
     if (pthread_create(&worker,NULL,serve,NULL)) lx_drop_connection();
 }
@@ -132,7 +133,7 @@ __attribute__((visibility("default"))) __eglMustCastToProperFunctionPointerType 
 static void __attribute__((destructor)) report(void) {
     if (direct) {
         shutdown(STDIN_FILENO,SHUT_RD);
-        if (pthread_join(worker,NULL) || failed || frames != 3 || close(output.keymap)) lx_drop_connection();
+        if (pthread_join(worker,NULL) || failed || frames != limit || close(output.keymap)) lx_drop_connection();
         if (output.events >= 0 && close(output.events)) lx_drop_connection();
     }
     if (!lx_egl_ok() || fd != -1) lx_drop_connection();

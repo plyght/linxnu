@@ -82,6 +82,7 @@ int main(int argc, char **argv) {
 #else
     struct lx_exchange geometry = {0};
     if (argc == 2 && !strcmp(argv[1],"--keyboard")) state.keyboard = 1;
+    else if (argc == 2 && !strcmp(argv[1],"--panel-reference")) state.queue = 1;
     else if (argc == 2 && !strcmp(argv[1],"--resize-reference")) {
         state.resizing = 1;
         state.exchange = output.targets = &geometry;

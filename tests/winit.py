@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import socket
 import struct
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 
 WIDTH, HEIGHT = 1024, 768
+POSITIONS = ((65, 80), (820, 610))
 SIZE = 16 + WIDTH * HEIGHT * 4
 CONFIG = b"""workspace "One"
 xwayland-satellite { off; }
@@ -92,7 +94,36 @@ def client_window(control, stream, client, directory, errors):
                 child.kill()
 
 
-def exercise(control, client, directory, errors):
+def move_pointer(channel, frames):
+    for count, (x, y) in enumerate(POSITIONS, 2):
+        ns = time.monotonic_ns()
+        channel.sendall(struct.pack("<qqHHi", ns // 10**9, ns // 1000 % 10**6, 3, x, y))
+        deadline = time.monotonic() + 15
+        while os.fstat(frames.fileno()).st_size < count * SIZE:
+            require(time.monotonic() < deadline, f"No repaint after pointer moved to {(x, y)}")
+            time.sleep(0.01)
+
+
+def check_pointer(frames):
+    before = memoryview(frames[0])[16:].cast("I")
+    for (x, y), frame in zip(POSITIONS, frames[1:]):
+        after = memoryview(frame)[16:].cast("I")
+        old = new = 0
+        for i, (a, b) in enumerate(zip(before, after)):
+            if a == b:
+                continue
+            row, col = divmod(i, WIDTH)
+            if abs(col-WIDTH//2) < 32 and abs(row-HEIGHT//2) < 32:
+                old += 1
+            elif abs(col-x) < 32 and abs(row-y) < 32:
+                new += 1
+            else:
+                raise ValueError(f"Unexpected change outside the cursor at {(col, row)}")
+        require(min(old, new) > 100, f"Missing rendered cursor at {(x, y)}")
+        print(f"PASS hosted Niri moved its cursor to {(x, y)}")
+
+
+def exercise(control, client, directory, errors, pointer_frames):
     control.settimeout(45)
     files = receive(control, b"I")
     with socket.socket(fileno=files[0]) as ipc, socket.socket(fileno=files[1]) as keyboard:
@@ -109,6 +140,8 @@ def exercise(control, client, directory, errors):
             else:
                 raise ValueError("Missing Niri workspace list")
             require(any(w["idx"] == 1 and w["is_focused"] for w in spaces), "Wrong starting workspace")
+            if pointer_frames is not None:
+                return move_pointer(keyboard, pointer_frames)
             if client:
                 return client_window(control, stream, client, directory, errors)
             target, = [w["id"] for w in spaces if w["idx"] == 2 and not w["is_active"]]
@@ -125,10 +158,10 @@ def exercise(control, client, directory, errors):
             raise ValueError("Missing workspace change after keyboard shortcut")
 
 
-def capture(command, directory, client):
+def capture(command, directory, client, pointer):
     with tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors, \
             tempfile.TemporaryFile() as config:
-        config.write(CLIENT_CONFIG if client else CONFIG)
+        config.write(CLIENT_CONFIG if client or pointer else CONFIG)
         config.seek(0)
         host, guest = socket.socketpair()
         channel = "--client-fd" if client else "--control-fd"
@@ -137,7 +170,7 @@ def capture(command, directory, client):
                                             stdout=frames, stderr=errors) as process:
             guest.close()
             try:
-                exercise(host, client, directory, errors)
+                exercise(host, client, directory, errors, frames if pointer else None)
                 status = process.wait(timeout=40)
                 require(status == 0, f"Compositor exited with status {status}")
             finally:
@@ -154,9 +187,9 @@ def capture(command, directory, client):
         return frames.read(3 * SIZE + 1), log
 
 
-def run(mode, command, client):
+def run(mode, command, client, pointer=False):
     with tempfile.TemporaryDirectory() as directory:
-        data, log = capture(command, directory, client)
+        data, log = capture(command, directory, client, pointer)
         require(not list(Path(directory).iterdir()), "Host directory changed")
     for expected in (b"starting version 26.04", b'loaded config from "config.kdl"',
                      b"listening on Wayland socket:", b"IPC listening on:",
@@ -168,7 +201,9 @@ def run(mode, command, client):
     require(len(data) == 3 * SIZE, "Expected three complete frames")
     frames = [data[i:i+SIZE] for i in range(0, 3*SIZE, SIZE)]
     require(all(struct.unpack_from("<4I", frame) == (WIDTH, HEIGHT, 0, 1) for frame in frames), "Wrong frame format")
-    if client:
+    if pointer:
+        check_pointer(frames)
+    elif client:
         require(b"simple-shm exiting" in log and re.search(rb"Wayland client shared [1-9]\d* pools", log),
                 "Missing client shutdown or buffer sharing")
         for before, after in zip(frames, frames[1:]):
@@ -190,6 +225,7 @@ def main(mode, *args):
         require(result.returncode == 64 and not result.stdout, "Accepted invalid control channel")
     run(mode, command, None)
     run(mode, command, client)
+    run(mode, command, None, pointer=True)
 
 
 if __name__ == "__main__":

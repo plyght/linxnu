@@ -22,7 +22,7 @@ enum {
 
 enum kind {
     FREE, DISPLAY, REGISTRY, CALLBACK, COMPOSITOR, SURFACE, REGION, SHM, POOL,
-    BUFFER, WM, ROLE, TOP, OUTPUT, CURSOR, SEAT, KEYBOARD, FACTORY
+    BUFFER, WM, ROLE, TOP, OUTPUT, CURSOR, SEAT, KEYBOARD, POINTER, FACTORY
 };
 
 static const struct {
@@ -67,6 +67,8 @@ struct session {
     uint32_t wm, surface, role, top, serial, configure, scale;
     uint32_t callbacks[MAX_CALLBACKS], count;
     uint32_t attached, cursor, keyboard, keymap, mods, locked;
+    uint32_t pointer, entered, width, height, buttons, cursor_buffer;
+    int leaving;
     uint8_t down[256];
     int focused, fullscreen, offered_fullscreen;
     uint64_t offered_size;
@@ -204,6 +206,7 @@ static int destroy(struct session *s, uint32_t id) {
     if (obj->kind == BUFFER) {
         unref(obj->buffer.pool);
         if (id == s->attached) s->attached = 0;
+        if (id == s->cursor_buffer) s->cursor_buffer = 0;
     }
     obj->kind = FREE;
     return value(s,1,1,id);
@@ -237,7 +240,7 @@ static int bind_global(struct session *s, uint32_t *p, unsigned n) {
     if (strcmp((char *)(p+2),globals[i].name) || !version || version > globals[i].version ||
         !create(s,id,globals[i].kind,version)) return 0;
     if (globals[i].kind == FACTORY) return has_factory(s);
-    if (globals[i].kind == SEAT) return s->output->key && value(s,id,0,2);
+    if (globals[i].kind == SEAT) return s->output->key && value(s,id,0,s->output->events >= 0 ? 3 : 2);
     if (globals[i].kind == SHM) return value(s,id,0,0) && value(s,id,0,1);
     if (globals[i].kind == OUTPUT) {
         uint32_t geom[MAX_EVENT] = {0};
@@ -375,7 +378,54 @@ enum {
     LX_SHIFT = 1, LX_CAPS = 2, LX_CTRL = 4, LX_ALT = 8, LX_NUM = 16, LX_META = 64
 };
 
-static int key_event(struct session *s) {
+static int pointer_leave(struct session *s) {
+    s->leaving = 0;
+    s->buttons = 0;
+    if (!s->entered) return 1;
+    s->entered = 0;
+    uint32_t leave[] = {++s->serial,s->surface};
+    return emit(s,s->pointer,1,leave,2);
+}
+
+static int motion(struct session *s, uint32_t ms, uint32_t x, int32_t y) {
+    if (x == LX_POINTER_LEAVE) {
+        if (y) return 0;
+        if (!s->buttons) return pointer_leave(s);
+        s->leaving = 1;
+        return 1;
+    }
+    if (x >= MAX_EDGE || y < 0 || y >= MAX_EDGE) return 0;
+    if (!s->pointer) return 1;
+    if (x >= s->width) x = s->width-1;
+    if ((uint32_t)y >= s->height) y = (int32_t)s->height-1;
+    s->leaving = 0;
+    if (!s->entered) {
+        s->entered = ++s->serial;
+        uint32_t enter[] = {s->entered,s->surface,x*256,(uint32_t)y*256};
+        return emit(s,s->pointer,0,enter,4);
+    }
+    uint32_t position[] = {ms,x*256,(uint32_t)y*256};
+    return emit(s,s->pointer,2,position,3);
+}
+
+static int button(struct session *s, uint32_t ms, uint32_t code, int pressed) {
+    if (code < LX_BTN_LEFT || code > LX_BTN_MIDDLE || (pressed != 0 && pressed != 1)) return 0;
+    uint32_t bit = 1u << (code-LX_BTN_LEFT);
+    if (!s->entered || !!(s->buttons & bit) == pressed) return 1;
+    s->buttons ^= bit;
+    uint32_t data[] = {++s->serial,ms,code,(uint32_t)pressed};
+    if (!emit(s,s->pointer,3,data,4)) return 0;
+    return s->buttons || !s->leaving || pointer_leave(s);
+}
+
+static int scroll(struct session *s, uint32_t ms, uint32_t code, int32_t pixels) {
+    if (code != LX_VERTICAL && code != LX_HORIZONTAL) return 0;
+    if (!s->entered || !pixels) return 1;
+    uint32_t axis[] = {ms,code == LX_HORIZONTAL,(uint32_t)pixels};
+    return emit(s,s->pointer,4,axis,3);
+}
+
+static int input_event(struct session *s) {
     struct lx_key_event key;
     struct iovec io = {&key,sizeof key};
     struct msghdr message = {.msg_iov=&io,.msg_iovlen=1};
@@ -384,9 +434,13 @@ static int key_event(struct session *s) {
     if (size != sizeof key || message.msg_flags & (MSG_TRUNC | MSG_CTRUNC) ||
         key.seconds < 0 || key.microseconds < 0 || key.microseconds >= 1000000) return 0;
     if (!key.type && !key.code && !key.value) return 1;
-    if (key.type != 1 || !key.code || key.code >= sizeof s->down || key.value < 0 || key.value > 2) return 0;
-    if (key.value == 2 || s->down[key.code] == key.value) return 1;
     uint32_t ms = (uint32_t)key.seconds*1000+(uint32_t)key.microseconds/1000;
+    if (key.type == LX_ABSOLUTE) return motion(s,ms,key.code,key.value);
+    if (key.type == LX_AXIS) return scroll(s,ms,key.code,key.value);
+    if (key.type != LX_KEY || !key.code) return 0;
+    if (key.code >= sizeof s->down) return button(s,ms,key.code,key.value);
+    if (key.value < 0 || key.value > 2) return 0;
+    if (!s->focused || key.value == 2 || s->down[key.code] == key.value) return 1;
     if (!send_key(s,ms,key.code,key.value)) return 0;
     uint8_t *down = s->down;
     down[key.code] = (uint8_t)key.value;
@@ -405,13 +459,13 @@ static int key_event(struct session *s) {
 }
 
 static int wait_ready(struct session *s) {
-    if (!s->focused || s->closing || s->output->events < 0) return 1;
+    if (!s->mapped || (!s->focused && !s->pointer) || s->closing || s->output->events < 0) return 1;
     struct pollfd fds[] = {{s->socket,POLLIN,0},{s->output->events,POLLIN,0}};
     for (;;) {
         int n = poll(fds,2,-1);
         if (n < 0 && errno == EINTR) continue;
         if (n < 1 || fds[1].revents & (POLLERR|POLLNVAL)) return 0;
-        if ((fds[1].revents & POLLIN) && !key_event(s)) return 0;
+        if ((fds[1].revents & POLLIN) && !input_event(s)) return 0;
         if (fds[0].revents) return 1;
         if (fds[1].revents & POLLHUP) return 0;
     }
@@ -428,6 +482,7 @@ static int commit(struct session *s) {
         s->dirty = 0;
         struct buffer *b = &s->pending;
         if (!b->pool) {
+            if (!pointer_leave(s)) return 0;
             if (s->focused) {
                 uint32_t leave[] = {++s->serial,s->surface};
                 if (!emit(s,s->keyboard,2,leave,2)) return 0;
@@ -451,6 +506,8 @@ static int commit(struct session *s) {
         unref(b->pool);
         b->pool = NULL;
         s->attached = 0;
+        s->width = b->width/s->scale;
+        s->height = b->height/s->scale;
         s->mapped = 1;
         if (result > 0) {
             if (!emit(s,s->top,1,NULL,0)) return 0;
@@ -516,6 +573,14 @@ static int surface_request(struct session *s, unsigned op, uint32_t *p, unsigned
 static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p, unsigned n) {
     if (is(s,id,WM)) {
         if (!op && !n && s->wm != id) return destroy(s,id);
+        if (op == 2 && n == 2 && !s->role && s->surface && s->pointer && !s->count && !s->dirty &&
+            !s->cursor_buffer && is(s,p[1],CURSOR)) {
+            s->cursor = s->surface;
+            s->surface = p[1];
+            s->scale = 1;
+            s->objects[s->cursor].kind = CURSOR;
+            s->objects[s->surface].kind = SURFACE;
+        }
         if (op == 2 && n == 2 && !s->role && is(s,p[1],SURFACE) && create(s,p[0],ROLE,1)) {
             s->wm = id;
             s->role = p[0];
@@ -538,6 +603,8 @@ static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p,
         }
     } else if (is(s,id,TOP)) {
         if (!op && !n) {
+            s->entered = s->buttons = 0;
+            s->leaving = 0;
             s->focused = s->fullscreen = 0;
             s->mapped = s->configured = 0;
             s->configure = s->top = s->attached = 0;
@@ -576,24 +643,45 @@ static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, uns
             s->scale = 1;
             return 1;
         }
-        if (!op && n == 1 && s->output->key && s->surface && s->top && !s->cursor && create(s,p[0],CURSOR,o->version)) {
+        if (!op && n == 1 && s->output->key && s->surface && (s->top || s->pointer) &&
+            !s->cursor && create(s,p[0],CURSOR,o->version)) {
             s->cursor = p[0];
             return 1;
         }
         if (op == 1 && n == 1) return create(s,p[0],REGION,1);
         break;
     case SEAT:
+        if (!op && n == 1 && s->output->events >= 0 && !s->pointer && create(s,p[0],POINTER,1)) {
+            s->pointer = p[0];
+            return 1;
+        }
         if (op == 1 && n == 1 && !s->keyboard && create(s,p[0],KEYBOARD,1)) {
             s->keyboard = p[0];
             uint32_t map[] = {s->keymap ? 1u : 0u,s->keymap};
             return send_event(s,s->keyboard,0,map,2,s->output->keymap);
         }
         break;
+    case POINTER:
+        if (!op && n == 4 && (!p[1] || is(s,p[1],CURSOR))) return 1;
+        break;
     case CURSOR:
         if (!op && !n) {
-            s->cursor = 0;
+            s->cursor = s->cursor_buffer = 0;
             return destroy(s,id);
         }
+        if (!s->pointer) break;
+        if (op == 1 && n == 3 && !p[1] && !p[2]) {
+            if (p[0] && (!is(s,p[0],BUFFER) || s->objects[p[0]].buffer.pool->target)) return 0;
+            s->cursor_buffer = p[0];
+            return 1;
+        }
+        if ((op == 2 || (op == 9 && o->version >= 4)) && n == 4) return 1;
+        if (op == 6 && !n) {
+            if (s->cursor_buffer && !emit(s,s->cursor_buffer,0,NULL,0)) return 0;
+            s->cursor_buffer = 0;
+            return 1;
+        }
+        if (op == 8 && o->version >= 3 && n == 1 && p[0] && p[0] <= 8) return 1;
         break;
     case REGION:
         if (!op && !n) return destroy(s,id);
@@ -629,19 +717,27 @@ static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, uns
 
 static int session(struct session *s) {
     if (!create(s,1,DISPLAY,1)) return -1;
+    const char *reason = "Invalid or unsupported Wayland request";
     for (;;) {
         uint32_t header[2], data[MAX_REQUEST/4];
-        if (!wait_ready(s)) break;
+        if (!wait_ready(s)) {
+            reason = "Invalid input datagram or Wayland socket failure";
+            break;
+        }
         int ok = receive(s,header,sizeof header);
         if (!ok && !s->fds) return 0;
         if (ok != 1) break;
         unsigned size = header[1]>>16;
-        if (size < 8 || size % 4 || size > MAX_REQUEST || receive(s,data,size-8) != 1 ||
-            !request(s,header[0],header[1]&65535,data,size/4-2)) break;
+        if (size < 8 || size % 4 || size > MAX_REQUEST || receive(s,data,size-8) != 1) break;
+        if (!request(s,header[0],header[1]&65535,data,size/4-2)) {
+            if (is(s,header[0],POINTER)) reason = "Invalid or unsupported wl_pointer request";
+            if (is(s,header[0],CURSOR)) reason = "Invalid or unsupported cursor surface request";
+            break;
+        }
     }
     if (s->disconnected) return 0;
     uint32_t error[MAX_EVENT] = {1,1};
-    unsigned count = 2+string(error+2,"Invalid or unsupported Wayland request");
+    unsigned count = 2+string(error+2,reason);
     emit(s,1,0,error,count);
     return -1;
 }
