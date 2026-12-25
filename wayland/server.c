@@ -655,7 +655,10 @@ static int unnamed(const struct sockaddr_un *addr, socklen_t len) {
     return len == offsetof(struct sockaddr_un,sun_path);
 }
 
-static int anonymous_pair(int fd) {
+int lx_unnamed_socket(int fd, int expected) {
+    int type;
+    socklen_t size = sizeof type;
+    if (getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) || type != expected) return 0;
     struct sockaddr_un addr;
     socklen_t len = sizeof addr;
     if (getpeername(fd,(struct sockaddr *)&addr,&len) || !unnamed(&addr,len)) return 0;
@@ -664,11 +667,9 @@ static int anonymous_pair(int fd) {
 }
 
 int lx_serve(int fd, const struct lx_output *output) {
-    int type;
-    socklen_t size = sizeof type;
     if (!output || !output->present || !output->allowed || !output->width || !output->height ||
         output->width > MAX_EDGE || output->height > MAX_EDGE || output->millihertz > 240000 ||
-        !anonymous_pair(fd) || getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) || type != SOCK_STREAM) return -1;
+        !lx_unnamed_socket(fd,SOCK_STREAM)) return -1;
 #ifdef SO_NOSIGPIPE
     int on = 1;
     if (setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)) return -1;
@@ -680,8 +681,7 @@ int lx_serve(int fd, const struct lx_output *output) {
             st.st_nlink || !S_ISREG(st.st_mode)) return -1;
         if (output->events >= 0) {
             char end, start[10];
-            if (st.st_size < 32 || st.st_size > 1<<20 || !anonymous_pair(output->events) ||
-                getsockopt(output->events,SOL_SOCKET,SO_TYPE,&type,&size) || type != SOCK_DGRAM ||
+            if (st.st_size < 32 || st.st_size > 1<<20 || !lx_unnamed_socket(output->events,SOCK_DGRAM) ||
                 pread(output->keymap,&end,1,st.st_size-1) != 1 || end ||
                 pread(output->keymap,start,sizeof start,0) != sizeof start ||
                 memcmp(start,"xkb_keymap",sizeof start)) return -1;

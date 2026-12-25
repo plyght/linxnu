@@ -63,7 +63,7 @@ def verify(reference, runner, directory):
     run([guest, "group"], b"")
     if not reference:
         run([guest, "display"], b"", b"display server=0 frames=1\n")
-        print("PASS Linux shared frame, descriptor transfer, keymap and mapping permissions")
+        print("PASS Linux shared frame, keymap, one-use buffers, peer isolation and mapping permissions")
         run([guest, "listener"], b"")
         print("PASS private Wayland and IPC listeners, lock lifetime, peer shutdown and cancellation")
     print("PASS repeated libm reload, nested epoll, eventfd, timerfd, signalfd, pipe and blocked worker exit")

@@ -1,4 +1,5 @@
 import json
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -31,6 +32,23 @@ def index_bytes():
     return encoded
 
 
+def pixman_frames(data, shadow):
+    start = struct.pack("<4I", 0xa9bf7bfd, 0x910003fd, 0xd103a3ff, 0xd10103bd)
+    finish = struct.pack("<3I", 0x910003bf, 0xa8c17bfd, 0xd65f03c0)
+    frames = []
+    offset = 0
+    while (offset := data.find(start, offset)) >= 0:
+        pc = offset + 8
+        end = data.find(finish, pc, pc + 2048)
+        require(not pc % 4 and end > pc and not end % 4 and pc + 36 in shadow and end - 24 in shadow and
+                struct.unpack_from("<I", data, pc + 36)[0] == 0xa9364fb2 and
+                struct.unpack_from("<I", data, end - 24)[0] == 0xa9764fb2, "unexpected Pixman NEON frame")
+        frames.append((pc, end))
+        offset = end + len(finish)
+    require(len(frames) == 44, "incomplete Pixman NEON frame coverage")
+    return frames
+
+
 class DesktopImage(ThreadImage):
     def __init__(self, elf, ordinal, linux, annotations, folder):
         super().__init__(elf, ordinal, linux, annotations)
@@ -42,6 +60,15 @@ class DesktopImage(ThreadImage):
     def metadata(self):
         super().metadata()
         unwind.rebase(self)
+
+    def instructions(self, shadow):
+        super().instructions(shadow)
+        if self.elf.name == "libpixman-1.so.0":
+            for pc, end in pixman_frames(self.image, shadow):
+                require(pc not in self.refs and end not in self.refs and end < self.rx[5],
+                        "overlapping Pixman stack adjustment")
+                self.refs[pc] = (4, "sub sp,sp,#240")
+                self.stats["aligned_frames"] += 1
 
     def emit(self, data=False):
         return super().emit(data, self.folder / (self.name + (".data" if data else ".text")))

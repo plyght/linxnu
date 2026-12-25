@@ -372,7 +372,7 @@ jobs:
             build/keymap.xkb
           retention-days: 1
   desktop-ui:
-    needs: [desktop-index, el1]
+    needs: [desktop-index, el1, programs]
     strategy:
       fail-fast: false
       matrix:
@@ -391,12 +391,16 @@ jobs:
         with:
           name: darwin-assembly
           path: build
-      - name: Render the Arch Niri compositor on Apple silicon using ANGLE Metal
+      - uses: actions/download-artifact@v7
+        with:
+          name: program-data
+          path: build
+      - name: Render Arch Niri and a separate Weston client on Apple silicon using ANGLE Metal
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
           make mac-winit
-      - name: Render the same adapted compositor on ARM Linux using Mesa
+      - name: Render both adapted programs on ARM Linux using Mesa
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64

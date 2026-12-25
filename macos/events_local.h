@@ -1,10 +1,15 @@
 enum { NODE_COUNT = 32, BACKLOG = 16, UNIX_PATH = 108 };
 
+struct queued_client {
+    int handle;
+    word client;
+};
+
 struct node {
     char path[UNIX_PATH];
     word inode;
     int linked, refs, lock_file, writer, limit, count;
-    int queued[BACKLOG];
+    struct queued_client queued[BACKLOG];
     enum desktop_endpoint endpoint;
 };
 
@@ -24,7 +29,11 @@ static int local_socket(const struct object *o) {
 }
 
 static void drain(struct node *n) {
-    while (n->count) close(n->queued[--n->count]);
+    while (n->count) {
+        struct queued_client q = n->queued[--n->count];
+        if (q.client) peer_closed(q.client);
+        close(q.handle);
+    }
     if (n->limit) close(n->writer);
     n->limit = 0;
     n->writer = -1;
@@ -227,20 +236,29 @@ static int queue_client(struct node *n, int host) {
             return -5;
         }
     }
+    word client = 0;
+    if (host && n->endpoint == DESKTOP_WAYLAND && !(client = new_peer(pair[0]))) {
+        close_pair(pair);
+        return -24;
+    }
     unsigned char byte = 1;
     ssize_t written;
     do written = write(n->writer, &byte, 1); while (written < 0 && errno == EINTR);
     if (written != 1) {
+        if (client) forget_peer(pair[0]);
         close_pair(pair);
         return -5;
     }
-    n->queued[n->count++] = pair[1];
+    n->queued[n->count++] = (struct queued_client){pair[1], client};
     return pair[0];
 }
 
 static void cancel_connect(void *context) {
     int fd = *(int *)context;
-    if (fd >= 0) close(fd);
+    if (fd >= 0) {
+        forget_peer(fd);
+        close(fd);
+    }
     pthread_mutex_unlock(&local_lock);
 }
 
@@ -407,7 +425,8 @@ static long accept_local(const word *r, thread_range valid, int fd, struct objec
         pthread_mutex_lock(&local_lock);
         struct node *n = o->node;
         if (n->count) {
-            int accepted = make_local(PEER, flags, n->queued[0]);
+            struct queued_client q = n->queued[0];
+            int accepted = make_local(PEER, flags, q.handle);
             if (accepted < 0) {
                 pthread_mutex_unlock(&local_lock);
                 return accepted;
@@ -416,13 +435,14 @@ static long accept_local(const word *r, thread_range valid, int fd, struct objec
             ssize_t consumed;
             do consumed = read(o->handle, &byte, 1); while (consumed < 0 && errno == EINTR);
             --n->count;
-            memmove(n->queued, n->queued + 1, n->count * sizeof(int));
+            memmove(n->queued, n->queued + 1, n->count * sizeof *n->queued);
             int empty = !n->count;
             pthread_cond_broadcast(&local_change);
             pthread_mutex_unlock(&local_lock);
             if (empty) refresh(o, IN);
             struct object *peer = lookup(accepted);
             memcpy(peer->address, o->address, sizeof peer->address);
+            peer->client = q.client;
             peer->passcred = o->passcred;
             long rc = r[1] ? address_output(valid, r[1], r[2], "", 1) : 0;
             if (rc || consumed != 1) {

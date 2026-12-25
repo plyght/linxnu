@@ -36,8 +36,8 @@ struct object {
     enum kind kind;
     int refs, flags, handle, semaphore, monotonic, cursor;
     uint64_t value, deadline, interval, mask;
-    word size, identity;
-    int seals, readonly, maps, passcred, locked;
+    word size, identity, client;
+    int seals, readonly, maps, passcred, locked, imported;
     struct node *node;
     char address[108], peer[108];
 };
@@ -98,6 +98,7 @@ static void display_reset(void);
 static void listeners_start(void);
 static void listeners_stop(void);
 static void detach(struct object *);
+static void peer_closed(word);
 static void backing_closed(struct object *);
 static long backing_control(struct object *, const word *);
 static long backing_io(struct object *, struct request *, int);
@@ -233,6 +234,7 @@ static void release(int fd) {
     slots[fd - FIRST] = (struct slot){0};
     if (!--o->refs) {
         if (o->node) detach(o);
+        if (o->client) peer_closed(o->client);
         if (o->kind == SHARED) {
             backing_closed(o);
             return;

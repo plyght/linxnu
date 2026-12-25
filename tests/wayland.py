@@ -238,6 +238,56 @@ def linux(program, reference):
     print("PASS Alpine ARM64 weston-simple-shm, xdg-shell, wl_shm and three animated frames")
 
 
+def standalone_case(program, command, fault):
+    host, guest = socket.socketpair()
+    broker, control = socket.socketpair()
+    with host, guest, broker, control, os.fdopen(os.memfd_create("frames"), "w+b") as frames:
+        broker.settimeout(30)
+        with subprocess.Popen([program], stdin=host, stdout=frames) as server, \
+                subprocess.Popen(command, stdin=guest, stdout=control, stderr=subprocess.PIPE) as client:
+            try:
+                host.close()
+                guest.close()
+                control.close()
+                size = broker.recv(4, socket.MSG_WAITALL)
+                check(size == words(250*250*4), "Wrong Weston pool size")
+                with os.fdopen(os.memfd_create("weston"), "w+b") as pool:
+                    pool.truncate(250*250*4 + (fault == "size"))
+                    fds = [pool.fileno()]
+                    if fault == "duplicate":
+                        fds *= 2
+                    if fault == "socket":
+                        fds = [broker.fileno()]
+                    rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))]
+                    if fault == "missing":
+                        rights = []
+                    reply = b"X" if fault == "tag" else b"P"
+                    check(broker.sendmsg([reply], rights) == 1, "Short Weston pool reply")
+                log = client.communicate(timeout=30)[1]
+                check(server.wait(timeout=10) == 0, "Wayland server failed")
+                frames.seek(0)
+                data = frames.read()
+                if fault:
+                    check(client.returncode == 70 and not data and b"rejected pool transfer" in log,
+                          f"Invalid pool accepted or client crashed on {fault}")
+                else:
+                    check(client.returncode == 0 and b"simple-shm exiting" in log, "Weston client failed")
+                    check(not broker.recv(1), "Unexpected pool requests")
+                return data
+            finally:
+                for process in (client, server):
+                    if process.poll() is None:
+                        process.kill()
+
+
+def standalone(program, reference, command):
+    data = standalone_case(program, command, None)
+    check(hashes(data) == reference.read_text(), "Standalone Weston pixels differ from Linux")
+    for fault in ("size", "missing", "duplicate", "socket", "tag"):
+        standalone_case(program, command, fault)
+    print("PASS isolated Weston frames match Linux and malformed pool transfers are rejected")
+
+
 def native(reference, command):
     command = [str(Path(arg).resolve()) if Path(arg).exists() else arg for arg in command]
     with tempfile.TemporaryDirectory() as tmp:
@@ -254,7 +304,9 @@ if __name__ == "__main__":
         print("PASS Wayland lifecycle, descriptor transfer, bounds and rejection tests")
     elif len(sys.argv) == 4 and sys.argv[1] == "linux":
         linux(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif len(sys.argv) >= 5 and sys.argv[1] == "standalone":
+        standalone(sys.argv[2], Path(sys.argv[3]), sys.argv[4:])
     elif len(sys.argv) >= 4 and sys.argv[1] == "native":
         native(Path(sys.argv[2]), sys.argv[3:])
     else:
-        raise SystemExit("Expected wire server, linux server reference or native reference command ...")
+        raise SystemExit("Expected wire server, linux server reference, standalone server reference command or native reference command")

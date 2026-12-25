@@ -1,5 +1,6 @@
 #pragma once
 #include "../threads/runtime.h"
+#include <stddef.h>
 
 int desktop_events_start(void);
 void desktop_events_reset(void);
@@ -13,3 +14,6 @@ void desktop_wayland_stop(void);
 
 enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2 };
 int desktop_listener_connect(enum desktop_endpoint, int);
+int desktop_wayland_pool(int, size_t);
+int desktop_wayland_keymap(int, int);
+void desktop_wayland_disconnect(int);

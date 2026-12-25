@@ -6,7 +6,10 @@
 #ifdef LINXNU_DESKTOP
 #include "events.h"
 #ifdef LINXNU_WINIT
+#include "disposition.h"
 #include "winit.h"
+extern const char code_begin[] __asm__("_app_code_begin");
+extern const char code_end[] __asm__("_app_code_end");
 int desktop_assets(syscall_fn);
 #endif
 #endif
@@ -253,7 +256,11 @@ long ash_syscall(const word *r) {
     case 48: case 78: case 79: case 291: case 439: return metadata(r);
     case 46: case 279: return dispatch(r, valid, receive, send_bytes);
 #endif
-    case 134: return pipe_action(r);
+    case 134:
+#ifdef LINXNU_WINIT
+        if (r[0] == 7) return guest_bus_action(ram_call, valid, (word)code_begin, (word)code_end, r);
+#endif
+        return pipe_action(r);
     case 261: {
         word limit[2] = {STACK, STACK};
 #ifdef LINXNU_DESKTOP
@@ -483,6 +490,13 @@ static void log_message(const char *p, int n) {
 int main(int argc, char **argv) {
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
+#ifdef LINXNU_WINIT
+    if (argc >= 2 && (!strcmp(argv[1], "--control-fd") || !strcmp(argv[1], "--client-fd"))) {
+        if (argc < 3 || !desktop_winit_control(argv[2], !strcmp(argv[1], "--client-fd"))) return 64;
+        argc -= 2;
+        argv += 2;
+    }
+#endif
     if (argc >= 2 && !strcmp(argv[1], "--ram-file")) {
         if (argc < 4 || strcmp(argv[3], "--")) return 64;
         ram_file = argv[2];

@@ -26,4 +26,5 @@ struct lx_output {
 };
 
 int lx_serve(int, const struct lx_output *);
+int lx_unnamed_socket(int, int);
 int lx_run(const struct lx_output *, const char *);

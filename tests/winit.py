@@ -1,11 +1,16 @@
 import hashlib
+import json
+import re
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 WIDTH, HEIGHT = 1024, 768
+SIZE = 16 + WIDTH * HEIGHT * 4
 CONFIG = b"""workspace "One"
 xwayland-satellite { off; }
 binds {
@@ -23,6 +28,9 @@ binds {
     Mod+K { focus-window-up; }
     Mod+Shift+E { quit; }
 }
+"""
+CLIENT_CONFIG = CONFIG + b"""animations { off; }
+hotkey-overlay { skip-at-startup; }
 """
 
 
@@ -47,21 +55,135 @@ def check_frame(data):
           f"SHA256 {hashlib.sha256(data).hexdigest()}")
 
 
-def main(mode, *args):
-    require(mode in ("linux", "metal"), "Expected linux or metal")
-    command = [*args[:-1], Path(args[-1]).resolve(), "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
+def message(stream):
+    data = stream.readline(65537)
+    require(len(data) <= 65536 and data.endswith(b"\n"), f"Invalid Niri IPC message {data[:128]!r}")
+    return json.loads(data)
+
+
+def receive(control, expected):
+    tag, files, flags, _ = socket.recv_fds(control, 1, 2)
+    require(tag == expected and len(files) == 2 and not flags & socket.MSG_CTRUNC, f"Missing channel {expected!r}")
+    return files
+
+
+def client_window(control, stream, client, directory, errors):
+    display, pools = receive(control, b"W")
+    with socket.socket(fileno=display) as first, socket.socket(fileno=pools) as second, \
+            subprocess.Popen(client, cwd=directory, stdin=first, stdout=second, stderr=errors) as child:
+        first.close()
+        second.close()
+        try:
+            for _ in range(128):
+                event = message(stream)
+                if "WindowOpenedOrChanged" not in event:
+                    continue
+                window = event["WindowOpenedOrChanged"]["window"]
+                require(window["title"] == "simple-shm" and window["app_id"] == "org.freedesktop.weston.simple-shm",
+                        "Wrong client connected to hosted Niri")
+                if window["is_focused"]:
+                    break
+            else:
+                raise ValueError("No focus event for Weston")
+            require(child.wait(timeout=40) == 0, "Weston exited uncleanly")
+            print("PASS hosted Niri focused a separate adapted ARM64 Weston client")
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def exercise(control, client, directory, errors):
+    control.settimeout(45)
+    files = receive(control, b"I")
+    with socket.socket(fileno=files[0]) as ipc, socket.socket(fileno=files[1]) as keyboard:
+        ipc.settimeout(20)
+        keyboard.settimeout(5)
+        ipc.sendall(b'"EventStream"\n')
+        with ipc.makefile("rb") as stream:
+            require(message(stream) == {"Ok": "Handled"}, "Could not follow Niri events")
+            for _ in range(64):
+                event = message(stream)
+                if "WorkspacesChanged" in event:
+                    spaces = event["WorkspacesChanged"]["workspaces"]
+                    break
+            else:
+                raise ValueError("Missing Niri workspace list")
+            require(any(w["idx"] == 1 and w["is_focused"] for w in spaces), "Wrong starting workspace")
+            if client:
+                return client_window(control, stream, client, directory, errors)
+            target, = [w["id"] for w in spaces if w["idx"] == 2 and not w["is_active"]]
+            for code, value in ((29, 1), (87, 1), (87, 0), (29, 0)):
+                ns = time.monotonic_ns()
+                keyboard.sendall(struct.pack("<qqHHi", ns // 10**9, ns // 1000 % 10**6, 1, code, value))
+            for _ in range(64):
+                event = message(stream)
+                if "WorkspaceActivated" in event:
+                    require(event["WorkspaceActivated"] == {"id": target, "focused": True},
+                            "Ctrl+F11 activated the wrong workspace")
+                    print("PASS hosted Niri confirmed keyboard focus moved to workspace 2")
+                    return
+            raise ValueError("Missing workspace change after keyboard shortcut")
+
+
+def capture(command, directory, client):
+    with tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors, \
+            tempfile.TemporaryFile() as config:
+        config.write(CLIENT_CONFIG if client else CONFIG)
+        config.seek(0)
+        host, guest = socket.socketpair()
+        channel = "--client-fd" if client else "--control-fd"
+        args = [*command, channel, str(guest.fileno()), "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
+        with host, guest, subprocess.Popen(args, pass_fds=[guest.fileno()], cwd=directory, stdin=config,
+                                            stdout=frames, stderr=errors) as process:
+            guest.close()
+            try:
+                exercise(host, client, directory, errors)
+                status = process.wait(timeout=40)
+                require(status == 0, f"Compositor exited with status {status}")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                errors.seek(0)
+                log = errors.read(1 << 20)
+                sys.stderr.buffer.write(log)
+        frames.seek(0)
+        return frames.read(3 * SIZE + 1), log
+
+
+def run(mode, command, client):
     with tempfile.TemporaryDirectory() as directory:
-        result = subprocess.run(command, input=CONFIG, cwd=directory, capture_output=True, timeout=90)
-        sys.stderr.buffer.write(result.stderr)
-        require(result.returncode == 0, f"Compositor exited with status {result.returncode}")
+        data, log = capture(command, directory, client)
         require(not list(Path(directory).iterdir()), "Host directory changed")
     for expected in (b"starting version 26.04", b'loaded config from "config.kdl"',
                      b"listening on Wayland socket:", b"IPC listening on:",
-                     b"Wayland GLES renderer " + (b"ANGLE Metal Renderer" if mode == "metal" else b"softpipe"),
-                     b"Wayland GPU buffers 1 submitted, 1 released, 1 callbacks, 1 peak in flight",
-                     b"Niri display server=0 frames=1", b"EGL_EXT_platform_wayland display and window"):
-        require(expected in result.stderr, f"Missing {expected!r}")
-    check_frame(result.stdout)
+                     b"Wayland GLES renderer ", b"ANGLE Metal Renderer" if mode == "metal" else b"softpipe",
+                     b"Niri display server=0 frames=3", b"EGL_EXT_platform_wayland display and window"):
+        require(expected in log, f"Missing {expected!r}")
+    require(re.search(rb"Wayland GPU buffers ([345]) submitted, \1 released, \1 callbacks, [12] peak in flight", log),
+            "Incomplete release, callback or buffer queue overflow")
+    require(len(data) == 3 * SIZE, "Expected three complete frames")
+    frames = [data[i:i+SIZE] for i in range(0, 3*SIZE, SIZE)]
+    require(all(struct.unpack_from("<4I", frame) == (WIDTH, HEIGHT, 0, 1) for frame in frames), "Wrong frame format")
+    if client:
+        require(b"simple-shm exiting" in log and re.search(rb"Wayland client shared [1-9]\d* pools", log),
+                "Missing client shutdown or buffer sharing")
+        for before, after in zip(frames, frames[1:]):
+            a, b = (memoryview(frame)[16:].cast("I") for frame in (before, after))
+            changed = sum(x != y for x, y in zip(a, b))
+            require(changed > 2048 and len(set(b)) > 64, f"Missing animated Weston content, {changed} pixels changed")
+            print(f"PASS Weston repaint, {changed} pixels changed")
+    else:
+        check_frame(frames[0])
+        require(frames[0] != frames[-1], "No repaint after switching workspaces")
+
+
+def main(mode, *args):
+    require(mode in ("linux", "metal"), "Expected linux or metal")
+    command = [*args[:-2], Path(args[-2]).resolve()]
+    client = [*args[:-2], Path(args[-1]).resolve()]
+    run(mode, command, None)
+    run(mode, command, client)
 
 
 if __name__ == "__main__":

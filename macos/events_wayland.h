@@ -37,8 +37,31 @@ _Static_assert(sizeof(struct linux_message) == 56 && sizeof(struct linux_ancilla
 static struct mapped_file maps[MAX_MAPS];
 static word backing_bytes, mapped_bytes;
 static int keymap = -1, connected;
-static int tickets[MAX_TICKETS], ticket_count;
+enum purpose { DISPLAY_BUFFER, CLIENT_POOL, CLIENT_KEYMAP };
+
+struct ticket {
+    int pin;
+    enum purpose purpose;
+    word client, size;
+};
+
+struct client {
+    word id;
+    int socket, open;
+};
+
+static struct ticket tickets[MAX_TICKETS];
+static struct client clients[MAX_TICKETS];
+static int ticket_count;
+static word client_serial, pending_bytes;
 static pthread_mutex_t ticket_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void drop_ticket(int index) {
+    struct ticket *t = &tickets[index];
+    if (t->purpose == CLIENT_POOL) pending_bytes -= t->size;
+    close(t->pin);
+    *t = tickets[--ticket_count];
+}
 
 static void display_reset(void) {
     for (int i = 0; i < MAX_MAPS; ++i)
@@ -49,7 +72,8 @@ static void display_reset(void) {
     keymap = -1;
     connected = 0;
     pthread_mutex_lock(&ticket_lock);
-    while (ticket_count) close(tickets[--ticket_count]);
+    while (ticket_count) drop_ticket(ticket_count - 1);
+    memset(clients, 0, sizeof clients);
     pthread_mutex_unlock(&ticket_lock);
 }
 
@@ -72,17 +96,78 @@ int desktop_wayland_import(int fd) {
     return keymap >= 0;
 }
 
+static int claim(int fd, enum purpose purpose, word client) {
+    for (int i = 0; i < ticket_count; ++i) {
+        struct ticket *t = &tickets[i];
+        if (t->purpose != purpose || t->client != client || !same_file(fd, t->pin)) continue;
+        struct stat st;
+        int valid = anonymous_file(fd, &st) && (word)st.st_size == t->size;
+        drop_ticket(i);
+        return valid;
+    }
+    return 0;
+}
+
 int desktop_wayland_allowed(void *context, int fd) {
     (void)context;
     pthread_mutex_lock(&ticket_lock);
-    int ok = 0;
-    for (int i = 0; i < ticket_count; ++i) {
-        if (!same_file(fd, tickets[i])) continue;
-        close(tickets[i]);
-        tickets[i] = tickets[--ticket_count];
-        ok = 1;
+    int ok = claim(fd, DISPLAY_BUFFER, 0);
+    pthread_mutex_unlock(&ticket_lock);
+    return ok;
+}
+
+static struct client *peer_for(int socket) {
+    for (int i = 0; i < MAX_TICKETS; ++i)
+        if (clients[i].id && clients[i].socket == socket) return &clients[i];
+    return NULL;
+}
+
+static void retire(struct client *c, int all) {
+    for (int i = ticket_count - 1; i >= 0; --i)
+        if (tickets[i].client == c->id && (all || tickets[i].purpose == CLIENT_POOL))
+            drop_ticket(i);
+    c->open = 0;
+    if (all) *c = (struct client){0};
+}
+
+static void peer_closed(word id) {
+    pthread_mutex_lock(&ticket_lock);
+    for (int i = 0; i < MAX_TICKETS; ++i)
+        if (clients[i].id == id) retire(&clients[i], 0);
+    pthread_mutex_unlock(&ticket_lock);
+}
+
+static word new_peer(int socket) {
+    pthread_mutex_lock(&ticket_lock);
+    struct client *c = peer_for(socket);
+    if (c) retire(c, 1);
+    word id = 0;
+    for (int i = 0; i < MAX_TICKETS; ++i) {
+        if (clients[i].id) continue;
+        id = ++client_serial;
+        clients[i] = (struct client){id, socket, 1};
         break;
     }
+    pthread_mutex_unlock(&ticket_lock);
+    return id;
+}
+
+static int forget_peer(int socket) {
+    pthread_mutex_lock(&ticket_lock);
+    struct client *c = peer_for(socket);
+    if (c) retire(c, 1);
+    pthread_mutex_unlock(&ticket_lock);
+    return c != NULL;
+}
+
+void desktop_wayland_disconnect(int socket) {
+    if (forget_peer(socket)) close(socket);
+}
+
+int desktop_wayland_keymap(int socket, int fd) {
+    pthread_mutex_lock(&ticket_lock);
+    struct client *c = peer_for(socket);
+    int ok = c && claim(fd, CLIENT_KEYMAP, c->id) && !fcntl(fd, F_SETFD, FD_CLOEXEC);
     pthread_mutex_unlock(&ticket_lock);
     return ok;
 }
@@ -128,6 +213,37 @@ static int private_file(void) {
         return -1;
     }
     return fd;
+}
+
+int desktop_wayland_pool(int socket, size_t bytes) {
+    if (!bytes || bytes > MAX_BUFFER) return -22;
+    pthread_mutex_lock(&ticket_lock);
+    struct client *c = peer_for(socket);
+    int result = -9;
+    if (!c || !c->open) goto finished;
+    result = -24;
+    if (ticket_count == MAX_TICKETS || bytes > BACKING_LIMIT - pending_bytes) goto finished;
+    int fd = private_file();
+    if (fd < 0) {
+        result = (int)failure(errno);
+        goto finished;
+    }
+    if (ftruncate(fd, (off_t)bytes)) goto failed;
+#ifdef __linux__
+    if (fcntl(fd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW)) goto failed;
+#endif
+    int pin = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (pin < 0) goto failed;
+    tickets[ticket_count++] = (struct ticket){pin, CLIENT_POOL, c->id, bytes};
+    pending_bytes += bytes;
+    result = fd;
+    goto finished;
+failed:
+    result = (int)failure(errno);
+    close(fd);
+finished:
+    pthread_mutex_unlock(&ticket_lock);
+    return result;
 }
 
 static int backing_install(int host, int flags, int readonly, int seals) {
@@ -380,7 +496,7 @@ static long outgoing(const struct linux_message *header, struct rights *rights) 
         int fd = rights->fd[i];
         struct object *o = lookup(fd);
         if (!o) return -9;
-        if (o->kind != SHARED || o->readonly) return -1;
+        if (o->kind != SHARED || o->imported) return -1;
         rights->token[i] = slots[fd - FIRST].generation;
     }
     return 0;
@@ -389,6 +505,7 @@ static long outgoing(const struct linux_message *header, struct rights *rights) 
 static long transmit(struct object *o, struct msghdr *msg, const struct rights *rights) {
     union control_buffer control = {0};
     int count = rights->count;
+    if (count && o->kind == PEER && !o->client) return -1;
     if (count) {
         size_t bytes = count * sizeof(int);
         msg->msg_control = control.data;
@@ -402,6 +519,8 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
             int fd = rights->fd[i];
             struct object *target = lookup(fd);
             if (!target || slots[fd - FIRST].generation != rights->token[i]) return -9;
+            if (o->client && (!target->size || target->size > 1u << 20 || target->seals != 15))
+                return -1;
             memcpy((unsigned char *)CMSG_DATA(c) + i * sizeof(int), &target->handle, sizeof(int));
         }
     }
@@ -409,16 +528,25 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
     int previous = ticket_count;
     long result = -24;
     if (ticket_count + count > MAX_TICKETS) goto finished;
+    if (count && o->client) {
+        int i = 0;
+        while (i < MAX_TICKETS && clients[i].id != o->client) ++i;
+        if (i == MAX_TICKETS || !clients[i].open) {
+            result = -32;
+            goto finished;
+        }
+    }
     for (int i = 0; i < count; ++i) {
-        int host = lookup(rights->fd[i])->handle;
-        int pin = fcntl(host, F_DUPFD_CLOEXEC, 3);
+        struct object *target = lookup(rights->fd[i]);
+        int pin = fcntl(target->handle, F_DUPFD_CLOEXEC, 3);
         if (pin < 0) goto finished;
-        tickets[ticket_count++] = pin;
+        enum purpose kind = o->client ? CLIENT_KEYMAP : DISPLAY_BUFFER;
+        tickets[ticket_count++] = (struct ticket){pin, kind, o->client, target->size};
     }
     result = sendmsg(o->handle, msg, MSG_DONTWAIT | send_flags());
     if (result < 0) result = failure(errno);
 finished:
-    if (result <= 0) while (ticket_count > previous) close(tickets[--ticket_count]);
+    if (result <= 0) while (ticket_count > previous) drop_ticket(ticket_count - 1);
     pthread_mutex_unlock(&ticket_lock);
     return result;
 }
@@ -446,13 +574,23 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
         for (size_t pos = 0; pos + sizeof(int) <= length; pos += sizeof(int)) {
             int host, guest = -1;
             memcpy(&host, (unsigned char *)CMSG_DATA(c) + pos, sizeof host);
-            if (count < MAX_RIGHTS && header->bytes >= 16 + (word)(count + 1) * 4 &&
-                keymap >= 0 && same_file(host, keymap) && !fcntl(host, F_SETFD, FD_CLOEXEC))
-                guest = backing_install(host, (flags & 0x40000000) ? CE : 0, 1, 15);
+            int allowed = o->kind == DISPLAY && keymap >= 0 && same_file(host, keymap);
+            if (o->client) {
+                pthread_mutex_lock(&ticket_lock);
+                allowed = claim(host, CLIENT_POOL, o->client);
+                pthread_mutex_unlock(&ticket_lock);
+            }
+            if (allowed && count < MAX_RIGHTS && header->bytes >= 16 + (word)(count + 1) * 4 &&
+                !fcntl(host, F_SETFD, FD_CLOEXEC))
+                guest = backing_install(host, (flags & 0x40000000) ? CE : 0, !o->client,
+                                        o->client ? 7 : 15);
             if (guest < 0) {
                 close(host);
                 header->flags |= 8;
-            } else descriptors[count++] = guest;
+            } else {
+                lookup(guest)->imported = 1;
+                descriptors[count++] = guest;
+            }
         }
     }
     if (count) {
@@ -474,7 +612,7 @@ static long message_call(const word *r, thread_range valid, int fd, struct objec
     struct linux_message header;
     if (!valid(r[1], sizeof header, 0) || (receive && !valid(r[1], sizeof header, 1))) return -14;
     memcpy(&header, (void *)r[1], sizeof header);
-    if (header.name || header.name_length || header.bytes > 65536) return -22;
+    if ((!receive && (header.name || header.name_length)) || header.bytes > 65536) return -22;
     if (header.bytes && !valid(header.control, header.bytes, receive)) return -14;
     struct request req;
     long rc = vectors(&req, valid, header.vec, header.count);

@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include "events_client.h"
 
 static struct lx_output output;
 static int server = -1, server_result = -1;
@@ -26,6 +27,7 @@ static void *run_server(void *context) {
     (void)context;
     server_result = lx_serve(server, &output);
     close(server);
+    if (!server_result && !exchange_files(output.keymap)) server_result = -1;
     return NULL;
 }
 

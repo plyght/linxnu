@@ -22,6 +22,7 @@
 
 #include "events_wire.h"
 #include "events_local.h"
+#include "events_peer.h"
 
 static _Thread_local volatile uint64_t cookie = 0x1beca55e;
 static atomic_int parked;
@@ -208,7 +209,10 @@ static int check_modules(void) {
 
 int main(int argc, char **argv) {
     if (!sentinel(cookie)) return 44;
-    if (argc > 1 && !strcmp(argv[1], "display")) return check_display();
+    if (argc > 1 && !strcmp(argv[1], "display")) {
+        int rc = check_display();
+        return rc ? rc : check_peer();
+    }
     if (argc > 1 && !strcmp(argv[1], "listener")) return check_listener();
     int rc = check_counter();
     if (!rc) rc = check_timer();

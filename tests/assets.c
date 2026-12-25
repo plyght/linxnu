@@ -1,4 +1,5 @@
 #include "../macos/port.h"
+#include "../macos/disposition.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,8 +72,28 @@ static int permissions(service_fn service) {
            request(service, 56, -100, (long)"/etc/passwd", 0) != -13;
 }
 
+static int dispositions(syscall_fn call) {
+    unsigned long address = (unsigned long)dispositions;
+    unsigned long action[] = {address, 0x40000004, ~0ul, 0x40};
+    unsigned long saved[4], current[4];
+    unsigned long request[] = {7, (unsigned long)action, (unsigned long)saved, 8};
+    if (guest_bus_action(call, region, address, address + 4, request)) return 1;
+    request[1] = 0;
+    request[2] = (unsigned long)current;
+    if (guest_bus_action(call, region, address, address + 4, request) ||
+        current[0] != address || current[1] != action[1] || current[2] || current[3] != action[3]) return 1;
+    request[1] = (unsigned long)action;
+    request[2] = 0;
+    if (guest_bus_action(call, region, address + 4, address + 8, request) != -13) return 1;
+    action[1] |= 0x04000000;
+    if (guest_bus_action(call, region, address, address + 4, request) != -95) return 1;
+    request[1] = (unsigned long)saved;
+    return guest_bus_action(call, region, address, address + 4, request) != 0;
+}
+
 static int exercise(linux_uname_fn identity, service_fn service, syscall_fn call) {
     (void)identity;
+    if (dispositions(call)) return 1;
     if (conflicts(call) || desktop_assets(call) || !desktop_assets(call) || permissions(service)) return 1;
     const unsigned char *data = assets;
     unsigned count = 0, directories = 0;
@@ -115,6 +136,6 @@ int main(void) {
     long rc = linxnu_run(arena, size, output, now, exercise);
     free(arena);
     if (rc <= 0) return 1;
-    puts("PASS 21 directories and 37 desktop files in Linux RAM, conflicts refused, XKB v1 keymap");
+    puts("PASS Linux SIGBUS registration, 21 directories and 37 desktop files in RAM, read-only fonts and XKB keymap");
     return 0;
 }

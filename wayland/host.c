@@ -23,7 +23,12 @@ enum {
 #else
     LIBRARIES = 2,
 #endif
-    CHANNEL = 3, LIBRARY = 4, HANDLE = LIBRARY+LIBRARIES, HANDLES = 16, FILES = 3,
+    CHANNEL = 3, LIBRARY = 4, HANDLE = LIBRARY+LIBRARIES, HANDLES = 16,
+#ifdef LINXNU_WESTON_CLIENT
+    FILES = HANDLES,
+#else
+    FILES = 3,
+#endif
     KEYMAP = HANDLE+HANDLES
 };
 extern unsigned char ash_text[] __asm__("_ash_text");
@@ -68,13 +73,15 @@ static struct backing {
     ino_t inode;
     word size, mapped;
     void *mapping;
-    int used, sealed;
+    int used, sealed, transferred;
 } files[FILES], *handles[HANDLES];
 
 static int pair[2], closed, sent, keymap;
 static const char *option;
 static struct lx_output output;
+#ifndef LINXNU_WESTON_CLIENT
 static int compositor_result;
+#endif
 static unsigned char *stack;
 static service_fn dispatch;
 static syscall_fn invoke;
@@ -190,16 +197,112 @@ static long duplicate(struct backing *file, word minimum) {
     return -24;
 }
 
+#ifdef LINXNU_WESTON_CLIENT
+static _Noreturn void reject_pool(void) {
+    fputs("Wayland client rejected pool transfer\n",stderr);
+    _exit(70);
+}
+
+static int available(struct backing *file) {
+    if (file->mapping) return 0;
+    for (int i = 0; i < HANDLES; ++i) if (handles[i] == file) return 0;
+    if (file->fd >= 0) close(file->fd);
+    *file = (struct backing){.fd=-1};
+    return 1;
+}
+#endif
+
 static long shared_file(const word *r) {
     if (r[1] != 3 || !valid(r[0],1,0)) return -22;
     for (int i = 0; i < FILES; ++i) {
+#ifdef LINXNU_WESTON_CLIENT
+        if (files[i].used && !available(files+i)) continue;
+#else
         if (files[i].used) continue;
+#endif
         long fd = duplicate(files+i,0);
         if (fd >= 0) files[i].used = 1;
         return fd;
     }
+#ifdef LINXNU_WESTON_CLIENT
+    reject_pool();
+#else
     return -24;
+#endif
 }
+
+static int receive_fd(struct msghdr *msg, int *fd) {
+    int bad = msg->msg_flags & (MSG_TRUNC|MSG_CTRUNC);
+    *fd = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg,c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
+            bad = 1;
+            continue;
+        }
+        size_t length = c->cmsg_len-CMSG_LEN(0);
+        if (length != sizeof(int)) bad = 1;
+        for (size_t pos = 0; pos+sizeof(int) <= length; pos += sizeof(int)) {
+            int next;
+            memcpy(&next,(unsigned char *)CMSG_DATA(c)+pos,sizeof next);
+            if (*fd < 0) *fd = next;
+            else {
+                close(next);
+                bad = 1;
+            }
+        }
+    }
+    if (bad && *fd >= 0) close(*fd);
+    return !bad;
+}
+
+#ifdef LINXNU_WESTON_CLIENT
+static int anonymous(int fd, struct stat *st) {
+    return !fstat(fd,st) && S_ISREG(st->st_mode) && !st->st_nlink && st->st_uid == geteuid();
+}
+
+static int request_pool(struct backing *file, uint32_t size) {
+    if (file->fd >= 0) return file->size == size;
+    word total = size;
+    for (int i = 0; i < FILES; ++i) total += files[i].size;
+    if (total > 2*LIMIT) return 0;
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    size_t written = 0;
+    while (written < sizeof size) {
+        ssize_t n = send(pair[1],(unsigned char *)&size+written,sizeof size-written,flags);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        written += n;
+    }
+    union {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int))];
+    } control;
+    unsigned char reply;
+    struct iovec iov = {&reply,1};
+    struct msghdr msg = {.msg_iov=&iov,.msg_iovlen=1,.msg_control=control.bytes,
+                         .msg_controllen=sizeof control.bytes};
+    ssize_t n;
+    do n = recvmsg(pair[1],&msg,0); while (n < 0 && errno == EINTR);
+    int fd;
+    if (n != 1 || !receive_fd(&msg,&fd) || fd < 0) return 0;
+    struct stat st;
+    if (reply != 'P' || fcntl(fd,F_SETFD,FD_CLOEXEC) || !anonymous(fd,&st) || st.st_size != size ||
+        (fcntl(fd,F_GETFL) & O_ACCMODE) != O_RDWR) goto invalid;
+    for (int i = 0; i < FILES; ++i)
+        if (files[i].fd >= 0 && st.st_dev == files[i].device && st.st_ino == files[i].inode) goto invalid;
+    file->fd = fd;
+    file->size = size;
+    file->device = st.st_dev;
+    file->inode = st.st_ino;
+    return 1;
+invalid:
+    close(fd);
+    return 0;
+}
+#endif
 
 static long shared_op(const word *r, struct backing *file) {
     if (r[8] == 57) {
@@ -216,6 +319,10 @@ static long shared_op(const word *r, struct backing *file) {
         }
     }
     if (r[8] == 47 && !r[1] && !r[2] && r[3] && r[3] <= LIMIT) {
+#ifdef LINXNU_WESTON_CLIENT
+        if (!request_pool(file,(uint32_t)r[3])) reject_pool();
+        return 0;
+#else
         static const unsigned char zero[16384];
         while (file->size < r[3]) {
             word n = r[3]-file->size;
@@ -226,6 +333,7 @@ static long shared_op(const word *r, struct backing *file) {
             file->size += wrote;
         }
         return 0;
+#endif
     }
     return -22;
 }
@@ -267,32 +375,27 @@ static long io_error(void) {
 }
 
 static int receive_keymap(struct msghdr *msg, word control, word *bytes) {
-    int bad = msg->msg_flags & (MSG_TRUNC|MSG_CTRUNC), count = 0;
-    for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg,c)) {
-        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
-            bad = 1;
-            continue;
-        }
-        size_t length = c->cmsg_len - CMSG_LEN(0);
-        if (length != sizeof(int)) bad = 1;
-        for (size_t pos = 0; pos+sizeof(int) <= length; pos += sizeof(int)) {
-            int fd;
-            struct stat expected, actual;
-            memcpy(&fd,(unsigned char *)CMSG_DATA(c)+pos,sizeof fd);
-            if (++count != 1 || !output.key || keymap || fstat(output.keymap,&expected) ||
-                fstat(fd,&actual) || expected.st_dev != actual.st_dev ||
-                expected.st_ino != actual.st_ino || actual.st_size || actual.st_nlink) bad = 1;
-            close(fd);
-        }
+    int fd;
+    if (!receive_fd(msg,&fd)) return 0;
+    if (fd < 0) {
+        *bytes = 0;
+        return 1;
     }
-    if (bad) return 0;
-    if (count) {
-        uint32_t rights[] = {20,0,1,1,KEYMAP,0};
-        if (*bytes < sizeof rights || !valid(control,sizeof rights,1)) return 0;
-        memcpy((void *)control,rights,sizeof rights);
-        *bytes = sizeof rights;
-        keymap = 1;
-    } else *bytes = 0;
+    struct stat actual;
+#ifdef LINXNU_WESTON_CLIENT
+    int ok = anonymous(fd,&actual) && actual.st_size >= 0 && actual.st_size <= (1<<20);
+#else
+    struct stat expected;
+    int ok = output.key && !fstat(output.keymap,&expected) && !fstat(fd,&actual) &&
+             expected.st_dev == actual.st_dev && expected.st_ino == actual.st_ino &&
+             !actual.st_size && !actual.st_nlink;
+#endif
+    close(fd);
+    uint32_t rights[] = {20,0,1,1,KEYMAP,0};
+    if (!ok || keymap || *bytes < sizeof rights || !valid(control,sizeof rights,1)) return 0;
+    memcpy((void *)control,rights,sizeof rights);
+    *bytes = sizeof rights;
+    keymap = 1;
     return 1;
 }
 
@@ -325,6 +428,9 @@ static long messages(const word *r) {
         unsigned char bytes[CMSG_SPACE(HANDLES*sizeof(int))];
     } control;
     struct msghdr msg = {.msg_iov = iov, .msg_iovlen = header.count};
+#ifdef LINXNU_WESTON_CLIENT
+    struct backing *exported = NULL;
+#endif
     if (reading) {
         msg.msg_control = control.bytes;
         msg.msg_controllen = sizeof control.bytes;
@@ -353,6 +459,10 @@ static long messages(const word *r) {
             memcpy(&fd,(const void *)(header.control+sizeof rights+off),4);
             struct backing *file = backing(fd);
             if (!file || !file->mapping) return -9;
+#ifdef LINXNU_WESTON_CLIENT
+            if (file->transferred || exported) return -9;
+            exported = file;
+#endif
             memcpy((char *)CMSG_DATA(c)+off,&file->fd,sizeof(int));
         }
     }
@@ -366,7 +476,13 @@ static long messages(const word *r) {
         if (!receive_keymap(&msg,header.control,&header.bytes)) return -5;
         header.flags = 0;
         memcpy((void *)r[1],&header,sizeof header);
-    } else if (header.bytes && count) ++sent;
+    } else if (header.bytes && count) {
+#ifdef LINXNU_WESTON_CLIENT
+        if (!exported) return -5;
+        exported->transferred = 1;
+#endif
+        ++sent;
+    }
     return count;
 }
 
@@ -499,7 +615,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
         memcpy(sp+2,initial+3,sizeof initial-3*sizeof(word));
     }
     long status = enter_ash(sp);
-    int ok = !status && closed && sent && distro_relro == 3 && (!output.key || keymap == 2);
+    int ok = !status && closed && sent && distro_relro == 3 && (keymap == 2 || (!keymap && !output.key));
     for (int i = 0; i < LIBRARIES; ++i) {
         if (libraries[i].fd >= 0) call(57,libraries[i].fd,0,0,0);
         if (libraries[i].state != PROTECTED) ok = 0;
@@ -511,6 +627,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     return !ok;
 }
 
+#ifndef LINXNU_WESTON_CLIENT
 static int allowed(void *context, int fd) {
     (void)context;
     struct stat st;
@@ -526,6 +643,7 @@ static void *compositor(void *context) {
     shutdown(pair[1],SHUT_RDWR);
     return NULL;
 }
+#endif
 
 static unsigned long long clock_ns(void) {
     struct timespec t;
@@ -537,6 +655,7 @@ static void log_line(const char *s, int n) {
     if (n > 0) fwrite(s,1,(size_t)n,stderr);
 }
 
+#ifndef LINXNU_WESTON_CLIENT
 static int private_file(void) {
     char path[] = "/tmp/.linxnu-wayland.XXXXXX";
     int fd = mkstemp(path);
@@ -549,15 +668,9 @@ static int private_file(void) {
     }
     return fd;
 }
+#endif
 
-int lx_run(const struct lx_output *target, const char *argument) {
-    if (!target || !target->present || target->allowed || output.present) return -1;
-    if (argument && strcmp(argument,"-v") && strcmp(argument,"-f")) return -1;
-    option = argument;
-    if (socketpair(AF_UNIX,SOCK_STREAM,0,pair)) return -1;
-    output = *target;
-    output.allowed = allowed;
-    output.keymap = -1;
+static int session(void) {
     int result = -1;
     word bytes = 96ul << 20;
     void *arena = calloc(1,bytes);
@@ -566,6 +679,7 @@ int lx_run(const struct lx_output *target, const char *argument) {
     if (!arena || region == MAP_FAILED) goto done;
     stack = (unsigned char *)(((word)region+2*PAGE-1) & ~(word)(PAGE-1));
     if (mprotect(stack,STACK,PROT_READ|PROT_WRITE)) goto done;
+#ifndef LINXNU_WESTON_CLIENT
     for (int i = 0; i < FILES; ++i) {
         struct stat st;
         files[i].fd = private_file();
@@ -577,17 +691,23 @@ int lx_run(const struct lx_output *target, const char *argument) {
         output.keymap = private_file();
         if (output.keymap < 0) goto done;
     }
+#endif
     if (fcntl(pair[0],F_SETFD,FD_CLOEXEC) || fcntl(pair[1],F_SETFD,FD_CLOEXEC)) goto done;
 #ifdef SO_NOSIGPIPE
     int on = 1;
-    if (setsockopt(pair[0],SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)) goto done;
+    if (setsockopt(pair[0],SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on) ||
+        setsockopt(pair[1],SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof on)) goto done;
 #endif
+#ifdef LINXNU_WESTON_CLIENT
+    if (linxnu_run(arena,bytes,log_line,clock_ns,execute) > 0) result = 0;
+#else
     pthread_t thread;
     if (pthread_create(&thread,NULL,compositor,NULL)) goto done;
     long switches = linxnu_run(arena,bytes,log_line,clock_ns,execute);
     shutdown(pair[0],SHUT_WR);
     if (pthread_join(thread,NULL)) abort();
     if (switches > 0 && !compositor_result) result = 0;
+#endif
 done:
     close(pair[0]);
     close(pair[1]);
@@ -601,6 +721,29 @@ done:
     free(arena);
     return result;
 }
+
+#ifdef LINXNU_WESTON_CLIENT
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1 || !lx_unnamed_socket(STDIN_FILENO,SOCK_STREAM) ||
+        !lx_unnamed_socket(STDOUT_FILENO,SOCK_STREAM)) return 2;
+    pair[0] = STDIN_FILENO;
+    pair[1] = STDOUT_FILENO;
+    output.keymap = -1;
+    return session() != 0;
+}
+#else
+int lx_run(const struct lx_output *target, const char *argument) {
+    if (!target || !target->present || target->allowed || output.present) return -1;
+    if (argument && strcmp(argument,"-v") && strcmp(argument,"-f")) return -1;
+    option = argument;
+    if (socketpair(AF_UNIX,SOCK_STREAM,0,pair)) return -1;
+    output = *target;
+    output.allowed = allowed;
+    output.keymap = -1;
+    return session();
+}
+#endif
 
 #ifdef WAYLAND_EGL
 void lx_drop_connection(void) {
