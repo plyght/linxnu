@@ -357,7 +357,7 @@ mac-egl: build/egl-index.json
 
 DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH) macos/events.c
 MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
-WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
+WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DLINXNU_TRACE_FAULT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
 WINIT_RUN ?= $(ARM_RUN)
 .PHONY: module-packages module-index mac-modules arm-modules
 module-packages: arch-packages

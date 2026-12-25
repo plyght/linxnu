@@ -75,6 +75,9 @@ static int valid(word p, word n, int write_access) {
 }
 
 #ifdef LINXNU_WINIT
+#ifdef LINXNU_TRACE_FAULT
+#include "fault.h"
+#endif
 static long mapped_file(const word *r) {
     word length = r[1], offset = r[5];
     if (!length || length > 64ul << 20 || offset % PAGE || offset > 0x7ffffffffffffffful - length)
@@ -492,6 +495,9 @@ int main(int argc, char **argv) {
     }
 #endif
     if (!glibc_init(argc, argv)) return 64;
+#ifdef LINXNU_TRACE_FAULT
+    if (!fault_start()) return 125;
+#endif
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {
         fputs("Usage: native-shell [--console]\n", stderr);
