@@ -3,7 +3,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(LINXNU_TRACE_FAULT)
 #include <GLES2/gl2ext.h>
 #endif
 #include <dlfcn.h>
@@ -186,6 +186,15 @@ static int present_image(void) {
     struct lx_target *target = direct.targets+direct.current;
     if (image->busy || image->callback || direct.pending >= direct.limit) return 0;
     EGLContext context = get_context();
+    if (!context) {
+        fprintf(stderr,"No current EGL context at frame submission\n");
+        return 0;
+    }
+    GLenum error = gl_error();
+    if (error != GL_NO_ERROR) {
+        fprintf(stderr,"GLES error %#x before producer synchronization\n",error);
+        return 0;
+    }
 #ifdef __APPLE__
     int sync = lx_metal_fence(w.native,direct.current+1);
     if (sync < 0) return 0;
@@ -194,15 +203,28 @@ static int present_image(void) {
 #else
     finish();
 #endif
-    if (!context || gl_error() != GL_NO_ERROR ||
-        !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) ||
-        !lx_move(target,LX_RENDER,LX_SUBMITTED)) return 0;
+    error = gl_error();
+    if (error != GL_NO_ERROR) {
+        fprintf(stderr,"GLES error %#x during producer synchronization\n",error);
+        return 0;
+    }
+    if (!make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)) {
+        fprintf(stderr,"EGL context release failed with %#x\n",native_error());
+        return 0;
+    }
+    if (!lx_move(target,LX_RENDER,LX_SUBMITTED)) {
+        fprintf(stderr,"Unexpected render target stage %d\n",atomic_load(&target->stage));
+        return 0;
+    }
     void *proxy = w.proxy;
     uint32_t v = version(proxy);
     union arg args[] = {{.obj=NULL}};
     image->callback = marshal(proxy,3,callback_interface,1,0,args);
     static void (*const listener[])(void *,void *,uint32_t) = {frame_done};
-    if (!image->callback || add_listener(image->callback,listener,image)) return 0;
+    if (!image->callback || add_listener(image->callback,listener,image)) {
+        fprintf(stderr,"Unable to register Wayland frame callback\n");
+        return 0;
+    }
     union arg attach[] = {{.obj=image->buffer},{.i=0},{.i=0}};
     union arg damage[] = {{.i=0},{.i=0},{.i=w.width},{.i=w.height}};
     image->busy = 1;
@@ -479,8 +501,39 @@ static EGLSurface current(EGLint which) {
     return surface;
 }
 
+#ifdef LINXNU_TRACE_FAULT
+static void GL_APIENTRY gl_notice(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length,
+                                  const GLchar *message, const void *data) {
+    (void)source;
+    (void)severity;
+    (void)data;
+    if (type == GL_DEBUG_TYPE_ERROR_KHR && length > 0)
+        fprintf(stderr,"GLES validation %u %.*s\n",id,length < 300 ? length : 300,message);
+}
+
+static void watch_context(EGLContext context) {
+    static _Thread_local EGLContext previous;
+    if (!context || previous == context) return;
+    previous = context;
+    const char *extensions = (const char *)gl_string(GL_EXTENSIONS);
+    if (!extensions || !strstr(extensions,"GL_KHR_debug")) return;
+    PFNGLDEBUGMESSAGECALLBACKKHRPROC callback =
+        (PFNGLDEBUGMESSAGECALLBACKKHRPROC)native_proc("glDebugMessageCallbackKHR");
+    PFNGLENABLEPROC enable = dlsym(native.gles,"glEnable");
+    if (!callback || !enable) return;
+    callback(gl_notice,NULL);
+    enable(GL_DEBUG_OUTPUT_KHR);
+    enable(GL_DEBUG_OUTPUT_SYNCHRONOUS_KHR);
+    fprintf(stderr,"GLES context validation active\n");
+}
+#endif
+
 static EGLBoolean bind_surface(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context) {
-    return make_current(display,resolve(draw),resolve(read),context);
+    EGLBoolean bound = make_current(display,resolve(draw),resolve(read),context);
+#ifdef LINXNU_TRACE_FAULT
+    if (bound) watch_context(context);
+#endif
+    return bound;
 }
 
 static EGLBoolean inspect(EGLDisplay display, EGLSurface surface, EGLint field, EGLint *value) {

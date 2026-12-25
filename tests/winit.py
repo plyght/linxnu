@@ -146,7 +146,10 @@ def capture(command, directory, client):
                     process.wait()
                 errors.seek(0)
                 log = errors.read(1 << 20)
-                sys.stderr.buffer.write(log)
+                if len(log) <= 32768:
+                    sys.stderr.buffer.write(log)
+                else:
+                    sys.stderr.buffer.write(log[:24576] + b"\nLog truncated\n" + log[-8192:])
         frames.seek(0)
         return frames.read(3 * SIZE + 1), log
 
@@ -182,6 +185,9 @@ def main(mode, *args):
     require(mode in ("linux", "metal"), "Expected linux or metal")
     command = [*args[:-2], Path(args[-2]).resolve()]
     client = [*args[:-2], Path(args[-1]).resolve()]
+    for option, fd in (("--control-fd", "1"), ("--client-fd", "-1"), ("--control-fd", "3.0")):
+        result = subprocess.run([*command, option, fd], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        require(result.returncode == 64 and not result.stdout, "Accepted invalid control channel")
     run(mode, command, None)
     run(mode, command, client)
 
