@@ -532,9 +532,22 @@ static long backing_resize(struct object *o, word size) {
         (o->seals == 2 || o->seals == 3 || o->seals == A64_F_SEAL_EXEC))
         return acquire_pool(o, size, NULL);
 #endif
-    if (ftruncate(o->handle, (off_t)size)) return failure(errno);
+    pthread_mutex_lock(&ticket_lock);
+    if (ftruncate(o->handle, (off_t)size)) {
+        long rc = failure(errno);
+        pthread_mutex_unlock(&ticket_lock);
+        return rc;
+    }
+    if (size > o->size) {
+        for (int i = 0; i < ticket_count; ++i) {
+            struct ticket *t = &tickets[i];
+            if (t->purpose == DISPLAY_BUFFER && t->size == o->size && same_file(o->handle, t->pin))
+                t->size = size;
+        }
+    }
     backing_bytes = backing_bytes - o->size + size;
     o->size = size;
+    pthread_mutex_unlock(&ticket_lock);
     return 0;
 }
 

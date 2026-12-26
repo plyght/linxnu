@@ -55,10 +55,7 @@ def search_menu(session, stream, panel, shell, original, count):
     session.request({"Action": {"CloseWindow": {"id": demo["id"]}}})
     restored = focused(session, panel, shell, "org.quickshell", 1)
     require(restored["id"] == original["id"], "Closing a search result lost the original window")
-    click(session, 48, 16)
-    search_rows(session, stream, count, 0)
-    type_line(session.seat, "edit mg")
-    print("PASS Pond app search navigated, rejected empty results and opened the filtered Wayland demo")
+    print("PASS Pond app search navigated, rejected empty results and opened the filtered Wayland demo", flush=True)
 
 
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, search):
@@ -70,13 +67,18 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, sea
     with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
             daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
-        stream = captures(frames, niri)
-        dismiss(session, stream, next(stream))
+        stream = captures(frames, niri, latest=True)
+        background = dismiss(session, stream, next(stream))[:4]
         with desktop_clients(session, root, bus, cwd, errors, bash, panel, applications=names) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
             bash_prompt(stream, shell, qs)
             if search:
                 search_menu(session, stream, qs, shell, original, len(names))
+                stream = captures(frames, niri, fresh=True, latest=True)
+                bash_prompt(stream, shell, qs, empty=background)
+                click(session, 48, 16)
+                search_rows(session, stream, len(names), 0)
+                type_line(session.seat, "edit mg")
             else:
                 open_menu(session, stream, len(names))
                 choose(session, names.index("mg"))

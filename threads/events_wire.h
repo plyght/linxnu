@@ -3,10 +3,8 @@
 
 enum { WAYLAND = 64 };
 
-static int emit(uint32_t id, uint32_t op, const uint32_t *data, size_t n, int fd) {
-    uint32_t header[] = {id, ((uint32_t)(n + 2) << 18) | op};
-    struct iovec vec[] = {{header, 8}, {(void *)data, n * 4}};
-    struct msghdr msg = {.msg_iov = vec, .msg_iovlen = n ? 2 : 1};
+static int send_words(struct iovec *vec, int count, int fd) {
+    struct msghdr msg = {.msg_iov = vec, .msg_iovlen = count};
     union {
         struct cmsghdr alignment;
         unsigned char bytes[CMSG_SPACE(sizeof(int))];
@@ -21,7 +19,15 @@ static int emit(uint32_t id, uint32_t op, const uint32_t *data, size_t n, int fd
         c->cmsg_len = CMSG_LEN(sizeof fd);
         memcpy(CMSG_DATA(c), &fd, sizeof fd);
     }
-    return sendmsg(WAYLAND, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)(n * 4 + 8);
+    size_t bytes = 0;
+    for (int i = 0; i < count; ++i) bytes += vec[i].iov_len;
+    return sendmsg(WAYLAND, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)bytes;
+}
+
+static int emit(uint32_t id, uint32_t op, const uint32_t *data, size_t n, int fd) {
+    uint32_t header[] = {id, ((uint32_t)(n + 2) << 18) | op};
+    struct iovec vec[] = {{header, 8}, {(void *)data, n * 4}};
+    return send_words(vec, n ? 2 : 1, fd);
 }
 
 static int expect(uint32_t id, uint32_t op, int *fd) {
@@ -174,8 +180,11 @@ static int check_display(void) {
     if (mmap(NULL, sizeof pixels, PROT_READ | PROT_EXEC, MAP_SHARED, mem, 0) != MAP_FAILED ||
         errno != EACCES) return 73;
     int duplicate = fcntl(mem, F_DUPFD_CLOEXEC, 0);
-    if (duplicate < 0 || !emit(4, 0, (uint32_t[]){9, sizeof pixels}, 2, duplicate) ||
-        close(duplicate) || close(mem)) return 74;
+    struct iovec header = {(uint32_t[]){4, 16 << 16}, 8};
+    struct iovec body = {(uint32_t[]){9, sizeof pixels}, 8};
+    if (duplicate < 0 || !send_words(&header, 1, duplicate) || close(duplicate) ||
+        ftruncate(mem, 4096) || !send_words(&body, 1, -1) ||
+        !emit(9, 2, (uint32_t[]){4096}, 1, -1) || close(mem)) return 74;
     if (!emit(9, 0, (uint32_t[]){10, 0, 3, 2, 16, 1}, 6, -1) ||
         !emit(9, 1, NULL, 0, -1) || !expect(1, 1, NULL)) return 75;
     if (!emit(6, 1, (uint32_t[]){10, 0, 0}, 3, -1) ||
