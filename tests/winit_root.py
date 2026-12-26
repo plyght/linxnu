@@ -23,7 +23,7 @@ def graphical(mode, command, path, expected):
     require(b"Verified 97 Niri files on read-only Linux root" in log, "Missing file verification")
     stats = re.search(rb"PASS (ext4|btrfs) unmounted, (\d+) reads, (\d+) bytes requested, (\d+) bytes available", log)
     require(stats and stats[1] == expected.encode() and int(stats[2]) > 0 and
-            49000000 < int(stats[3]) < int(stats[4]) == 256 << 20, "Incomplete graphical root check")
+            49000000 < int(stats[3]) < int(stats[4]) == path.stat().st_size, "Incomplete graphical root check")
     print(f"PASS {expected} Niri desktop and keyboard, {int(stats[3])} bytes read, image unchanged")
 
 

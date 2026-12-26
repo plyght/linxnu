@@ -48,14 +48,16 @@ static int valid_header(byte *p, word self, word peer, word table) {
            le64(p + 72) == table && le32(p + 80) == ENTRIES && le32(p + 84) == ENTRY_SIZE;
 }
 
-static int linux_type(const byte *id) {
+static enum partition_kind linux_type(const byte *id) {
     static const byte data[] = {
         0xaf,0x3d,0xc6,0x0f,0x83,0x84,0x72,0x47,0x8e,0x79,0x3d,0x69,0xd8,0x47,0x7d,0xe4
     };
     static const byte root[] = {
         0x45,0xb0,0x21,0xb9,0xf0,0x1d,0xc3,0x41,0xaf,0x44,0x4c,0x6f,0x28,0x0d,0x3f,0xae
     };
-    return same(id, data, 16) || same(id, root, 16);
+    if (same(id, data, 16)) return PARTITION_DATA;
+    if (same(id, root, 16)) return PARTITION_ARM64_ROOT;
+    return PARTITION_OTHER;
 }
 
 int linux_partition(const struct volume_source *source, unsigned int sector, const byte *id,
@@ -99,7 +101,8 @@ int linux_partition(const struct volume_source *source, unsigned int sector, con
                 return 0;
         }
         if (!same(p+16, id, 16)) continue;
-        if (!linux_type(p)) return 0;
+        chosen.kind = linux_type(p);
+        if (chosen.kind == PARTITION_OTHER) return 0;
         chosen.start = a * sector;
         chosen.length = (b - a + 1) * sector;
     }

@@ -36,17 +36,17 @@ def digest(path):
     return h.digest()
 
 
-def table(source, target, sector, invalid=""):
+def table(source, target, sector, invalid="", selected=ID):
     start = (2 << 20) // sector
     length = source.stat().st_size // sector
     last = start + length + (1 << 20) // sector - 1
     entries = bytearray(16384)
     backup = last - len(entries) // sector
     kind = APPLE if invalid == "apfs" else DATA if sector == 512 else ROOT
-    other_id = ID if invalid == "duplicate" else OTHER
+    other_id = selected if invalid == "duplicate" else OTHER
     end = start if invalid == "overlap" else start - 1
     struct.pack_into("<16s16sQQ", entries, 0, APPLE, other_id, start // 2, end)
-    struct.pack_into("<16s16sQQ", entries, 128, kind, ID, start,
+    struct.pack_into("<16s16sQQ", entries, 128, kind, selected, start,
                      last if invalid == "outside" else start + length - 1)
     mbr = bytearray(sector)
     mbr[450] = 0xee
@@ -67,7 +67,11 @@ def table(source, target, sector, invalid=""):
         disk.write(entries)
         disk.seek(start * sector - 4096)
         disk.write(b"P" * 4096)
-        shutil.copyfileobj(f, disk)
+        while block := f.read(65536):
+            if block.count(0) == len(block):
+                disk.seek(len(block), os.SEEK_CUR)
+            else:
+                disk.write(block)
         disk.write(b"Q" * 4096)
         disk.seek(backup * sector)
         disk.write(entries)

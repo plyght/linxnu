@@ -201,6 +201,13 @@ jobs:
         run: |
           . tools/fixtures.sh
           make root-index root-images large-images
+      - name: Build a separate 16 KiB Linux library for disposable write tests
+        run: |
+          make linux-persistence PERSISTENCE_LKL="$PWD/vendor/linux-root"
+          make build/persistence.s PERSISTENCE_LKL="$PWD/vendor/linux-root"
+          aarch64-linux-gnu-nm -u vendor/linux-root/lkl.o > build/persistence-symbols
+          grep linxnu_volume_write build/persistence-symbols
+          grep linxnu_volume_sync build/persistence-symbols
       - name: Build the read-only Linux library with 16 KiB pages
         run: |
           make linux-root
@@ -213,6 +220,7 @@ jobs:
           name: root-data
           path: |
             build/root.s
+            build/persistence.s
             build/root-index.json
             build/roots/*.json
           retention-days: 1
@@ -405,13 +413,13 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-desktop-session mac-workstation mac-egl-session POND_SOURCE=build/pond
+          make mac-desktop-session mac-workstation mac-egl-session mac-persistence POND_SOURCE=build/pond
       - name: Run the hosted desktop session on ARM Linux using Mesa
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg
-          make -o build/kernel.s -o build/root.s arm-desktop-session arm-workstation arm-egl-session CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg e2fsprogs btrfs-progs
+          make -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-workstation arm-egl-session arm-persistence CC=gcc ARM_RUN= POND_SOURCE=build/pond
   desktop:
     needs: [desktop-index, el1, programs]
     strategy:

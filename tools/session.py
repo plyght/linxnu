@@ -2,12 +2,15 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
 from typing import NamedTuple
+from uuid import UUID
 
 
 def endpoints(channel, tag, count):
@@ -66,15 +69,31 @@ def root_image(path):
             raise ValueError("Linux image changed during session")
 
 
-def root_env(image):
-    env = dict(os.environ, LINXNU_SAMPLE_FD=str(image.fileno()))
-    env.pop("LINXNU_SAMPLE_GPT", None)
+def root_env(image, selection_fd=None):
+    env = dict(client_env(), LINXNU_SAMPLE_FD=str(image.fileno()))
+    if selection_fd is not None:
+        env["LINXNU_SAMPLE_GPT"] = f"selection-v1:{selection_fd}"
     return env
+
+
+def selection_record(image, selection):
+    if not isinstance(selection, tuple) or len(selection) != 8:
+        raise ValueError("Invalid Linux image selection")
+    uid, parent, child, size, sector, start, length, kind = selection
+    if (not isinstance(uid, UUID) or not uid.int or not isinstance(parent, str) or
+            not re.fullmatch(r"disk(?:0|[1-9][0-9]*)", parent) or not isinstance(child, str) or
+            not re.fullmatch(parent + r"s[1-9][0-9]*", child) or kind not in ("data", "ARM64 root") or
+            not all(type(v) is int and 0 < v < 1 << 63 for v in (size, sector, start, length)) or
+            sector not in (512, 4096) or size != os.fstat(image.fileno()).st_size or
+            size % sector or start % sector or length % 4096 or not 128 << 20 <= length <= 2 << 40 or
+            start < 2 * sector + 16384 or start + length > size - sector - 16384):
+        raise ValueError("Invalid Linux image selection")
+    return struct.pack("<16sQQQII", uid.bytes_le, size, start, length, sector, 1 if kind == "data" else 2)
 
 
 def client_env():
     env = os.environ.copy()
-    for key in ("LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT"):
+    for key in ("LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT", "LINXNU_DURABILITY"):
         env.pop(key, None)
     return env
 
@@ -86,7 +105,7 @@ class SharedRoot(NamedTuple):
 
 
 @contextlib.contextmanager
-def shared_root(command, image, cwd, errors):
+def shared_root(command, image, cwd, errors, selection=None):
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
         channels = []
         fds = []
@@ -95,7 +114,17 @@ def shared_root(command, image, cwd, errors):
             channels.append(clients.enter_context(client))
             fds.append(services.enter_context(service).fileno())
         args = [*command, "--root-service", *map(str, fds)]
-        with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=root_env(image),
+        selection_fd = None
+        if selection is not None:
+            payload = selection_record(image, selection)
+            selection_fd, writer = os.pipe()
+            services.callback(os.close, selection_fd)
+            with os.fdopen(writer, "wb", buffering=0) as pipe:
+                os.set_blocking(selection_fd, False)
+                if pipe.write(payload) != len(payload):
+                    raise OSError("Short Linux image selection")
+            fds.append(selection_fd)
+        with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=root_env(image, selection_fd),
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
             services.close()
             try:

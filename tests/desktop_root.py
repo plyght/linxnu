@@ -6,7 +6,6 @@ from pathlib import Path
 from niri_root import EXPECTED, FRESH, SCRIPT, change, session
 
 BASE = Path("build/desktop-roots")
-SIZE = 256 << 20
 ADDITIONAL = rb"""set -eu
 python3.14 -I -B -S -c '
 import posix as os
@@ -49,8 +48,9 @@ def test(command):
         disk = Path(folder) / "changed.img"
         for kind in ("ext4", "btrfs-16"):
             image = BASE / (kind + ".img")
-            full = session(command, cwd, image, ADDITIONAL + SCRIPT, VERSION + EXPECTED, 1, SIZE)
-            shell = session(command, cwd, image, b"test ! -e /tmp/error && " + FRESH, b"fresh\n", 0, SIZE)
+            size = (512 if kind == "btrfs-16" else 256) << 20
+            full = session(command, cwd, image, ADDITIONAL + SCRIPT, VERSION + EXPECTED, 1, size)
+            shell = session(command, cwd, image, b"test ! -e /tmp/error && " + FRESH, b"fresh\n", 0, size)
             if full < shell + 170000000:
                 raise SystemExit("Desktop dependencies were not read on demand")
             print(f"PASS {kind} Bash, Python, memfd, Quickshell and Niri validation, {full} bytes read")
@@ -59,7 +59,7 @@ def test(command):
                 for name in files:
                     shutil.copyfile(image, disk)
                     change(disk, name)
-                    session(command, cwd, disk, script, b"ready\n", 126, SIZE)
+                    session(command, cwd, disk, script, b"ready\n", 126, size)
             print(f"PASS {kind} altered desktop programs and dependencies refused")
 
 

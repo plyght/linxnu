@@ -68,7 +68,7 @@ def populate(root, files):
 
 
 def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
-    require(image_size in (BYTES, 2 * BYTES), "unexpected image size")
+    require(image_size in (BYTES, 2 * BYTES, 4 * BYTES), "unexpected image size")
     unit = 16384 if kind.endswith("16") else 4096
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         root = Path(tmp) / "root"
@@ -134,7 +134,7 @@ def chunks(files, inline=()):
 
 
 def describe(image, files, allow_inline=False, image_size=BYTES):
-    require(image_size in (BYTES, 2 * BYTES), "unexpected image size")
+    require(image_size in (BYTES, 2 * BYTES, 4 * BYTES), "unexpected image size")
     inline = inline_elf(image, files) if allow_inline else []
     dictionary = {data: index for index, data in enumerate(chunks(files, inline))}
     zero = bytes(BLOCK)
@@ -160,7 +160,7 @@ def describe(image, files, allow_inline=False, image_size=BYTES):
 
 
 def materialize(image, files, allow_inline=False, image_size=BYTES):
-    require(image_size in (BYTES, 2 * BYTES), "unexpected image size")
+    require(image_size in (BYTES, 2 * BYTES, 4 * BYTES), "unexpected image size")
     spec = json.loads(image.with_suffix(".json").read_bytes())
     inline = spec.get("inline", [])
     require(not inline or allow_inline, "unexpected inline recipe")

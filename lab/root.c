@@ -219,35 +219,69 @@ static int discover(word top, word *selected) {
     return matches == 1 ? status : -1;
 }
 
-static long mount_id(word id) {
+static long mount_id(word id, int writable) {
     static char options[16384] = "rescue=nologreplay,subvolid=";
     static char ext4[16384] = "noload";
+    char *args = id ? options : ext4;
+    unsigned pos = sizeof "rescue=nologreplay,subvolid=" - 1;
+    long flags = READ_ONLY | NO_SUID | NO_DEV | NO_EXEC | NO_ATIME;
+#ifdef LINXNU_PERSISTENCE
+    static char btrfs_write[16384] = "nodiscard,subvolid=";
+    static char ext4_write[16384] = "errors=remount-ro,nodiscard";
+    if (writable) {
+        args = id ? btrfs_write : ext4_write;
+        pos = sizeof "nodiscard,subvolid=" - 1;
+        flags &= ~READ_ONLY;
+    }
+#else
+    if (writable) return -1;
+#endif
     if (id) {
         char digits[20];
         unsigned n = 0;
         for (word x = id; x; x /= 10) digits[n++] = (char)('0' + x % 10);
-        unsigned pos = sizeof "rescue=nologreplay,subvolid=" - 1;
-        while (n) options[pos++] = digits[--n];
-        options[pos] = 0;
+        while (n) args[pos++] = digits[--n];
+        args[pos] = 0;
     }
     return call(MOUNT, (long)"/volume", (long)"/sample", (long)(id ? "btrfs" : "ext4"),
-                READ_ONLY | NO_SUID | NO_DEV | NO_EXEC | NO_ATIME, (long)(id ? options : ext4));
+                flags, (long)args);
 }
 
-int mount_linux_root(enum volume_format format) {
-    word top = format == VOLUME_BTRFS ? TOP_LEVEL : 0;
-    word selected = 0;
-    if (mount_id(top)) return -1;
-    int status = discover(top, &selected);
-    if (!status && top == selected) return 0;
-    if (call(UMOUNT, (long)"/sample", 0, 0, 0, 0) || status || !selected ||
-        mount_id(selected)) return -1;
+static int checked_mount(word selected, int writable) {
+    if (mount_id(selected, writable)) return -1;
     long fd = call(OPENAT, CWD, (long)"/sample", DIRECTORY, 0, 0);
     if (fd >= 0) {
-        int valid = tree_id(fd, selected) && identify(fd) == 1;
+        int valid = (!selected || tree_id(fd, selected)) && identify(fd) == 1;
         if (!close_file(fd) && valid) return 0;
     }
     call(UMOUNT, (long)"/sample", 0, 0, 0, 0);
     return -1;
+}
+
+#ifdef LINXNU_PERSISTENCE
+static word test_id;
+static int test_ready;
+
+int mount_test_root(void) {
+    if (!test_ready) return -1;
+    test_ready = 0;
+    return checked_mount(test_id, 1);
+}
+#endif
+
+int mount_linux_root(enum volume_format format) {
+    word top = format == VOLUME_BTRFS ? TOP_LEVEL : 0;
+    word selected = 0;
+    if (mount_id(top, 0)) return -1;
+    int status = discover(top, &selected);
+    if (status || top != selected) {
+        if (call(UMOUNT, (long)"/sample", 0, 0, 0, 0) || status || !selected ||
+            checked_mount(selected, 0)) return -1;
+    }
+#ifdef LINXNU_PERSISTENCE
+    test_id = selected;
+    test_ready = 1;
+#endif
+    return 0;
 }
 #endif

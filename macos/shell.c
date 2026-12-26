@@ -658,7 +658,7 @@ int main(int argc, char **argv) {
 #endif
 #elif defined(SESSION)
 #ifdef LINXNU_NIRI_ROOT
-    int channels[DESKTOP_PEERS];
+    static int channels[DESKTOP_PEERS];
     if (argc == 2 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service")) {
         for (int i = 0; i < DESKTOP_PEERS; ++i) {
             channels[i] = desktop_channel(argv[i + 2]);
@@ -679,6 +679,9 @@ int main(int argc, char **argv) {
         if (argc == 2 && !strcmp(argv[1], "--command-stream")) session_mode = SESSION_STREAM;
         else session_mode = argc == 2 || isatty(STDIN_FILENO) ? SESSION_CONSOLE : SESSION_SCRIPT;
     }
+#ifdef LINXNU_PERSISTENCE
+    if (!service_channels) return 64;
+#endif
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {
         fputs("Usage: native-shell [--console]\n", stderr);

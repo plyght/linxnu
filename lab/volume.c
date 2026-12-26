@@ -34,7 +34,7 @@ int linxnu_volume_read(word pos, void *dst, word n) {
     return 0;
 }
 
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
 static int writing;
 
 int linxnu_volume_writable(void) {
@@ -42,7 +42,7 @@ int linxnu_volume_writable(void) {
 }
 
 int linxnu_volume_write(word pos, const void *src, word n) {
-    if (!linxnu_volume_writable() || !src || !n || n > 4096 || pos > backing->length ||
+    if (!linxnu_volume_writable() || !src || !n || n > MAX_READ || pos > backing->length ||
         n > backing->length - pos || backing->write(backing->context, pos, src, n)) {
         io_failed = 1;
         return -1;
@@ -181,8 +181,23 @@ static int unmount_volume(void) {
     return rc ? error("unmount volume", rc) : 0;
 }
 
+#ifdef LINXNU_WRITE_TEST
+enum { SET_RO = 0x125d, FSYNC = 82, SYNCFS = 267 };
+static int allow_writes(void) {
+    long fd = open_file("/volume", 0);
+    if (fd < 0) return error("open volume", fd);
+    int flag = 0;
+    long rc = call(IOCTL, fd, SET_RO, (long)&flag, 0, 0);
+    flag = 1;
+    if (!rc) rc = call(IOCTL, fd, GET_RO, (long)&flag, 0, 0);
+    long closed = close_file(fd);
+    if (rc || flag) return error("unlock test volume", rc);
+    return closed ? error("close volume", closed) : 0;
+}
+#endif
+
 #ifdef LINXNU_DURABILITY
-enum { SET_RO = 0x125d, WRITE = 64, FSYNC = 82, SYNCFS = 267, CREATE_NEW = 1 | 64 | 128 };
+enum { WRITE = 64, CREATE_NEW = 1 | 64 | 128 };
 static const char output_path[] = "/sample/etc/round-trip";
 static const char data_path[] = "/sample/etc/round-trip-data";
 
@@ -196,18 +211,6 @@ static int check_written(void) {
     static const char expected[] = "created in Linux\nappended in Linux\n";
     return verify_file(output_path, expected, sizeof expected - 1) ||
            verify_file(data_path, 0, 65537);
-}
-
-static int allow_writes(void) {
-    long fd = open_file("/volume", 0);
-    if (fd < 0) return error("open volume", fd);
-    int flag = 0;
-    long rc = call(IOCTL, fd, SET_RO, (long)&flag, 0, 0);
-    flag = 1;
-    if (!rc) rc = call(IOCTL, fd, GET_RO, (long)&flag, 0, 0);
-    long closed = close_file(fd);
-    if (rc || flag) return error("unlock test volume", rc);
-    return closed ? error("close volume", closed) : 0;
 }
 
 static int sync_close(long fd, int directory) {
@@ -254,6 +257,24 @@ static int exercise(enum volume_format format, exercise_fn run_shell) {
 #ifdef LINXNU_ROOT
     if (prepare_device() || mount_linux_root(format)) return error("mount Linux root", -1);
     int status = io_failed;
+#ifdef LINXNU_PERSISTENCE
+    if (!backing->write || unmount_volume() || io_failed) return -1;
+    writing = 1;
+    status = allow_writes() || mount_test_root();
+    if (!status) {
+        status = visit_shell(run_shell);
+        long fd = open_file("/sample", 0);
+        if (fd < 0) status = -1;
+        else {
+            if (call(SYNCFS, fd, 0, 0, 0, 0)) status = -1;
+            if (close_file(fd)) status = -1;
+        }
+        if (unmount_volume()) status = -1;
+    }
+    if (linxnu_volume_sync()) status = -1;
+    writing = 0;
+    return status;
+#endif
 #else
     if (prepare_device() || mount_volume(format, READ_ONLY)) return -1;
     static const char release[] = "ID=linxnu-test\n";
@@ -281,7 +302,7 @@ long linxnu_volume(void *arena, word bytes, void (*output)(const char *, int),
     if (!source || !source->read || !source->length || source->length % 4096 ||
         (format != VOLUME_EXT4 && format != VOLUME_BTRFS) || !output || !now || !run_shell)
         return -1;
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
     if (!!source->write != !!source->sync) return -1;
 #endif
     log_fn = output;

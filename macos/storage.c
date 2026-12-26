@@ -23,14 +23,14 @@ struct file {
     word size;
     word count;
     word transferred;
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
     const struct stat *original;
     word writes;
     word synced;
 #endif
 };
 
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
 static int disposable(const struct file *file, int mode) {
     struct stat info;
     int flags = fcntl(file->fd, F_GETFL);
@@ -44,7 +44,12 @@ static int disposable(const struct file *file, int mode) {
 
 static int write_at(void *context, word pos, const void *src, word n) {
     struct file *file = context;
-    if (!n || n > 4096 || pos > file->size || n > file->size - pos ||
+#ifdef LINXNU_PERSISTENCE
+    const word limit = 16384;
+#else
+    const word limit = 4096;
+#endif
+    if (!n || n > limit || pos > file->size || n > file->size - pos ||
         !disposable(file, O_RDWR)) return -1;
     ssize_t rc;
     do {
@@ -112,6 +117,39 @@ static enum volume_format detect(struct file *file) {
     return VOLUME_BTRFS;
 }
 
+#ifdef LINXNU_ROOT
+struct selection {
+    unsigned char id[16];
+    word parent, start, length;
+    unsigned int sector, kind;
+};
+
+static int read_selection(const char *number, struct selection *record) {
+    _Static_assert(sizeof *record == 48, "Unexpected partition selection layout");
+    if (!*number || *number == '0' || strspn(number, "0123456789") != strlen(number)) return 0;
+    errno = 0;
+    long fd = strtol(number, NULL, 10);
+    if (errno || fd < 3 || fd > INT_MAX) return 0;
+    struct stat st;
+    int flags = fcntl((int)fd, F_GETFL);
+    if (flags < 0 || (flags & (O_ACCMODE | O_NONBLOCK)) != (O_RDONLY | O_NONBLOCK) ||
+        fstat((int)fd, &st) || !S_ISFIFO(st.st_mode)) return 0;
+    unsigned char raw[sizeof *record + 1];
+    size_t used = 0;
+    while (used < sizeof raw) {
+        ssize_t n = read((int)fd, raw + used, sizeof raw - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { used = 0; break; }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    if (close((int)fd) || used != sizeof *record) return 0;
+    memcpy(record, raw, sizeof *record);
+    return root_size_valid(record->length) &&
+           (record->kind == PARTITION_DATA || record->kind == PARTITION_ARM64_ROOT);
+}
+#endif
+
 static int select_volume(struct file *file) {
     const char *table = getenv("LINXNU_SAMPLE_GPT");
     if (!table) return 1;
@@ -121,9 +159,22 @@ static int select_volume(struct file *file) {
     };
     struct volume_source disk = {.read = read_at, .context = file, .length = file->size};
     struct volume_range area;
-    if (!linux_partition(&disk, sector, fixture_id, &area)) return 0;
+    const unsigned char *id = fixture_id;
+#ifdef LINXNU_ROOT
+    static const char prefix[] = "selection-v1:";
+    struct selection record;
+    int selected = !strncmp(table, prefix, sizeof prefix - 1);
+    if (selected) {
+        if (!read_selection(table + sizeof prefix - 1, &record) || record.parent != file->size) return 0;
+        sector = record.sector;
+        id = record.id;
+    }
+#endif
+    if (!linux_partition(&disk, sector, id, &area)) return 0;
 #ifdef LINXNU_ROOT
     if (area.start > file->size || area.length > file->size - area.start) return 0;
+    if (selected && (area.start != record.start || area.length != record.length ||
+                     area.kind != record.kind)) return 0;
 #endif
     file->offset = area.start;
     file->size = area.length;
@@ -151,7 +202,7 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     long fd = strtol(source, NULL, 10);
     if (errno || fd < 3 || fd > INT_MAX) return -1;
     int mode = O_RDONLY;
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
     const char *action = getenv("LINXNU_DURABILITY");
     if (!action || getenv("LINXNU_SAMPLE_GPT")) return -1;
     if (!strcmp(action, "write")) mode = O_RDWR;
@@ -161,16 +212,19 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     if (fstat((int)fd, &info) || !S_ISREG(info.st_mode) || info.st_size < (1 << 20) ||
         (fcntl((int)fd, F_GETFL) & O_ACCMODE) != mode) return -1;
     struct file file = {.fd = (int)fd, .size = (word)info.st_size};
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
     file.original = &info;
     if (!disposable(&file, mode)) return -1;
+#ifdef LINXNU_PERSISTENCE
+    if (mode != O_RDWR || (file.size != (256ul << 20) && file.size != (512ul << 20))) return -1;
+#endif
 #endif
     if (flock(file.fd, LOCK_EX | LOCK_NB)) return -1;
     enum volume_format format = select_volume(&file) ? detect(&file) : VOLUME_UNKNOWN;
     long result = -1;
     if (format != VOLUME_UNKNOWN && same_file(&info, file.fd)) {
         struct volume_source volume = {.read = read_at, .context = &file, .length = file.size};
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
         if (mode == O_RDWR) {
             volume.write = write_at;
             volume.sync = sync_file;
@@ -178,7 +232,7 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #endif
         result = linxnu_volume(arena, bytes, output, now, &volume, format, exercise);
     }
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
     if (!disposable(&file, mode) || (mode == O_RDWR && (!file.writes || file.synced < 2)))
         result = -1;
 #endif
@@ -188,7 +242,7 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #endif
     if (close(file.fd)) result = -1;
     if (result > 0) {
-#ifdef LINXNU_DURABILITY
+#ifdef LINXNU_WRITE_TEST
         fprintf(stderr, "PASS %s %s, %lu writes, %lu syncs\n",
                 format == VOLUME_EXT4 ? "ext4" : "btrfs", action, file.writes, file.synced);
 #else

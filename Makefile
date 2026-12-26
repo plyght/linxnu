@@ -233,6 +233,10 @@ mac-wayland:
 include tools/arm-tests.mk
 
 ROOT_LKL ?= $(CURDIR)/vendor/linux-root
+PERSISTENCE_LKL ?= $(CURDIR)/vendor/linux-persistence
+.PHONY: linux-persistence
+linux-persistence:
+	bash tools/build-linux.sh "$(PERSISTENCE_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" persistence
 .PHONY: root-images root-index large-images mac-root arm-root linux-root
 linux-root:
 	bash tools/build-linux.sh "$(ROOT_LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)" root
@@ -254,6 +258,16 @@ build/root-volume.o: lab/volume.c core/volume.h core/host.h macos/port.h | build
 build/root.elf: build/root-host.o build/switch.o build/stream.o build/root-volume.o build/root.o $(ROOT_LKL)/lkl.o macos/payload.ld
 	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
 build/root.s: build/root.elf tools/macho.py
+	python3 tools/macho.py $< $@ --root
+build/persistence-host.o: core/host.c core/host.h $(PERSISTENCE_LKL)/lkl.o | build
+	$(CC) -I$(PERSISTENCE_LKL)/arch/lkl/include/uapi $(CFLAGS) -c $< -o $@
+build/persistence-root.o: lab/root.c core/volume.h core/host.h | build
+	$(CC) $(CFLAGS) -DLINXNU_ROOT -DLINXNU_PERSISTENCE -c $< -o $@
+build/persistence-volume.o: lab/volume.c core/volume.h core/host.h macos/port.h | build
+	$(CC) $(CFLAGS) -DLINXNU_ROOT -DLINXNU_PERSISTENCE -c $< -o $@
+build/persistence.elf: build/persistence-host.o build/switch.o build/stream.o build/persistence-volume.o build/persistence-root.o $(PERSISTENCE_LKL)/lkl.o macos/payload.ld
+	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
+build/persistence.s: build/persistence.elf tools/macho.py
 	python3 tools/macho.py $< $@ --root
 build/roots/program.s: build/root-index.json tools/roots.py tools/distro.py
 	sh tools/roots.sh
@@ -496,11 +510,13 @@ mac-root-session: mac-winit-root mac-quickshell-root mac-weston-client
 arm-workstation: arm-root-session arm-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
+		python3 -B tests/selection.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
 mac-workstation: mac-root-session mac-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img build/desktop-root; \
+		python3 -B tests/selection.py build/desktop-roots/$$image.img build/desktop-root; \
 		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
 	python3 -B tests/launcher.py
@@ -544,6 +560,14 @@ arm-desktop-root: build/ref-root.o desktop-root-files
 	python3 -B loader/compose.py --desktop build/ref-desktop-root.s --linux > build/ref-desktop-root.log
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
+
+.PHONY: arm-persistence mac-persistence
+arm-persistence: arm-desktop-root build/ref-persistence.o
+	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_PERSISTENCE build/ref-desktop-root.s build/ref-persistence.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-persistence-test
+	python3 -B tests/persistence.py $(ARM_RUN) build/ref-persistence-test build/ref-desktop-root
+mac-persistence: mac-desktop-root
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_PERSISTENCE build/desktop-root.s build/persistence.s -o build/persistence-test
+	python3 -B tests/persistence.py build/persistence-test build/desktop-root
 
 mac-winit-root: desktop-root-files mac-winit-plan build/keymap.xkb
 	python3 -B loader/root_ui.py

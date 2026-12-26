@@ -104,8 +104,10 @@ def roots(create, profile="", source=None):
     if profile == "desktop":
         from root_ui import include
         include(files, BASE, source=source)
-    size = 2 * BYTES if profile == "desktop" else BYTES
     for kind in ("ext4", "btrfs-16"):
+        size = BYTES
+        if profile == "desktop":
+            size *= 4 if kind == "btrfs-16" else 2
         image = folder / (kind + ".img")
         allow_inline = bool(profile) and kind == "btrfs-16"
         if create:
