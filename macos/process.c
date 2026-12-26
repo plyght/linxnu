@@ -131,6 +131,9 @@ static long release(slot i) {
     if (!allocated(i)) return -9;
     struct handle h = files[i];
     files[i] = (struct handle){.fd = -1};
+#ifdef LINXNU_DESKTOP_COMMANDS
+    desktop_session_close((int)i);
+#endif
     if (h.monitor) {
 #ifdef LINXNU_THREADS
         thread_interrupt_io(h.monitor - 1);
@@ -164,6 +167,9 @@ static long duplicate(slot src, slot dst, int exact, int cloexec) {
     }
     if (allocated(pos)) release(pos);
     files[pos] = (struct handle){(int)fd, h.local, cloexec, monitor};
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (h.local || h.monitor) desktop_session_duplicate((int)src, pos);
+#endif
     return pos;
 }
 
@@ -988,8 +994,14 @@ long session_call(const slot *r) {
 #endif
         return h.local == TERMINAL ? terminal_control(h.fd, y, z, valid, terminal_session) : -25;
     case 57: return release(x);
-    case 61: case 63: case 64: case 67: case 68: return io(r);
-    case 65: case 66: return vectors(r);
+    case 61: case 67: case 68: return io(r);
+    case 63: case 64: case 65: case 66: {
+        long rc = nr < 65 ? io(r) : vectors(r);
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (h.local || h.monitor) desktop_session_io((int)x, nr == 63 || nr == 65, rc);
+#endif
+        return rc;
+    }
     case 44: return h.local ? -38 : volume_info(nr, h.fd, y, 0);
     case 80:
         if (!valid(y, 128, 1)) return -14;
@@ -1020,6 +1032,9 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
         if (copy < 0) return -1;
         files[i] = (struct handle){copy, terminal ? TERMINAL : EXTERNAL, 0, 0};
     }
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (terminal || io == SESSION_STREAM) desktop_session_duplicate(1, 2);
+#endif
 #ifdef LINXNU_ROOT
     struct session_profile profile = {.home = "HOME=/root", .runtime = "XDG_RUNTIME_DIR=/run/user/0"};
     long uid = rpc(175, 0, 0, 0, 0);

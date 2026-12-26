@@ -73,6 +73,7 @@ struct slot {
 
 struct watch {
     struct object *queue, *target;
+    struct session_file *file;
     int fd, disabled;
     uint32_t seen;
     struct event event;
@@ -357,6 +358,94 @@ static void refresh(struct object *o, uint32_t bits) {
         if (watches[i].target == o) watches[i].seen &= ~bits;
     notify();
 }
+
+#ifdef LINXNU_DESKTOP_COMMANDS
+struct session_file {
+    enum kind kind;
+    int refs, fd, handle;
+    uint32_t edges;
+};
+
+static struct session_file descriptions[SESSION_MAX], *aliases[SESSION_MAX];
+
+static struct session_file *session_file(int fd) {
+    if (aliases[fd]) return aliases[fd];
+    for (int i = 0; i < SESSION_MAX; ++i) {
+        if (descriptions[i].refs) continue;
+        descriptions[i] = (struct session_file){.refs = 1, .fd = fd, .handle = -1};
+        return aliases[fd] = &descriptions[i];
+    }
+    return NULL;
+}
+
+void desktop_session_duplicate(int src, int dst) {
+    struct session_file *file = session_file(src);
+    if (!file) return;
+    aliases[dst] = file;
+    ++file->refs;
+}
+
+void desktop_session_close(int fd) {
+    struct session_file *file = aliases[fd];
+    if (!file) return;
+    aliases[fd] = NULL;
+    if (!--file->refs) {
+        if (file->handle < 0) return;
+        for (int i = 0; i < WATCHES; ++i)
+            if (watches[i].file == file) watches[i] = (struct watch){0};
+    } else {
+        if (file->fd != fd) return;
+        for (int i = 0; i < SESSION_MAX; ++i) {
+            if (aliases[i] != file) continue;
+            file->fd = i;
+            if (file->handle < 0) return;
+            file->handle = session_pollfd(i, POLLIN | POLLOUT).fd;
+            break;
+        }
+    }
+    notify();
+}
+
+void desktop_session_io(int fd, int reading, long result) {
+    struct session_file *file = aliases[fd];
+    uint32_t bits = reading ? IN : OUT;
+    if (!file || !(file->edges & bits) || (result < 0 && result != -11)) return;
+    struct pollfd p = {file->handle, reading ? POLLIN : POLLOUT, 0};
+    if (result != -11 && poll(&p, 1, 0) != 0) return;
+    file->edges &= ~bits;
+    for (int i = 0; i < WATCHES; ++i)
+        if (watches[i].file == file) watches[i].seen &= ~bits;
+    notify();
+}
+
+static long session_target(int fd, struct session_file **out) {
+    if (fd < 0 || fd >= SESSION_MAX) return -9;
+    struct pollfd p = session_pollfd(fd, POLLIN | POLLOUT);
+    if (p.fd < 0) return p.revents & POLLNVAL ? -9 : -1;
+    struct session_file *file = session_file(fd);
+    if (!file) return -28;
+    if (file->handle < 0) {
+        struct stat st;
+        if (fstat(p.fd, &st)) return failure(errno);
+        if (!(p.events & POLLOUT)) file->kind = READER;
+        else if (S_ISFIFO(st.st_mode)) {
+            int flags = fcntl(p.fd, F_GETFL);
+            if (flags < 0) return failure(errno);
+            switch (flags & O_ACCMODE) {
+            case O_RDONLY: file->kind = READER; break;
+            case O_WRONLY: file->kind = WRITER; break;
+            default: file->kind = MASTER; break;
+            }
+        } else if (S_ISSOCK(st.st_mode)) file->kind = PEER;
+        else if (S_ISCHR(st.st_mode) && isatty(p.fd)) file->kind = MASTER;
+        else return -1;
+        file->fd = fd;
+        file->handle = p.fd;
+    }
+    *out = file;
+    return 0;
+}
+#endif
 
 static int in_range(int fd) {
     return fd >= FIRST && fd < LIMIT;
@@ -647,7 +736,7 @@ static int depth(struct object *o, int *levels) {
     int deepest = 1;
     for (int i = 0; i < WATCHES; ++i) {
         struct watch *w = &watches[i];
-        if (w->queue != o || w->target->kind != QUEUE) continue;
+        if (w->queue != o || !w->target || w->target->kind != QUEUE) continue;
         int child = depth(w->target, levels);
         if (child >= 5) return 6;
         if (child >= deepest) deepest = child + 1;
@@ -666,8 +755,15 @@ static long epoll_control(const word *r, thread_range valid, struct object *o) {
     int op = (int)r[1], fd = (int)r[2];
     struct object *target = lookup(fd);
     if (o->kind != QUEUE || target == o || op < 1 || op > 3) return -22;
-    if (!target) return -9;
-    if (target->kind == SHARED || target->kind == LOCKFILE) return -1;
+    struct session_file *file = NULL;
+    if (!target) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+        long status = session_target(fd, &file);
+        if (status) return status;
+#else
+        return -9;
+#endif
+    } else if (target->kind == SHARED || target->kind == LOCKFILE) return -1;
     struct event event = {0};
     if (op != 2) {
         if (!valid(r[3], sizeof event, 0)) return -14;
@@ -678,7 +774,7 @@ static long epoll_control(const word *r, thread_range valid, struct object *o) {
     for (int i = 0; i < WATCHES; ++i) {
         struct watch *w = &watches[i];
         if (!w->queue && !slot) slot = w;
-        if (w->queue == o && w->fd == fd && w->target == target) {
+        if (w->queue == o && w->fd == fd && w->target == target && w->file == file) {
             match = w;
             break;
         }
@@ -689,8 +785,8 @@ static long epoll_control(const word *r, thread_range valid, struct object *o) {
     else {
         if (!match) match = slot;
         if (!match) return -28;
-        *match = (struct watch){.queue = o, .target = target, .fd = fd, .event = event};
-        if (op == 1 && target->kind == QUEUE && cyclic()) {
+        *match = (struct watch){.queue = o, .target = target, .file = file, .fd = fd, .event = event};
+        if (op == 1 && target && target->kind == QUEUE && cyclic()) {
             *match = (struct watch){0};
             return -40;
         }
@@ -742,12 +838,12 @@ static nfds_t observe(struct survey *s, struct pollfd fd) {
     return i;
 }
 
-static uint32_t host_ready(struct object *o, struct survey *s, uint32_t mask, uint32_t seen) {
-    if (o->kind != DISPLAY && o->kind != PEER) mask &= ~RDHUP;
+static uint32_t host_ready(enum kind kind, int handle, struct survey *s, uint32_t mask, uint32_t seen) {
+    if (kind != DISPLAY && kind != PEER) mask &= ~RDHUP;
     short flags = interests(mask);
-    if (o->kind == READER || o->kind == LISTENER) flags &= ~POLLOUT;
-    if (o->kind == WRITER) flags &= ~POLLIN;
-    struct pollfd fd = {o->handle, flags, 0};
+    if (kind == READER || kind == LISTENER) flags &= ~POLLOUT;
+    if (kind == WRITER) flags &= ~POLLIN;
+    struct pollfd fd = {handle, flags, 0};
     if (poll(&fd, 1, 0) < 0) return ERR;
     uint32_t bits = 0;
     if (fd.revents & POLLIN) bits |= IN;
@@ -758,13 +854,13 @@ static uint32_t host_ready(struct object *o, struct survey *s, uint32_t mask, ui
 #else
     if ((mask & RDHUP) && (fd.revents & POLLIN)) {
         unsigned char byte;
-        if (!recv(o->handle, &byte, 1, MSG_PEEK | MSG_DONTWAIT)) bits |= RDHUP;
+        if (!recv(handle, &byte, 1, MSG_PEEK | MSG_DONTWAIT)) bits |= RDHUP;
         else if (!(mask & IN) || (seen & IN)) flags &= ~POLLIN;
     }
 #endif
     if (fd.revents & (POLLERR | POLLNVAL)) bits |= ERR;
     if (fd.revents & POLLHUP) {
-        if (o->kind == WRITER) bits |= ERR;
+        if (kind == WRITER) bits |= ERR;
         else bits |= HUP | RDHUP;
     }
     if (!(bits & (mask | ERR | HUP) & ~seen) && !(bits & (HUP | ERR))) {
@@ -780,8 +876,15 @@ static uint32_t ready(struct object *, struct survey *, uint32_t);
 static uint32_t watch_ready(struct watch *w, struct survey *s) {
     if (w->disabled) return 0;
     uint32_t mask = (w->event.flags & TASKS) | ERR | HUP;
-    uint32_t bits = (w->target->handle >= 0 ? host_ready(w->target, s, mask, w->seen)
-                                               : ready(w->target, s, mask)) & mask;
+    uint32_t bits;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (w->file) bits = host_ready(w->file->kind, w->file->handle, s, mask, w->seen);
+    else
+#endif
+    if (w->target->handle >= 0)
+        bits = host_ready(w->target->kind, w->target->handle, s, mask, w->seen);
+    else bits = ready(w->target, s, mask);
+    bits &= mask;
     w->seen &= bits;
     return bits & ~w->seen;
 }
@@ -814,7 +917,7 @@ static uint32_t ready(struct object *o, struct survey *s, uint32_t mask) {
     case SHARED: case LOCKFILE: bits = IN | OUT; break;
     case UNBOUND: bits = OUT | HUP; break;
     case READER: case WRITER: case DISPLAY: case LISTENER: case PEER: case MASTER:
-        return host_ready(o, s, mask, 0);
+        return host_ready(o->kind, o->handle, s, mask, 0);
     default: break;
     }
     s->scanned[index] = 1;
@@ -880,7 +983,12 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
             memcpy((void *)(r[1] + count * sizeof event), &event, sizeof event);
             ++count;
             if (w->event.flags & ONCE) w->disabled = 1;
-            if (w->event.flags & EDGE) w->seen |= bits;
+            if (w->event.flags & EDGE) {
+                w->seen |= bits;
+#ifdef LINXNU_DESKTOP_COMMANDS
+                if (w->file) w->file->edges |= bits;
+#endif
+            }
             o->cursor = (index + 1) % WATCHES;
         }
         if (count) {
@@ -926,6 +1034,7 @@ static int poll_many(const word *r, thread_range valid, long *result) {
     if (!rc) rc = relative(valid, r[2], &until);
     struct survey s = {0};
 #ifdef LINXNU_DESKTOP_COMMANDS
+    short session_masks[SESSION_MAX];
     if (!rc && low) {
         for (word i = 0; i < r[1]; ++i) {
             int fd = pollset[i].fd;
@@ -935,31 +1044,45 @@ static int poll_many(const word *r, thread_range valid, long *result) {
             tokens[i] = local.fd < 0 ? LIMIT : observe(&s, local);
         }
         if (s.count && poll(s.fds, s.count, 0) < 0) rc = failure(errno);
+        for (nfds_t i = 0; i < s.count; ++i) session_masks[i] = s.fds[i].events;
     }
-#endif
     nfds_t sessions = s.count;
+#endif
     while (!rc) {
         if (bytes && !valid(r[0], bytes, 1)) {
             rc = -14;
             break;
         }
         signal_pending();
-        s.count = sessions;
+        s.count = 0;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (low) {
+            for (word i = 0; i < r[1]; ++i) {
+                int fd = pollset[i].fd;
+                if (fd < 0 || in_range(fd)) continue;
+                if (tokens[i] < sessions) {
+                    short mask = (pollset[i].events & (IN | OUT)) | ERR | HUP | NVAL;
+                    pollset[i].revents = s.fds[tokens[i]].revents & mask;
+                }
+                if (pollset[i].revents) ++rc;
+            }
+            if (!rc) {
+                s.count = sessions;
+                for (nfds_t i = 0; i < sessions; ++i) s.fds[i].events = session_masks[i];
+            }
+        }
+#endif
         s.until = until;
         memset(s.scanned, 0, sizeof s.scanned);
         for (word i = 0; i < r[1]; ++i) {
             int fd = pollset[i].fd;
             if (fd < 0) pollset[i].revents = 0;
-            else if (in_range(fd)) {
-                struct object *o = lookup(fd);
-                uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
-                if (!o || slots[fd - FIRST].generation != tokens[i])
-                    pollset[i].revents = NVAL;
-                else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
-            } else if (tokens[i] < sessions) {
-                short mask = (pollset[i].events & (IN | OUT)) | ERR | HUP | NVAL;
-                pollset[i].revents = s.fds[tokens[i]].revents & mask;
-            }
+            if (!in_range(fd)) continue;
+            struct object *o = lookup(fd);
+            uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
+            if (!o || slots[fd - FIRST].generation != tokens[i])
+                pollset[i].revents = NVAL;
+            else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
             if (pollset[i].revents) ++rc;
         }
         if (rc || until <= now(1)) {

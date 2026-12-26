@@ -3,6 +3,11 @@
 #include "../macos/channel.h"
 #include "../macos/session.h"
 #include <assert.h>
+#ifdef __APPLE__
+#include <util.h>
+#else
+#include <pty.h>
+#endif
 
 const slot bundle_count = 0;
 
@@ -22,7 +27,7 @@ static long observe(struct pollfd *fds, int count, int ms) {
     return REQUEST(73, (word)fds, count, (word)timeout);
 }
 
-enum action_type { LOW_WRITE, HIGH_WRITE, WATCH_CREATE, LOW_REUSE, HIGH_REUSE };
+enum action_type { LOW_WRITE, HIGH_WRITE, WATCH_CREATE, LOW_REUSE, HIGH_REUSE, CLOSE_WRITE, CLOSE_WAKE };
 struct change { enum action_type action; int reader, writer, counter; };
 
 static void *advance(void *pointer) {
@@ -33,6 +38,14 @@ static void *advance(void *pointer) {
     switch (change->action) {
     case LOW_WRITE:
         assert(REQUEST(64, change->writer, (word)"x", 1) == 1);
+        break;
+    case CLOSE_WRITE:
+        assert(!REQUEST(57, change->reader));
+        assert(REQUEST(64, change->writer, (word)"z", 1) == 1);
+        break;
+    case CLOSE_WAKE:
+        assert(!REQUEST(57, change->reader) && !REQUEST(57, change->writer));
+        assert(REQUEST(64, change->counter, (word)&value, sizeof value) == 8);
         break;
     case HIGH_WRITE:
         assert(REQUEST(64, change->counter, (word)&value, sizeof value) == 8);
@@ -63,6 +76,93 @@ static void delayed(struct change c) {
     assert(!pthread_join(worker, NULL));
     int high = c.action == HIGH_WRITE || c.action == HIGH_REUSE;
     assert(!wait[!high].revents && wait[high].revents == (c.action < LOW_REUSE ? POLLIN : POLLNVAL));
+}
+
+struct event { uint32_t flags, padding; uint64_t data; };
+enum { ONCE = 1u << 30, EDGE = 1u << 31 };
+
+static long epoll_update(int queue, int op, int fd, uint32_t flags, word data) {
+    struct event entry = {flags, 0, data};
+    return REQUEST(21, queue, op, fd, (word)&entry);
+}
+
+static unsigned received(int queue, int ms) {
+    struct event events[8];
+    long count = REQUEST(22, queue, (word)events, 8, ms);
+    assert(count >= 0 && count <= 8);
+    unsigned result = 0;
+    for (int i = 0; i < count; ++i) {
+        assert(events[i].flags == POLLIN && !events[i].padding);
+        assert(events[i].data < 32 && !(result & (1u << events[i].data)));
+        result |= 1u << events[i].data;
+    }
+    return result;
+}
+
+static void delayed_queue(int queue, struct change c, unsigned expected) {
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, advance, &c));
+    assert(received(queue, 5000) == expected);
+    assert(!pthread_join(worker, NULL));
+}
+
+static void mixed_queue(int counter, int master) {
+    int old[2], fresh[2];
+    assert(!session_call((word[9]){(word)old, 2048, [8] = 59}));
+    assert(!session_call((word[9]){(word)fresh, 2048, [8] = 59}));
+    int alias = (int)REQUEST(23, old[0]);
+    int queue = (int)REQUEST(20, 0), outer = (int)REQUEST(20, 0);
+    assert(alias >= 0 && queue >= SESSION_MAX && outer >= SESSION_MAX);
+    assert(epoll_update(queue, 1, -1, POLLIN, 0) == -9 && epoll_update(queue, 1, INT_MAX, POLLIN, 0) == -9);
+    assert(REQUEST(21, queue, 1, old[0], 1) == -14);
+    assert(!epoll_update(queue, 1, old[0], POLLIN | ONCE, 0));
+    assert(epoll_update(queue, 1, old[0], POLLIN, 0) == -17 && epoll_update(queue, 2, alias, 0, 0) == -2);
+    assert(!epoll_update(queue, 1, alias, POLLIN | EDGE, 1));
+    assert(!epoll_update(queue, 1, counter, POLLIN, 2));
+    assert(!epoll_update(outer, 1, queue, POLLIN, 3) && epoll_update(queue, 1, outer, POLLIN, 4) == -40);
+    assert(!received(outer, 5));
+    struct pollfd wait[] = {{old[0], 0, -1}, {queue, POLLIN, -1}, {old[0], POLLIN, -1}};
+    struct change change = {LOW_WRITE, old[0], old[1], counter};
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, advance, &change));
+    assert(observe(wait, 3, 5000) == 2 && !wait[0].revents && wait[1].revents == POLLIN &&
+           wait[2].revents == POLLIN && !pthread_join(worker, NULL));
+    assert(received(queue, 0) == 3);
+    assert(!received(queue, 0) && !received(outer, 0));
+    char bytes[2];
+    assert(REQUEST(63, old[0], (word)bytes, 1) == 1);
+    delayed_queue(outer, (struct change){LOW_WRITE, old[0], old[1], counter}, 8);
+    assert(received(queue, 0) == 2 && !received(queue, 0));
+    assert(!epoll_update(queue, 3, old[0], POLLIN, 0) && received(queue, 0) == 1);
+    assert(REQUEST(63, alias, (word)bytes, 1) == 1);
+    delayed_queue(queue, (struct change){CLOSE_WRITE, old[0], old[1], counter}, 3);
+    assert(REQUEST(63, alias, (word)bytes, 1) == 1 && bytes[0] == 'z');
+    assert(REQUEST(24, alias, old[0], 0) == old[0] && epoll_update(queue, 1, old[0], POLLIN, 0) == -17);
+    assert(REQUEST(24, fresh[0], old[0], 0) == old[0]);
+    assert(epoll_update(queue, 3, old[0], POLLIN, 4) == -2);
+    assert(!epoll_update(queue, 1, old[0], POLLIN, 4));
+    delayed_queue(queue, (struct change){LOW_WRITE, alias, old[1], counter}, 3);
+    assert(REQUEST(63, alias, (word)bytes, 1) == 1);
+    assert(REQUEST(64, fresh[1], (word)"y", 1) == 1 && received(queue, 0) == 16);
+    assert(REQUEST(63, fresh[0], (word)bytes, 1) == 1 && bytes[0] == 'y');
+    delayed_queue(queue, (struct change){CLOSE_WAKE, alias, old[1], counter}, 4);
+    word value;
+    assert(REQUEST(63, counter, (word)&value, sizeof value) == 8 && value == 1);
+    int timer = (int)REQUEST(85, 1, 2048);
+    long times[] = {0, 0, 0, 10000000};
+    assert(timer >= SESSION_MAX && !epoll_update(queue, 1, timer, POLLIN, 5));
+    assert(!REQUEST(86, timer, 0, (word)times) && received(queue, 5000) == 32);
+    assert(!REQUEST(57, timer));
+    assert(!epoll_update(queue, 1, 0, POLLIN, 6));
+    assert(write(master, "p\n", 2) == 2 && received(queue, 5000) == 64);
+    assert(REQUEST(63, 0, (word)bytes, 2) == 2 && !memcmp(bytes, "p\n", 2));
+    assert(!REQUEST(21, queue, 2, 0, 0));
+    assert(!REQUEST(57, fresh[1]));
+    struct event event;
+    assert(REQUEST(22, queue, (word)&event, 1, 1000) == 1 && event.data == 4 && (event.flags & POLLHUP));
+    assert(!REQUEST(57, old[0]) && !REQUEST(57, fresh[0]) && !received(outer, 0));
+    assert(!REQUEST(57, queue) && !REQUEST(57, outer));
+    puts("PASS mixed Linux epoll with a PTY, nested queues, pipe aliases, close and reuse, edge and one-shot");
 }
 
 static void capacity(int reader) {
@@ -101,16 +201,32 @@ static void notifications(int counter) {
     assert(file >= 0);
     fds[0].fd = file;
     assert(observe(fds, 3, 0) == 1 && fds[0].revents == (POLLIN | POLLOUT));
+    int queue = (int)REQUEST(20, 0);
+    assert(queue >= SESSION_MAX && epoll_update(queue, 1, file, POLLIN, 0) == -1);
     assert(!REQUEST(57, file) && !REQUEST(35, -100, (word)"/tmp/mixed", 0));
-    assert(!REQUEST(57, copy) && !REQUEST(57, watch));
+    assert(!epoll_update(queue, 1, watch, POLLIN | POLLOUT | EDGE, 0) && !REQUEST(57, watch));
+    assert(!epoll_update(queue, 1, counter, POLLIN, 1));
+    for (int i = 0; i < 2; ++i) {
+        assert(!received(queue, 0));
+        delayed_queue(queue, (struct change){WATCH_CREATE, copy, -1, counter}, 1);
+        assert(!received(queue, 0));
+        assert(REQUEST(63, copy, (word)&event, sizeof event) == sizeof event);
+        assert(event.mask == 0x100 && !memcmp(event.name, "mixed", 6));
+        assert(!REQUEST(35, -100, (word)"/tmp/mixed", 0));
+    }
+    assert(!REQUEST(57, copy) && !received(queue, 0) && !REQUEST(57, queue));
+    puts("PASS mixed Linux epoll delivered two inotify edges through a duplicate after closing the original");
     puts("PASS mixed Linux ppoll with a shared inotify queue, regular file and desktop counter");
 }
 
 int main(int argc, char **argv) {
-    int low[2];
+    int low[2], master, slave, input = dup(0);
     int service = argc == 2 ? desktop_channel(argv[1]) : -1;
     assert(argc == 1 || (argc == 2 && service >= 3));
+    assert(input >= 0 && !openpty(&master, &slave, NULL, NULL, NULL));
+    assert(dup2(slave, 0) == 0 && !close(slave));
     assert(!session_begin(service, SESSION_SCRIPT, accessible, 0));
+    assert(dup2(input, 0) == 0 && !close(input));
     assert(!session_call((word[9]){(word)low, 2048, [8] = 59}));
     int alias = (int)session_call((word[9]){low[0], [8] = 23});
     assert(alias >= 0 && alias < SESSION_MAX && desktop_events_start());
@@ -131,6 +247,8 @@ int main(int argc, char **argv) {
     assert(!pthread_mutex_lock(&lock));
     active = 1;
     capacity(low[0]);
+    mixed_queue(counter, master);
+    assert(!close(master));
     if (service >= 0) notifications(counter);
     struct timespec before, after;
     assert(!clock_gettime(CLOCK_MONOTONIC, &before));

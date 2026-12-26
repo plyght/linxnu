@@ -12,6 +12,9 @@ int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
 #ifdef LINXNU_DESKTOP_COMMANDS
 void desktop_command_requests(int, int, int);
+void desktop_session_duplicate(int, int);
+void desktop_session_close(int);
+void desktop_session_io(int, int, long);
 int desktop_terminal_master(unsigned long);
 int desktop_terminal_active(void);
 unsigned long session_terminal_handler(int);
