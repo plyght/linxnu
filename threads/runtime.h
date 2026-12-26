@@ -17,6 +17,8 @@ void thread_exec_mask(unsigned long *, int);
 #include <poll.h>
 #include <sys/types.h>
 
+enum thread_resource { THREAD_MEMINFO, THREAD_UPTIME, THREAD_RESOURCES };
+int thread_resource_read(enum thread_resource, char *, size_t);
 void thread_interrupt_io(int);
 long thread_interrupt_handler(int, unsigned long);
 long thread_interrupt_masked(int, unsigned long, unsigned long);

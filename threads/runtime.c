@@ -7,11 +7,13 @@
 #include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <mach/processor_info.h>
 #include <stdlib.h>
 #include <sys/sysctl.h>
 #else
@@ -556,6 +558,52 @@ static int host_sysinfo(guest_sysinfo *info) {
 _Static_assert(sizeof(guest_sysinfo) == 112 && offsetof(guest_sysinfo, totalram) == 32 &&
                offsetof(guest_sysinfo, freeram) == 40 && offsetof(guest_sysinfo, mem_unit) == 104,
                "AArch64 Linux sysinfo ABI");
+
+#ifdef LINXNU_THREADS
+int thread_resource_read(enum thread_resource file, char *buf, size_t size) {
+    if (file != THREAD_MEMINFO && file != THREAD_UPTIME) return -1;
+#ifdef __APPLE__
+    if (file == THREAD_MEMINFO) {
+        guest_sysinfo info = {0};
+        if (host_sysinfo(&info)) return -1;
+        int n = snprintf(buf, size, "MemTotal:       %8lu kB\nMemFree:        %8lu kB\n",
+                         info.totalram / 1024, info.freeram / 1024);
+        if (!info.totalswap || n < 0 || (size_t)n >= size) return n;
+        int more = snprintf(buf + n, size - n, "SwapTotal:      %8lu kB\nSwapFree:       %8lu kB\n",
+                            info.totalswap / 1024, info.freeswap / 1024);
+        return more < 0 ? -1 : n + more;
+    }
+    struct timespec now;
+    long ticks = sysconf(_SC_CLK_TCK);
+    if (ticks <= 0 || clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec >= UINT32_MAX / ticks)
+        return -1;
+    mach_port_t host = mach_host_self();
+    if (!MACH_PORT_VALID(host)) return -1;
+    natural_t cpus;
+    processor_info_array_t values;
+    mach_msg_type_number_t count;
+    kern_return_t rc = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpus, &values, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (rc != KERN_SUCCESS) return -1;
+    word idle = 0;
+    int complete = cpus && cpus <= count / PROCESSOR_CPU_LOAD_INFO_COUNT;
+    if (complete) {
+        processor_cpu_load_info_t load = (processor_cpu_load_info_t)values;
+        for (natural_t i = 0; i < cpus; ++i) idle += load[i].cpu_ticks[CPU_STATE_IDLE];
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)values, count * sizeof *values);
+    if (!complete) return -1;
+    return snprintf(buf, size, "%ld.%02ld %lu.%02lu\n", (long)now.tv_sec,
+                    now.tv_nsec / 10000000, idle / ticks, idle % ticks * 100 / ticks);
+#else
+    FILE *stream = fopen(file == THREAD_MEMINFO ? "/proc/meminfo" : "/proc/uptime", "re");
+    if (!stream) return -1;
+    size_t n = fread(buf, 1, size, stream);
+    int complete = n && n < size && feof(stream) && !ferror(stream);
+    return fclose(stream) || !complete ? -1 : (int)n;
+#endif
+}
+#endif
 
 static long resource_info(word address) {
     guest_sysinfo info = {0};

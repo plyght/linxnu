@@ -11,8 +11,38 @@ from arch_root import BASE, change, session
 SCRIPT = rb"""
 set -eu
 echo begin
+read -r key total unit < /proc/meminfo
+test "$key" = MemTotal:
+test "$unit" = kB
+echo "memory $total"
+read -r uptime idle < /proc/uptime
 python3.14 -I -B -S -c '
-import time
+import posix as os, sys, time
+os.chdir("/proc")
+fd = os.open("./meminfo", os.O_RDONLY)
+st = os.fstat(fd)
+assert st.st_size == 0 and st.st_ino == os.stat("/proc/meminfo").st_ino
+raw = os.pread(fd, 8192, 0)
+assert os.read(fd, 3) == b"Mem"
+alias = os.dup(fd)
+os.close(fd)
+child = os.fork()
+if not child:
+    os._exit(0 if os.read(alias, 2) == raw[3:5] else 1)
+assert os.waitpid(child, 0) == (child, 0)
+assert os.lseek(alias, 0, 1) == 5
+assert os.read(alias, 8192) == raw[5:] and os.read(alias, 1) == b""
+assert os.lseek(alias, 0, 0) == 0 and os.read(alias, 8192) == raw
+os.close(alias)
+memory = {key: int(rest.split()[0]) for key, rest in (line.split(b":", 1) for line in raw.splitlines())}
+assert memory[b"MemTotal"] == int(sys.argv[1])
+assert memory[b"MemTotal"] // 16 == os.sysconf("SC_PHYS_PAGES")
+assert 0 <= memory[b"MemFree"] <= memory[b"MemTotal"]
+start = time.monotonic()
+fd = os.open("uptime", os.O_RDONLY)
+data = os.pread(fd, 100, 0)
+up, idle = map(float, data.split())
+assert up >= start - .011 and up >= float(sys.argv[2]) and idle >= 0
 for name in ("time", "monotonic", "process_time", "thread_time"):
     assert 0 < time.get_clock_info(name).resolution <= 1
 process = time.process_time_ns()
@@ -22,8 +52,13 @@ start = time.monotonic_ns()
 time.sleep(.025)
 assert time.monotonic_ns() - start >= 25000000
 assert time.thread_time_ns() >= thread >= 0 and time.process_time_ns() >= process >= 0
+assert os.read(fd, 100) == data
+os.close(fd)
+fd = os.open("/proc/uptime", os.O_RDONLY)
+assert float(os.read(fd, 100).split()[0]) > up
+os.close(fd)
 print("clocks and sleep")
-'
+' "$total" "$uptime"
 python3.14 -I -B -S -c '
 import _thread as t, posix as os
 affinity = os.sched_getaffinity(0)
@@ -149,6 +184,7 @@ os._exit(23)
 echo joined
 """
 EXPECTED = b"""begin
+memory %d
 clocks and sleep
 allowed %s
 pages %d
@@ -169,7 +205,7 @@ def test(command):
         memory = int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"]))
     else:
         memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGESIZE")
-    expected = EXPECTED % (b" ".join(str(cpu).encode() for cpu in cpus), memory // 16384)
+    expected = EXPECTED % (memory // 1024, b" ".join(str(cpu).encode() for cpu in cpus), memory // 16384)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         cwd = root / "work"
@@ -178,7 +214,7 @@ def test(command):
             used = session(command, cwd, BASE / (kind + ".img"), 0, SCRIPT, expected)
             print(f"PASS {kind} shared offsets, 20 concurrent workers, CPU mask {list(cpus)}, "
                   f"{memory // 16384} physical pages of 16 KiB, "
-                  f"clocks, sleep, group exit, fork and exec after join, {used} bytes")
+                  f"proc snapshots, clocks, sleep, group exit, fork and exec after join, {used} bytes")
         image = root / "mutated.img"
         denied = b'python3.14 -I -B -S -c "print(42)"\n'
         change(image, "lib/libpython3.14.so.1.0")

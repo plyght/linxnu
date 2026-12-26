@@ -1,4 +1,5 @@
 #include "session.h"
+#include "../threads/runtime.h"
 #include "../wayland/server.h"
 #include <errno.h>
 #include <poll.h>
@@ -11,8 +12,15 @@
 #include <unistd.h>
 
 enum { CWD = -100, DIRECTORY = 0200000, CLOEXEC_LINUX = 02000000 };
+struct proc_snapshot {
+    unsigned refs;
+    slot offset, size;
+    char bytes[];
+};
+
 struct peer {
     int channel, cwd, mask, handles[SESSION_MAX];
+    struct proc_snapshot *snapshots[SESSION_MAX];
     int graphical;
     unsigned char digestible[SESSION_MAX];
     int received;
@@ -98,13 +106,27 @@ static int prepare(void) {
 
 #endif
 
+static long close_handle(struct peer *s, int i) {
+    struct proc_snapshot *data = s->snapshots[i];
+    if (data && !--data->refs) free(data);
+    s->snapshots[i] = NULL;
+    int fd = s->handles[i] - 1;
+    s->handles[i] = 0;
+    return close_linux(fd);
+}
+
+static struct proc_snapshot *share_snapshot(struct proc_snapshot *data) {
+    if (data) ++data->refs;
+    return data;
+}
+
 static void discard(struct peer *s) {
     if (s->channel >= 0) close(s->channel);
     if (s->received) close(s->received - 1);
     free(s->packet);
     if (s->cwd >= 0) close_linux(s->cwd);
     for (int i = 0; i < SESSION_MAX; ++i)
-        if (s->handles[i]) close_linux(s->handles[i] - 1);
+        if (s->handles[i]) close_handle(s, i);
     *s = (struct peer){.channel = -1, .cwd = -1};
 }
 
@@ -124,6 +146,7 @@ static long replicate(struct peer *src, int fd) {
             return clone;
         }
         dst->handles[j] = (int)clone + 1;
+        dst->snapshots[j] = share_snapshot(src->snapshots[j]);
     }
     dst->mask = src->mask;
     dst->channel = fd;
@@ -144,6 +167,46 @@ static long remember(struct peer *s, long fd) {
 
 static int lookup(struct peer *s, slot token) {
     return token < SESSION_MAX ? s->handles[token] - 1 : -1;
+}
+
+#if defined(LINXNU_ROOT) && defined(LINXNU_THREADS)
+static struct {
+    const char *path;
+    slot dev, ino;
+} resources[THREAD_RESOURCES] = {
+    [THREAD_MEMINFO] = {.path = "/proc/meminfo"},
+    [THREAD_UPTIME] = {.path = "/proc/uptime"}
+};
+
+static long snapshot_open(struct peer *s, int i) {
+    slot stat[16] = {0};
+    long rc = call(80, s->handles[i] - 1, (long)stat, 0, 0, 0);
+    if (rc) return rc;
+    for (int file = 0; file < THREAD_RESOURCES; ++file) {
+        if (stat[0] != resources[file].dev || stat[1] != resources[file].ino) continue;
+        char buf[4096];
+        int n = thread_resource_read(file, buf, sizeof buf);
+        if (n <= 0 || n >= (int)sizeof buf) return -5;
+        struct proc_snapshot *data = malloc(sizeof *data + n);
+        if (!data) return -12;
+        *data = (struct proc_snapshot){.refs = 1, .size = (slot)n};
+        memcpy(data->bytes, buf, n);
+        s->snapshots[i] = data;
+        break;
+    }
+    return 0;
+}
+#endif
+
+static long snapshot_read(struct proc_snapshot *data, struct packet *p, slot *out) {
+    slot count = p->arg[1], pos = p->nr == 67 ? p->arg[2] : data->offset;
+    if ((long)pos < 0 || count > SESSION_IO) return -22;
+    if (pos >= data->size) return 0;
+    if (count > data->size - pos) count = data->size - pos;
+    memcpy(p->bytes, data->bytes + pos, count);
+    if (p->nr == 63) data->offset += count;
+    *out = count;
+    return (long)count;
 }
 
 static long replace_directory(struct peer *s, long fd) {
@@ -493,7 +556,17 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             if (y & ~(slot)(3 | 64 | 128 | 256 | 512 | 1024 | 2048 | 040000 |
                              0100000 | 0200000 | 0400000 | 01000000 | CLOEXEC_LINUX |
                              010000000)) return -22;
-            return remember(s, open_linux(dir, name, translate_flags(y & ~CLOEXEC_LINUX), z & 0777));
+            long token = remember(s, open_linux(dir, name, translate_flags(y & ~CLOEXEC_LINUX), z & 0777));
+#if defined(LINXNU_ROOT) && defined(LINXNU_THREADS)
+            if (token >= 0 && !(y & (3 | 010000000))) {
+                long rc = snapshot_open(s, (int)token);
+                if (rc) {
+                    close_handle(s, (int)token);
+                    return rc;
+                }
+            }
+#endif
+            return token;
         }
         if (nr == 34 || nr == 35 || nr == 48 || nr == 53 || nr == 439)
             return call(nr, dir, path, y, z, 0);
@@ -516,8 +589,13 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         return rc;
     }
     if (fd < 0) return -9;
+    struct proc_snapshot *data = s->snapshots[x];
     switch (nr) {
-    case 23: return remember(s, single(23, fd));
+    case 23: {
+        long token = remember(s, single(23, fd));
+        if (token >= 0) s->snapshots[token] = share_snapshot(data);
+        return token;
+    }
     case 25: {
         if (y == 5 || y == 6) {
             if (p->size != 32) return -22;
@@ -532,9 +610,17 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     case 46: return call(nr, fd, y, 0, 0, 0);
     case 50: return replace_directory(s, single(23, fd));
     case 52: return call(nr, fd, y & 0777, 0, 0, 0);
-    case 57: s->handles[x] = 0; return close_linux(fd);
-    case 62: return call(nr, fd, y, z, 0, 0);
+    case 57: return close_handle(s, (int)x);
+    case 62: {
+        if (!data) return call(nr, fd, y, z, 0, 0);
+        long pos = (long)y;
+        if (z > 1 || (z && __builtin_add_overflow((long)data->offset, pos, &pos)) || pos < 0)
+            return -22;
+        data->offset = (slot)pos;
+        return pos;
+    }
     case 61: case 63: case 67: {
+        if (data && nr != 61) return snapshot_read(data, p, out);
         if (y > SESSION_IO) return -22;
         long rc = call(nr, fd, path, y, nr == 67 ? z : 0, 0);
         if (rc > 0 && (slot)rc <= y) *out = rc;
@@ -684,6 +770,14 @@ static int proc_files(struct runtime *fs) {
     }
     if (call(UMOUNT, (long)source, 0, 0, 0, 0) ||
         call(UNLINKAT, CWD, (long)source, REMOVE_DIRECTORY, 0, 0)) return -1;
+#ifdef LINXNU_THREADS
+    for (int i = 0; !status && i < THREAD_RESOURCES; ++i) {
+        slot stat[16] = {0};
+        if (call(79, CWD, (long)resources[i].path, (long)stat, 0, 0)) return -1;
+        resources[i].dev = stat[0];
+        resources[i].ino = stat[1];
+    }
+#endif
     return status || read_only("/proc", SAFE | NO_DEV);
 }
 

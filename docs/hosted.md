@@ -60,6 +60,8 @@ The [thread runtime](../threads/runtime.c) gives each Linux thread its own threa
 
 Arch Python also asks Linux for memory totals through `sysinfo`. The adapter reports the host's physical memory and current free memory, and glibc converts the results into 16 KiB pages. On macOS the counts come from `hw.memsize` and Mach VM statistics. Free pages exclude occupied file cache. These numbers describe the host and do not reserve memory for Linux or promise a particular allocation will succeed.
 
+In threaded sessions the filesystem service samples host totals each time a program opens `/proc/meminfo` or `/proc/uptime` for reading. Duplicated descriptors and forked processes share the same sample and file offset. On macOS the service reports physical memory, free pages, swap when configured, monotonic time and accumulated idle CPU time. Linux-specific memory fields such as `MemAvailable` are absent on macOS.
+
 The runtime maps Linux wall time, monotonic time and CPU clocks for the process and the current thread to the matching host clocks. Sleeping threads release the runtime lock. Ending the whole process wakes them, so an outstanding two-minute sleep does not keep the desktop alive.
 
 ## Existing approaches worth comparing
