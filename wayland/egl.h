@@ -21,6 +21,7 @@ int lx_metal_start(void);
 #ifdef LINXNU_WESTON_CLIENT
 void lx_metal_register(void *, int, size_t);
 void lx_metal_unregister(void *);
+int lx_metal_signal_pool(void *, void *);
 #endif
 #ifdef LINXNU_WINIT
 int lx_metal_capture(uint32_t, uint32_t, uint32_t);

@@ -1,0 +1,99 @@
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from attached import Rejected, attached, diagnostic, require
+from session import root_image, selection_record
+from volumes import digest, table
+
+
+STAGES = {
+    64: "arguments",
+    65: "fixture",
+    66: "verified attachment",
+    67: "unclaimed sessions",
+    68: "first claim",
+    69: "competing claim",
+    70: "handoff",
+    71: "final release",
+}
+
+
+def invoke(work, image, record, fd=None):
+    binary = "check-claims" if fd is None else "attached-claims"
+    fds = [image.fileno()] if fd is None else [image.fileno(), fd]
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb", buffering=0) as stream:
+        os.set_blocking(reader, False)
+        with os.fdopen(writer, "wb", buffering=0) as output:
+            require(output.write(record) == len(record), "Short claims test record")
+        result = subprocess.run([Path("build", binary).resolve(), *map(str, fds)], stdin=stream,
+                                cwd=work, pass_fds=fds, capture_output=True, timeout=20)
+    require(not result.stdout and (result.returncode or not result.stderr), "Unexpected claims output")
+    return result.returncode
+
+
+def selection(image, uid, parent, child):
+    return selection_record(image, (uid, parent, child, 131 << 20, 512, 2 << 20, 128 << 20, "data"))
+
+
+def offline(work, path, source, uid):
+    with root_image(path) as image:
+        record = selection(image, uid, "disk7", "disk7s2")
+        require(invoke(work, image, record) == 0, "Valid claims fixture rejected")
+        for index in (0, 16, 24, 32, 40, 44):
+            bad = bytearray(record)
+            bad[index] ^= 1
+            require(invoke(work, image, bad) == 65, "Wrong identity or geometry accepted")
+        for bad in (record[:-1], record + b"X"):
+            require(invoke(work, image, bad) == 65, "Malformed selection accepted")
+    other = work.parent / "other.img"
+    for invalid, selected in (("mirror", uid), ("", uuid4())):
+        table(source, other, 512, invalid=invalid, selected=selected.bytes_le)
+        other.chmod(0o400)
+        with root_image(other) as image:
+            bad = selection(image, selected, "disk7", "disk7s2")
+            require(invoke(work, image, bad) == 65, "Unverified fixture accepted")
+        other.unlink()
+
+
+def test(live):
+    if live:
+        require(sys.platform == "darwin" and os.geteuid() != 0, "Use an unprivileged macOS runner")
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder).resolve()
+        work = base / "work"
+        work.mkdir()
+        source = base / "stamp"
+        uid = uuid4()
+        with source.open("xb") as contents:
+            contents.write(b"LINXNU-DA-TEST".ljust(16, b"\0") + uid.bytes_le)
+            contents.truncate(128 << 20)
+        path = base / "test.img"
+        table(source, path, 512, selected=uid.bytes_le)
+        path.chmod(0o400)
+        before = digest(path)
+        if live:
+            with attached(path) as (parent, child, fd), root_image(path) as image:
+                status = invoke(work, image, selection(image, uid, parent, child), fd)
+                require(status == 0, "Claims rehearsal failed at " + STAGES.get(status, "service"))
+        else:
+            offline(work, path, source, uid)
+        require(digest(path) == before and not os.listdir(work), "Claims fixture changed")
+    if live:
+        print("PASS two Disk Arbitration sessions, busy dissent, handoff and final release")
+    else:
+        print("PASS claims fixture rejects changed identity, geometry, GPT and marker")
+
+
+if __name__ == "__main__":
+    try:
+        require(sys.argv[1:] in (["--run"], ["--offline"]), "Expected --run or --offline")
+        test(sys.argv[1] == "--run")
+    except Rejected as exc:
+        sys.exit(str(exc))
+    except Exception as exc:
+        sys.exit("Claims test failed " + diagnostic(exc))

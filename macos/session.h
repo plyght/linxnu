@@ -3,13 +3,19 @@
 #include "port.h"
 #include <stddef.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 
 enum {
     SESSION_MAX = 256, SESSION_IO = 32768, SESSION_PATH = 4096,
-    SESSION_PEERS = 64, SESSION_ARGS = 512, SESSION_BYTES = 131072, DESKTOP_PEERS = 3
+    SESSION_PEERS = 64, SESSION_ARGS = 512, SESSION_BYTES = 131072, DESKTOP_PEERS = 3,
+    SESSION_DIGEST = 0x10000, SESSION_PART = 65536, SESSION_HASH = 32, SESSION_FILE = 32 << 20
 };
 typedef unsigned long slot;
-enum session_io { SESSION_SCRIPT, SESSION_CONSOLE, SESSION_STREAM };
+static inline slot session_hash_bytes(slot length) {
+    if (!length || length > SESSION_FILE) return 0;
+    return ((length + SESSION_PART - 1) / SESSION_PART) * SESSION_HASH;
+}
+enum session_io { SESSION_SCRIPT, SESSION_CONSOLE, SESSION_STREAM, SESSION_TERMINAL };
 struct reply { long result; slot size; };
 union ancillary { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; };
 struct packet {
@@ -50,8 +56,13 @@ struct launch {
 };
 typedef int (*range_fn)(slot, slot, int);
 
+int terminal_start(int);
+long terminal_control(int, slot, slot, range_fn, pid_t);
+long terminal_group(slot, slot, pid_t);
+long terminal_select(int, const slot *, range_fn);
 int session_server(syscall_fn, int (*)(int), const int *);
 int root_client_start(int);
+long root_client_digests(slot, slot, unsigned char *, size_t);
 int session_transfer(int, void *, size_t, int);
 long session_exchange(int, struct packet *, int);
 int session_begin(int, enum session_io, range_fn);

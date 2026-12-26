@@ -32,6 +32,14 @@ int desktop_assets(syscall_fn);
 #include "session.h"
 #include <limits.h>
 #endif
+#ifdef LINXNU_NIRI_ROOT
+#ifdef __APPLE__
+#include <util.h>
+#else
+#include <pty.h>
+#endif
+#include <sys/ioctl.h>
+#endif
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,6 +198,22 @@ static long vectors(const word *r) {
     }
     return total;
 }
+
+#ifdef LINXNU_NIRI_ROOT
+static int private_terminal(void) {
+    if (getsid(0) != getpid() || getpgrp() != getpid() || !lx_unnamed_socket(0, SOCK_STREAM))
+        return 0;
+    int master, slave;
+    struct winsize size = {.ws_row = 24, .ws_col = 80};
+    if (openpty(&master, &slave, NULL, NULL, &size)) return 0;
+    int ok = master >= 3 && slave >= 3 && (!ioctl(slave, TIOCSCTTY, 0) || tcgetpgrp(slave) == getpid()) &&
+             !tcsetpgrp(slave, getpid()) && desktop_share(0, 'T', master, -1) &&
+             dup2(slave, 0) == 0 && dup2(slave, 1) == 1;
+    close(master);
+    close(slave);
+    return ok;
+}
+#endif
 
 #if defined(PLAN) && (!defined(SESSION) || defined(LINXNU_NIRI_ROOT))
 static long pipe_action(const word *r) {
@@ -667,10 +691,10 @@ int main(int argc, char **argv) {
         }
         service_channels = channels;
         argc = 1;
-    } else if (argc == 3 && !strcmp(argv[1], "--command-fd")) {
+    } else if (argc == 3 && (!strcmp(argv[1], "--command-fd") || !strcmp(argv[1], "--command-pty"))) {
         if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
             (root_fd = desktop_channel(argv[2])) < 0) return 64;
-        session_mode = SESSION_STREAM;
+        session_mode = !strcmp(argv[1], "--command-pty") ? SESSION_TERMINAL : SESSION_STREAM;
     } else
 #endif
     {
@@ -681,6 +705,9 @@ int main(int argc, char **argv) {
     }
 #ifdef LINXNU_PERSISTENCE
     if (!service_channels) return 64;
+#endif
+#ifdef LINXNU_NIRI_ROOT
+    if (session_mode == SESSION_TERMINAL && !private_terminal()) return 64;
 #endif
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import socket
 import struct
@@ -14,6 +15,7 @@ HEADER = struct.Struct("<7q")
 REPLY = struct.Struct("<qQ")
 LOCK = struct.Struct("<hh4xqqi4x")
 CWD = -100
+DIGEST = 0x10000
 
 
 def read(sock, length):
@@ -38,10 +40,51 @@ def call(sock, nr, a=0, b=0, c=0, body=b"", expected=0):
     return receive(sock, expected)
 
 
+def check_digests(root):
+    first, second, shell = root
+    path = b"/usr/lib/ld-linux-aarch64.so.1\0"
+    call(first, 437, CWD, 0o4000, 5, b"/bin/sh\0", -40)
+    call(first, 437, CWD, 0o4000, 5, path)
+    length, = struct.unpack_from("<Q", call(first, 80), 48)
+    if not 65536 < length < 1 << 20 or not length % 65536:
+        raise ValueError("Expected a loader with several blocks and a partial tail")
+    data = bytearray()
+    for offset in range(0, length, 32768):
+        size = min(32768, length - offset)
+        data.extend(call(first, 67, 0, size, offset, expected=size))
+    expected = b"".join(hashlib.sha256(data[i:i + 65536]).digest() for i in range(0, length, 65536))
+    call(second, DIGEST, 0, length, expected=-9)
+    for peer in (second, shell):
+        call(peer, 437, CWD, 0o4000, 5, path)
+    call(shell, DIGEST, 0, length, expected=-13)
+    for token, size, result in ((-1, length, -9), (256, length, -9), (0, 0, -22), (0, -1, -22),
+                                (0, (32 << 20) + 1, -22), (0, length + 1, -8), (0, length - 1, -8)):
+        if call(first, DIGEST, token, size, expected=result):
+            raise ValueError("Invalid digest request returned bytes")
+    for a, b, c in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        first.sendall(HEADER.pack(DIGEST, 0, length, a, b, c, 0))
+        if receive(first, -22):
+            raise ValueError("Unexpected digest arguments produced output")
+    call(first, DIGEST, 0, length, body=path, expected=-22)
+    if (call(first, 63, 0, 17, expected=17) != data[:17] or call(first, DIGEST, 0, length) != expected or
+            call(first, 63, 0, 15, expected=15) != data[17:32] or call(second, DIGEST, 0, length) != expected):
+        raise ValueError("File hashes or independent read positions changed")
+    for peer in root:
+        call(peer, 57)
+    call(first, DIGEST, 0, length, expected=-9)
+    call(first, 56, CWD, body=path)
+    call(first, DIGEST, 0, length, expected=-13)
+    call(first, 57)
+    call(first, 437, CWD, 0o4000, 5, b"/usr/bin\0")
+    call(first, DIGEST, 0, length, expected=-13)
+    call(first, 57)
+
+
 def exercise(root):
     first, second, last = root
     for channel in root:
         channel.settimeout(20)
+    check_digests(root)
     path = b"/tmp/desktop-check\0"
     opening = HEADER.pack(56, CWD, 2, 0, 0, 0, len(path))
     second.sendall(opening[:1])

@@ -26,6 +26,13 @@ static int server(int fd) {
     const char path[] = "/etc/xdg/niri/config.kdl";
     if (receive(fd, 437, -100, 04000, 5, sizeof path) ||
         memcmp(request.bytes, path, sizeof path) || answer(fd, 11, 0)) return __LINE__;
+    const slot sizes[] = {64, 63, 65, 64, 64, 0};
+    const long results[] = {0, 0, 0, 1, -9, -9};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        if (receive(fd, SESSION_DIGEST, 11, SESSION_PART + 1, 0, 0)) return __LINE__;
+        memset(request.bytes, 0xa5, sizes[i]);
+        if (answer(fd, results[i], sizes[i])) return __LINE__;
+    }
     for (int i = 0; i < 2; ++i) {
         if (receive(fd, 63, 11, SESSION_IO, 0, 0)) return __LINE__;
         memset(request.bytes, i + 1, SESSION_IO);
@@ -74,6 +81,20 @@ static int client(int fd) {
     if (lkl_syscall(437, args) != -22) return __LINE__;
     how[1] = 0;
     if (lkl_syscall(437, args) != 11) return __LINE__;
+    unsigned char hashes[64] = {0};
+    const slot length = SESSION_PART + 1;
+    if (root_client_digests(SESSION_MAX, length, hashes, 64) != -9 ||
+        root_client_digests(11, length, NULL, 64) != -14 ||
+        root_client_digests(11, 0, hashes, 0) != -22 ||
+        root_client_digests(11, SESSION_FILE + 1, hashes, 64) != -22 ||
+        root_client_digests(11, length, hashes, 32) != -22 ||
+        lkl_syscall(SESSION_DIGEST, args) != -38 ||
+        root_client_digests(11, length, hashes, 64)) return __LINE__;
+    for (size_t i = 0; i < sizeof hashes; ++i) if (hashes[i] != 0xa5) return __LINE__;
+    memset(hashes, 0, sizeof hashes);
+    for (int i = 0; i < 5; ++i)
+        if (root_client_digests(11, length, hashes, 64) != (i == 4 ? -9 : -5)) return __LINE__;
+    for (size_t i = 0; i < sizeof hashes; ++i) if (hashes[i]) return __LINE__;
     unsigned char data[65536];
     long io[6] = {11, (long)data, sizeof data, 81};
     if (lkl_syscall(63, io) != 65536) return __LINE__;

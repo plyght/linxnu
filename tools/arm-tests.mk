@@ -2,7 +2,7 @@ ARM_RUN ?= qemu-aarch64
 ARM_CC = $(CC) $(A64FLAGS) -static -O2 -Wall -Wextra -Werror
 ARM_DELTAS = -Wl,--defsym,_app_delta=_ash_data-_ash_text,--defsym,_ld_delta=_distro_ld_data-_distro_ld
 ARM_KERNEL = -Dlinxnu_run=_linxnu_run build/ref-kernel.o
-ARM_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/vfs.c macos/exchange.c macos/session.S
+ARM_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/session.S
 ARM_REF = build/ref-kernel.o build/ref-storage.o build/ref-durability.o
 
 .PHONY: arm-programs arm-wayland arm-session arm-glibc

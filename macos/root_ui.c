@@ -1,4 +1,4 @@
-#include "port.h"
+#include "session.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,9 +6,11 @@
 
 enum {
     CWD = -100, OPENAT2 = 437, DIRECTORY = 0200000, NONBLOCK = 04000, NO_XDEV = 1,
-    NO_SYMLINKS = 4, CHUNK = 65536, DIGEST_SIZE = 32,
+    NO_SYMLINKS = 4,
     NO_SUID = 2, NO_DEV = 4, NO_EXEC = 8, NO_ATIME = 1024
 };
+
+enum verification { VERIFY_LOCAL, VERIFY_REMOTE, VERIFY_PLUGIN };
 
 struct entry {
     uint64_t length, mapped;
@@ -34,32 +36,32 @@ static long open_guest(syscall_fn call, const char *name, unsigned long flags) {
 }
 
 static int verify(syscall_fn call, const struct entry *entry, const unsigned char *expected,
-                  unsigned char *data, int retain) {
+                  unsigned char *data, enum verification mode) {
     long fd = open_guest(call, entry->path, NONBLOCK);
     if (fd < 0) return -1;
     uint64_t stat[16] = {0};
     long args[6] = {fd, (long)stat};
     int status = call(80, args) || (stat[2] & 0170000) != 0100000 || stat[6] != entry->length;
-    for (uint64_t used = 0; !status && used < entry->length;) {
+    if (!status && mode == VERIFY_REMOTE) {
+        size_t size = session_hash_bytes(entry->length);
+        status = root_client_digests(fd, entry->length, data, size) || memcmp(data, expected, size);
+    }
+    for (uint64_t used = 0; !status && mode != VERIFY_REMOTE && used < entry->length;) {
         long n = (long)(entry->length - used);
-        if (n > CHUNK) n = CHUNK;
+        if (n > SESSION_PART) n = SESSION_PART;
         long read_args[6] = {fd, (long)data, n};
         if (call(63, read_args) != n) {
             status = -1;
             break;
         }
-        unsigned char sum[DIGEST_SIZE];
+        unsigned char sum[SESSION_HASH];
         digest(data, (size_t)n, sum);
         status = memcmp(sum, expected, sizeof sum);
-        if (retain) data += n;
+        if (mode == VERIFY_PLUGIN) data += n;
         expected += sizeof sum;
         used += (uint64_t)n;
     }
     return one(call, 57, fd) || status ? -1 : 0;
-}
-
-static size_t hash_bytes(const struct entry *entry) {
-    return (size_t)((entry->length + CHUNK - 1) / CHUNK) * DIGEST_SIZE;
 }
 
 #ifdef LINXNU_QT_ROOT
@@ -76,27 +78,27 @@ int desktop_root_resource(const char *path) {
 int desktop_root_plugin(syscall_fn call, size_t index, unsigned char *data, size_t length) {
     if (index >= info[0] || entries[index].length != length) return -1;
     const unsigned char *expected = hashes;
-    for (size_t i = 0; i < index; ++i) expected += hash_bytes(&entries[i]);
-    return verify(call, &entries[index], expected, data, 1);
+    for (size_t i = 0; i < index; ++i) expected += session_hash_bytes(entries[i].length);
+    return verify(call, &entries[index], expected, data, VERIFY_PLUGIN);
 }
 #endif
 
-int desktop_prepare(syscall_fn call) {
+static int prepare(syscall_fn call, enum verification mode) {
     uintptr_t bytes = (uintptr_t)hashes - (uintptr_t)entries;
     size_t count = bytes / sizeof *entries;
     if (bytes % sizeof *entries || count != info[1] || !info[0] || info[0] >= count ||
         (uintptr_t)end <= (uintptr_t)hashes) return -1;
     const unsigned char *expected = hashes;
-    unsigned char *data = malloc(CHUNK);
+    unsigned char *data = malloc(SESSION_PART);
     if (!data) return -1;
     size_t i = 0;
     for (; i < count; ++i) {
         const struct entry *entry = &entries[i];
-        if (!entry->length || entry->length > 32u << 20 || *entry->path != '/' ||
+        size_t size = session_hash_bytes(entry->length);
+        if (!size || *entry->path != '/' ||
             !memchr(entry->path, 0, sizeof entry->path)) break;
         if (i < info[0] && desktop_binding(info[0], i, entry->path, entry->mapped)) break;
-        size_t size = hash_bytes(entry);
-        if (size > (uintptr_t)end - (uintptr_t)expected || verify(call, entry, expected, data, 0)) break;
+        if (size > (uintptr_t)end - (uintptr_t)expected || verify(call, entry, expected, data, mode)) break;
         expected += size;
     }
     free(data);
@@ -118,6 +120,10 @@ int desktop_prepare(syscall_fn call) {
     return 0;
 }
 
+int desktop_prepare(syscall_fn call) {
+    return prepare(call, VERIFY_REMOTE);
+}
+
 static int run_desktop(linux_uname_fn identity, service_fn service, syscall_fn call, exercise_fn execute) {
     long fd = open_guest(call, "/tmp", DIRECTORY);
     if (fd < 0 || one(call, 57, fd)) return -1;
@@ -136,7 +142,8 @@ int desktop_root(linux_uname_fn identity, service_fn service, syscall_fn call, e
     if (saved < 0) return -1;
     int result = -1;
     if (!one(call, 51, (long)".")) {
-        if (!one(call, 49, (long)"/") && !desktop_prepare(call)) result = run_desktop(identity, service, call, execute);
+        if (!one(call, 49, (long)"/") && !prepare(call, VERIFY_LOCAL))
+            result = run_desktop(identity, service, call, execute);
         if (one(call, 50, saved) || one(call, 51, (long)".") || one(call, 49, (long)"/")) result = -1;
     }
     if (one(call, 57, saved)) result = -1;

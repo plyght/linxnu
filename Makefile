@@ -185,7 +185,7 @@ arm-inspect: build/ref-root.o
 	$(ARM_CC) $(INSPECT) build/ref-root.o -o build/ref-inspect
 mac-inspect:
 	$(MAC_CC) $(INSPECT) build/root.s -o build/inspect
-MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
+MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability
 linux-durability:
@@ -322,7 +322,7 @@ gpu-mac:
 	python3 -B tests/gpu.py metal build/draw.sha256 build/gles-metal
 
 THREADED_SH = -DLINXNU_THREADS -pthread macos/shell.c macos/address.c threads/runtime.c threads/entry.S
-BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/vfs.c macos/exchange.c $(MAC_VOLUME)
+BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c $(MAC_VOLUME)
 INSTALLED_IMAGE ?= build/desktop-roots/ext4.img
 INSTALLED_PROGRAMS ?=
 .PHONY: arm-installed mac-installed
@@ -525,7 +525,15 @@ mac-root-session: mac-winit-root mac-quickshell-root mac-weston-client
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img metal $(POND_TEST) build/root-winit build/root-qs build/weston-client; \
 	done
-.PHONY: arm-workstation mac-workstation
+.PHONY: arm-workstation mac-workstation arm-pty mac-pty
+arm-pty: arm-desktop-root
+	@set -e; for image in ext4 btrfs-16; do \
+		python3 -B tests/interactive.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
+	done
+mac-pty: mac-desktop-root
+	@set -e; for image in ext4 btrfs-16; do \
+		python3 -B tests/interactive.py build/desktop-roots/$$image.img build/desktop-root; \
+	done
 arm-workstation: arm-root-session arm-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
@@ -579,6 +587,16 @@ arm-desktop-root: build/ref-root.o desktop-root-files arm-inspect
 	python3 -B loader/installed.py --desktop --linux --runner "$(ARM_RUN)" --reader build/ref-inspect build/desktop-roots/ext4.img > build/ref-desktop-root.log
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
+
+.PHONY: claims-offline mac-claims
+quality: claims-offline
+claims-offline: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_ROOT macos/claims.c core/partition.c -o build/check-claims
+	python3 -B tests/claims.py --offline
+
+mac-claims: claims-offline
+	$(MAC_CC) -Wstrict-prototypes -Wformat=2 -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST macos/claims.c macos/attached.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/attached-claims
+	python3 -B tests/claims.py --run
 
 .PHONY: mac-attached
 mac-attached: mac-desktop-root

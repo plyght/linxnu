@@ -1,4 +1,6 @@
+import builtins
 import contextlib
+import errno
 import os
 import plistlib
 import re
@@ -16,6 +18,24 @@ from volumes import digest, table
 
 class Rejected(Exception):
     pass
+
+
+def diagnostic(exc):
+    cls = type(exc)
+    safe = (Rejected, plistlib.InvalidFileException, subprocess.TimeoutExpired, subprocess.CalledProcessError)
+    name = cls.__name__ if cls in safe or vars(builtins).get(cls.__name__) is cls else "Exception"
+    number = exc.errno if isinstance(exc, OSError) else None
+    if type(number) is not int or number not in errno.errorcode:
+        number = "none"
+    function, line = "main", 0
+    trace = exc.__traceback__
+    while trace:
+        code = trace.tb_frame.f_code
+        if os.path.basename(code.co_filename) in ("attached.py", "claims.py", "session.py",
+                                                 "shared_root.py", "volumes.py") and code.co_name.isidentifier():
+            function, line = code.co_name, trace.tb_lineno
+        trace = trace.tb_next
+    return f"type={name} errno={number} function={function} line={line}"
 
 
 def require(ok, reason):
@@ -128,7 +148,7 @@ def run():
                     for stage in ("protocol", "marker", "ancestry", "metadata", "mounts", "geometry", "identity"):
                         if f"Attachment rejected at {stage}\n".encode() in log:
                             raise Rejected("Read-only attachment rejected at " + stage) from None
-                    raise Rejected("Read-only attachment or root service failed") from None
+                    raise
                 errors.seek(0)
                 log = errors.read(1 << 20)
                 require(log.count(b" unmounted, ") == 1 and log.count(b" verified partition reads") == 1,
@@ -141,6 +161,13 @@ def run():
 
 
 def offline():
+    try:
+        raise BlockingIOError(errno.EAGAIN, "private", "/dev/disk7s2")
+    except BlockingIOError as exc:
+        expected = f"type=BlockingIOError errno={errno.EAGAIN} function=offline line={exc.__traceback__.tb_lineno}"
+        require(diagnostic(exc) == expected, "Unsafe attachment diagnostic")
+    require(diagnostic(type("private", (Exception,), {})("secret")) ==
+            "type=Exception errno=none function=main line=0", "Unsafe exception type exposed")
     names = ("/dev/disk7", "/dev/disk7s1", "/dev/disk7s2")
     path = Path("test.img")
 
@@ -189,7 +216,5 @@ if __name__ == "__main__":
             raise Rejected("Unexpected attached image test option")
     except Rejected as exc:
         sys.exit(str(exc))
-    except PermissionError:
-        sys.exit("Read-only attachment denied to this unprivileged runner")
-    except Exception:
-        sys.exit("Attached image test failed")
+    except Exception as exc:
+        sys.exit("Attached image test failed " + diagnostic(exc))

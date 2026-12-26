@@ -13,6 +13,9 @@ def check(log, cpu):
         raise ValueError("Missing Weston Metal transfer report")
     gpu, copies, verified, pools = map(int, reports[0])
     total = int(frames[0])
+    sync = re.findall(rb"Weston transfer sync (Metal shared event|glFinish)", log)
+    if sync != ([b"glFinish"] if cpu else [b"Metal shared event"]):
+        raise ValueError("Unexpected renderer synchronization")
     if total < 4 or gpu + copies != total or verified != pools:
         raise ValueError("Weston Metal transfer counts disagree")
     if cpu:

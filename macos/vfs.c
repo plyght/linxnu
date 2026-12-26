@@ -13,6 +13,8 @@
 enum { CWD = -100, DIRECTORY = 0200000, CLOEXEC_LINUX = 02000000 };
 struct peer {
     int channel, cwd, mask, handles[SESSION_MAX];
+    int graphical;
+    unsigned char digestible[SESSION_MAX];
     int received;
     size_t used, pending;
     struct packet *packet;
@@ -133,6 +135,7 @@ static long remember(struct peer *s, long fd) {
     for (int i = 0; i < SESSION_MAX; ++i) {
         if (s->handles[i]) continue;
         s->handles[i] = (int)fd + 1;
+        s->digestible[i] = 0;
         return i;
     }
     close_linux(fd);
@@ -156,7 +159,37 @@ static long replace_directory(struct peer *s, long fd) {
 
 #ifdef BUNDLE
 extern void digest(const unsigned char *, size_t, unsigned char *) __asm__("_linxnu_root_digest");
-enum { PART = 65536, DIGEST_BYTES = 32 };
+enum { PART = SESSION_PART, DIGEST_BYTES = SESSION_HASH };
+
+static long check_size(int fd, slot length) {
+    slot stat[16] = {0};
+    long rc = call(80, fd, (long)stat, 0, 0, 0);
+    if (rc) return rc;
+    if ((stat[2] & 0170000) != 0100000) return -13;
+    return stat[6] == length ? 0 : -8;
+}
+
+static long file_digests(int fd, struct packet *p, slot *out) {
+    slot length = p->arg[1], bytes = session_hash_bytes(length);
+    if (!bytes || bytes > SESSION_IO || p->size || p->arg[2] || p->arg[3] || p->arg[4]) return -22;
+    long rc = check_size(fd, length);
+    if (rc) return rc;
+    unsigned char *part = malloc(PART);
+    if (!part) return -12;
+    for (slot offset = 0; offset < length; offset += PART) {
+        slot n = length - offset < PART ? length - offset : PART;
+        long count = call(67, fd, (long)part, n, offset, 0);
+        if (count != (long)n) {
+            rc = count < 0 ? count : -8;
+            break;
+        }
+        digest(part, n, p->bytes + (offset / PART) * DIGEST_BYTES);
+    }
+    free(part);
+    if (!rc) rc = check_size(fd, length);
+    if (!rc) *out = bytes;
+    return rc;
+}
 #else
 enum { PART = SESSION_IO };
 #endif
@@ -272,6 +305,13 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     int fd = lookup(s, x);
     if (nr == 220) return replicate(s, passed);
     if (passed >= 0) return -22;
+#ifdef BUNDLE
+    if (nr == SESSION_DIGEST) {
+        if (fd < 0) return -9;
+        if (!s->graphical || !s->digestible[x]) return -13;
+        return file_digests(fd, p, out);
+    }
+#endif
     if (nr == 279) {
         if (x & ~3ul || !p->size || p->size > 250 || p->bytes[p->size - 1] ||
             strlen(name) + 1 != p->size) return -22;
@@ -330,7 +370,9 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (nr == 437) {
             if ((long)x != CWD || *name != '/' || (y != 04000 && y != DIRECTORY) || z != 5) return -22;
             slot how[] = {y, 0, z};
-            return remember(s, call(nr, CWD, path, (long)how, sizeof how, 0));
+            long token = remember(s, call(nr, CWD, path, (long)how, sizeof how, 0));
+            if (token >= 0 && y == 04000) s->digestible[token] = 1;
+            return token;
         }
         if (nr == 56) {
             if (y & ~(slot)(3 | 64 | 128 | 256 | 512 | 1024 | 2048 | 040000 |
@@ -456,6 +498,7 @@ static int serve_processes(int (*child)(int), const int *channels) {
     int count = channels ? DESKTOP_PEERS : 1;
     for (int i = 0; i < count; ++i) {
         peers[i].channel = channels ? channels[i] : pair[0];
+        peers[i].graphical = channels && i < 2;
         peers[i].mask = 0022;
         peers[i].cwd = (int)open_linux(CWD, ".", DIRECTORY, 0);
         if (peers[i].cwd < 0) {

@@ -1,0 +1,115 @@
+import os
+import re
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from session import client_env, command_stream, command_terminal, root_image, shared_root
+
+PROMPT = b"linxnu> "
+
+
+def require(value, reason):
+    if not value:
+        raise ValueError(reason)
+
+
+def exchange(terminal, keys, expected=PROMPT):
+    if keys:
+        require(terminal.write(keys) == len(keys), "Short private terminal write")
+    end = time.monotonic() + 20
+    data = bytearray()
+    while expected not in data:
+        ready = select.select([terminal], [], [], max(0, end - time.monotonic()))[0]
+        require(ready and len(data) < 65536, f"Missing {expected!r} after {data[-256:]!r}")
+        part = terminal.read(4096)
+        require(part, "Interactive Bash closed early")
+        data.extend(part)
+    return bytes(data)
+
+
+def refused(command, cwd, errors):
+    left, right = socket.socketpair()
+    with left, right:
+        args = [*command, "--command-pty", str(right.fileno())]
+        master, slave = os.openpty()
+        try:
+            before = termios.tcgetattr(slave)
+            for source, private in ((left, False), (slave, True)):
+                result = subprocess.run(args, cwd=cwd, pass_fds=[right.fileno()], env=client_env(),
+                                        stdin=source, stdout=source, stderr=errors, timeout=10,
+                                        start_new_session=private)
+                require(result.returncode == 64, "Accepted untrusted terminal setup")
+            require(termios.tcgetattr(slave) == before, "Changed an unrelated terminal")
+        finally:
+            os.close(master)
+            os.close(slave)
+
+
+def exercise(command, cwd, errors, image):
+    with shared_root(command, image, cwd, errors) as root, command_terminal(
+            command, root, cwd, errors) as (terminal, shell):
+        fd = terminal.fileno()
+        exchange(terminal, b"")
+        require(os.getsid(shell.pid) == os.getpgid(shell.pid) == shell.pid and
+                shell.pid != os.getsid(0) and not os.get_inheritable(fd), "Missing private PTY session")
+        require(os.tcgetpgrp(fd) == shell.pid, "Bash did not own the foreground")
+        mode = termios.tcgetattr(fd)
+        require(not mode[3] & (termios.ICANON | termios.ECHO), "Readline did not take over input")
+        output = exchange(terminal, b"[[ -t 0 && -t 1 && -t 2 ]] && echo version=$BASH_VERSION flags=$-\r")
+        require(re.search(rb"\nversion=5\.\S+ flags=\w*i\w*m\w*\r?\n", output), "No interactive Bash")
+        output = exchange(terminal, b"echo edted\x02\x02\x02i\x05\r")
+        require(b"\nedited\r\n" in output, "Bash line editing failed")
+        require(b"\nedited\r\n" in exchange(terminal, b"\x10\r"), "Bash history failed")
+        exchange(terminal, b"read -r -p 'ready> ' answer; echo got=$answer\r", b"\nready> ")
+        require(b"\ngot=a b\r\n" in exchange(terminal, b"a b\r"), "Interactive read failed")
+        exchange(terminal, b"tee\r", b"tee\r\n")
+        end = time.monotonic() + 20
+        while os.tcgetpgrp(fd) == shell.pid:
+            require(time.monotonic() < end, "Bash did not hand off the terminal")
+            time.sleep(0.005)
+        group = os.tcgetpgrp(fd)
+        require(group > 0 and group != shell.pid and os.getsid(group) == shell.pid and
+                os.getpgid(group) == group, "Linux utility lacks a private foreground group")
+        exchange(terminal, b"marker\r", b"marker\r\nmarker\r\n")
+        exchange(terminal, b"\x03")
+        require(os.tcgetpgrp(fd) == shell.pid, "Bash did not reclaim the terminal")
+        expected = f"\nstatus=130 shell={shell.pid}\r\n".encode()
+        require(expected in exchange(terminal, b"echo status=$? shell=$$\r"), "Unexpected SIGINT result")
+        require(b"\n42\r\n" in exchange(terminal, b"seq 42 42\r"), "Post-interrupt command failed")
+        terminal.write(b"exit 0\r")
+        require(shell.wait(timeout=20) == 0, "Interactive shell exit failed")
+        print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130")
+    with shared_root(command, image, cwd, errors) as root, command_stream(
+            command, root, cwd, errors) as (client, shell):
+        client.settimeout(20)
+        client.sendall(b"[[ ! -t 0 && ! -t 1 && ! -t 2 ]] && echo stream; exit 0\n")
+        with client.makefile("rb") as stream:
+            require(stream.read(100) == b"stream\n", "Socket command mode changed")
+        require(shell.wait(timeout=20) == 0, "Socket shell exit failed")
+
+
+def run(path, *args):
+    command = [*args[:-1], Path(args[-1]).resolve()]
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+        try:
+            refused(command, cwd, errors)
+            with root_image(path) as image:
+                exercise(command, cwd, errors, image)
+            require(not os.listdir(cwd), "Terminal wrote to the host directory")
+        finally:
+            errors.seek(0)
+            log = errors.read(16384)
+            sys.stderr.buffer.write(log)
+        require(log.count(b" unmounted, ") == 2, "Missing clean root unmount")
+    print("PASS terminal setup restrictions and original socket commands")
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]), *sys.argv[2:])

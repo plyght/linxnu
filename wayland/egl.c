@@ -694,8 +694,14 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
         if (!verify) return fail_frame();
         read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,verify);
     }
-    finish();
-    int ok = gl_error() == GL_NO_ERROR && lx_metal_transfer(dst,verify,w.width,w.height);
+    int sync = 0;
+#ifdef LINXNU_WESTON_CLIENT
+    sync = lx_metal_signal_pool(w.native,dst);
+    if (!w.frames && sync >= 0)
+        fprintf(stderr,"Weston transfer sync %s\n",sync ? "Metal shared event" : "glFinish");
+#endif
+    if (!sync) finish();
+    int ok = sync >= 0 && gl_error() == GL_NO_ERROR && lx_metal_transfer(dst,verify,w.width,w.height);
     free(verify);
     if (!ok) return fail_frame();
 #else

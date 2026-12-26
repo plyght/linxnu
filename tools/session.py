@@ -159,6 +159,31 @@ def command_stream(command, root, cwd, errors):
             raise RuntimeError(f"Linux command process exited with status {code}")
 
 
+@contextlib.contextmanager
+def command_terminal(command, root, cwd, errors):
+    client, server = socket.socketpair()
+    fd = root.shell.fileno()
+    with client, server, launch([*command, "--command-pty", str(fd)], cwd=cwd, env=client_env(),
+                                pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
+                                start_new_session=True) as shell:
+        root.shell.close()
+        server.close()
+        client.settimeout(30)
+        tag, files, flags, _ = socket.recv_fds(client, 1, 2)
+        if (tag != b"T" or len(files) != 1 or flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC) or
+                files[0] < 3 or not os.isatty(files[0])):
+            for item in files:
+                os.close(item)
+            raise ValueError("Missing private Linux terminal")
+        with os.fdopen(files[0], "r+b", buffering=0) as terminal:
+            os.set_inheritable(terminal.fileno(), False)
+            client.close()
+            yield terminal, shell
+        code = shell.wait(timeout=20)
+        if (code < 0 and code != -signal.SIGHUP) or code == 125:
+            raise RuntimeError(f"Linux interactive shell exited with status {code}")
+
+
 class Desktop:
     def __init__(self, channel, cwd, errors, image=None, root=None):
         self.channel = channel

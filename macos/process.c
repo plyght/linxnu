@@ -20,11 +20,12 @@
 #include <unistd.h>
 
 enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
-enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3 };
+enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3, TERMINAL = 4 };
 struct handle {
     int fd, local, cloexec;
 };
 static int channel;
+static pid_t terminal_session;
 static int suspended_parent = -1;
 static range_fn valid;
 static struct packet packet;
@@ -193,6 +194,7 @@ static long clone_process(const slot *r) {
     }
     pid_t pid = fork();
     if (!pid) {
+        if (terminal_session && signal(SIGINT, SIG_DFL) == SIG_ERR) _exit(125);
         if (suspended_parent >= 0) close(suspended_parent);
         if (barrier[0] >= 0) close(barrier[0]);
         suspended_parent = barrier[1];
@@ -217,14 +219,16 @@ static long clone_process(const slot *r) {
 }
 
 static long wait_for_child(const slot *r) {
-    if (r[3] || (r[2] & ~3ul)) return -22;
+    if (r[3] || (r[2] & ~(terminal_session ? 11ul : 3ul))) return -22;
     if (r[1] && !valid(r[1], sizeof(int), 1)) return -14;
     int status = 0;
     int options = (r[2] & 1 ? WNOHANG : 0) | (r[2] & 2 ? WUNTRACED : 0);
+    if (r[2] & 8) options |= WCONTINUED;
     pid_t pid = waitpid((int)r[0], &status, options);
     if (pid < 0) return error_code();
     if (pid > 0 && r[1]) {
-        int value = WIFEXITED(status) ? WEXITSTATUS(status) << 8 :
+        int value = WIFCONTINUED(status) ? 0xffff :
+                    WIFEXITED(status) ? WEXITSTATUS(status) << 8 :
                     WIFSIGNALED(status) ? WTERMSIG(status) : (WSTOPSIG(status) << 8) | 127;
         memcpy((void *)r[1], &value, sizeof value);
     }
@@ -381,7 +385,7 @@ static long local_transfer(struct handle h, int reading, unsigned char *data, si
         ssize_t result = reading ? read(h.fd, data, n) : write(h.fd, data, n);
         return result < 0 ? error_code() : result;
     }
-    if (h.local == EXTERNAL) {
+    if (h.local == EXTERNAL || h.local == TERMINAL) {
         ssize_t result = thread_stream(h.fd, reading, data, n);
         return result < 0 ? error_code() : result;
     }
@@ -518,7 +522,7 @@ long session_call(const slot *r) {
     slot nr = r[8], x = r[0], y = r[1], z = r[2];
 #ifdef LINXNU_THREADS
     if (thread_concurrent()) {
-        if (nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
+        if ((nr == 72 && terminal_session) || nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
         if (nr == 221) return -16;
     }
 #endif
@@ -534,6 +538,9 @@ long session_call(const slot *r) {
     case 36: case 37: case 38: case 276: return pair_call(r);
     case 88: return update_times(r);
     case 59: return new_pipe(x, y);
+    case 72:
+        if (!allocated(0) || files[0].local != TERMINAL) return -38;
+        return terminal_select(files[0].fd, r, valid);
     case 73: return wait_input(r);
     case 77: {
         if (!allocated(x) || !allocated(y)) return -9;
@@ -547,6 +554,7 @@ long session_call(const slot *r) {
     }
     case 96: case 172: case 178: return getpid();
     case 173: return getppid();
+    case 154: return terminal_session ? terminal_group(x, y, terminal_session) : -38;
     case 155: return x && x != (slot)getpid() ? -3 : getpgrp();
     case 133: return suspend_for_child(r);
     case 134: return child_signal(r);
@@ -607,7 +615,7 @@ long session_call(const slot *r) {
         }
         if (y != 3) return -22;
         break;
-    case 29: return -25;
+    case 29: return h.local == TERMINAL ? terminal_control(h.fd, y, z, valid, terminal_session) : -25;
     case 57: return release(x);
     case 61: case 63: case 64: case 67: case 68: return io(r);
     case 65: case 66: return vectors(r);
@@ -615,7 +623,8 @@ long session_call(const slot *r) {
         if (!valid(y, 128, 1)) return -14;
         if (!h.local) return receive(y, 128, rpc(nr, h.fd, 0, 0, 0));
         else {
-            slot fields[16] = {1, (slot)h.fd + 1, (1ul << 32) | 010600, 0, 0, 0, 0, 4096};
+            slot mode = h.local == TERMINAL ? 020600 : 010600;
+            slot fields[16] = {1, (slot)h.fd + 1, (1ul << 32) | mode, 0, 0, 0, 0, 4096};
             memcpy((void *)y, fields, sizeof fields);
             return 0;
         }
@@ -630,11 +639,14 @@ const struct launch *session_args(void) { return &next; }
 int session_begin(int fd, enum session_io io, range_fn check) {
     valid = check;
     channel = fd;
+    int terminal = io == SESSION_TERMINAL;
+    if (terminal && !terminal_start(0)) return -1;
+    terminal_session = terminal ? getpid() : 0;
     for (int i = 0; i < SESSION_MAX; ++i) files[i].fd = -1;
     for (int i = 0; i < 3; ++i) {
-        int copy = dup(io == SESSION_STREAM && i == 2 ? 1 : i);
+        int copy = dup((terminal || io == SESSION_STREAM) && i == 2 ? 1 : i);
         if (copy < 0) return -1;
-        files[i] = (struct handle){copy, EXTERNAL, 0};
+        files[i] = (struct handle){copy, terminal ? TERMINAL : EXTERNAL, 0};
     }
 #ifdef LINXNU_ROOT
     char runtime[64];
@@ -642,7 +654,10 @@ int session_begin(int fd, enum session_io io, range_fn check) {
     int n = snprintf(runtime, sizeof runtime, "XDG_RUNTIME_DIR=/run/user/%ld", uid);
     if (uid < 0 || n < 0 || n >= (int)sizeof runtime) return -1;
 #endif
-    return pack("/bin/sh", 0) || pack(io == SESSION_CONSOLE ? "-i" : "-s", 0) ||
+    return pack(terminal ? "/bin/bash" : "/bin/sh", 0) ||
+           (terminal && (pack("--noprofile", 0) || pack("--norc", 0))) ||
+           pack(terminal || io == SESSION_CONSOLE ? "-i" : "-s", 0) ||
+           (terminal && (pack("TERM=dumb", 1) || pack("HISTFILE=", 1))) ||
 #ifdef LINXNU_ROOT
            pack(runtime, 1) || pack("TMPDIR=/tmp", 1) ||
            pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||

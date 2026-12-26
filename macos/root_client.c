@@ -60,6 +60,20 @@ static long exchange(struct packet *p, long destination, slot length, int counte
     return rc;
 }
 
+long root_client_digests(slot token, slot length, unsigned char *data, size_t size) {
+    if (channel < 0 || token >= SESSION_MAX) return -9;
+    if (!size || size != session_hash_bytes(length)) return -22;
+    if (!data) return -14;
+    if (pthread_mutex_lock(&mutex)) return -5;
+    memset(&request, 0, offsetof(struct packet, bytes));
+    request.nr = SESSION_DIGEST;
+    request.arg[0] = token;
+    request.arg[1] = length;
+    long rc = exchange(&request, (long)data, size, 0);
+    pthread_mutex_unlock(&mutex);
+    return rc;
+}
+
 static long read_file(struct packet *p, const long *a) {
     if (a[2] < 0) return -22;
     slot done = 0, length = (slot)a[2];

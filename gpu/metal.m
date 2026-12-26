@@ -242,6 +242,17 @@ void lx_metal_unregister(void *pixels) {
     }
 }
 
+static unsigned transfer_slot(void *pixels) {
+    unsigned i = 0;
+    while (i < LX_SLOTS && transfer_pixels[i] != pixels) ++i;
+    return i;
+}
+
+int lx_metal_signal_pool(void *display, void *pixels) {
+    if (transfer_slot(pixels) == LX_SLOTS) return 0;
+    return lx_metal_fence(display,1);
+}
+
 static int export_frame(unsigned i, size_t width, size_t height) {
     @autoreleasepool {
         id<MTLTexture> source = textures[0];
@@ -250,6 +261,7 @@ static int export_frame(unsigned i, size_t width, size_t height) {
             source.device.registryID != transfer_queue.device.registryID ||
             !dest || dest.length < width*height*4) return 0;
         id<MTLCommandBuffer> command = [transfer_queue commandBuffer];
+        if (!lx_metal_wait(command,1)) return 0;
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
         if (!encoder) return 0;
         [encoder setComputePipelineState:transfer_pipeline];
@@ -271,8 +283,7 @@ int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, siz
     size_t stride = IOSurfaceGetBytesPerRow(output);
     if (stride < width*4 || stride > IOSurfaceGetAllocSize(output)/height) return 0;
 #ifdef LINXNU_WESTON_CLIENT
-    unsigned slot = 0;
-    while (slot < LX_SLOTS && transfer_pixels[slot] != pixels) ++slot;
+    unsigned slot = transfer_slot(pixels);
     if (slot < LX_SLOTS) {
         if (!export_frame(slot,width,height)) return 0;
         ++transferred;

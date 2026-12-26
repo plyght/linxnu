@@ -1,6 +1,9 @@
 import fcntl
 import os
 import re
+import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -8,7 +11,8 @@ from pathlib import Path
 
 from desktop_session import captures, dismiss
 from nested import send_input
-from session import command_stream, desktop, root_image, shared_root
+from niri_root import change
+from session import client_env, command_stream, desktop, root_image, shared_root
 from volumes import digest
 from winit import WIDTH, require
 
@@ -54,6 +58,28 @@ def locked(path):
         except BlockingIOError:
             return
     raise ValueError("A separate open acquired the session lock")
+
+
+def reject_changed(image, compositor, bash):
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as errors:
+        disk = Path(folder) / "changed.img"
+        image.seek(0)
+        with disk.open("xb") as target:
+            shutil.copyfileobj(image, target)
+        change(disk, "bin/niri")
+        before = digest(disk)
+        with root_image(disk) as altered, shared_root(bash, altered, folder, errors) as root:
+            host, controller = socket.socketpair()
+            with host, controller:
+                control, service = controller.fileno(), root.compositor.fileno()
+                result = subprocess.run([*compositor, "--session-fd", str(control), "--root-fd", str(service),
+                                         "--config", "config.kdl"], pass_fds=(control, service), env=client_env(),
+                                        cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
+        errors.seek(0)
+        require(result.returncode == 125 and not result.stdout and digest(disk) == before and
+                b"Linux graphical root verification failed at entry 0" in result.stderr and
+                errors.read(16384).count(b" unmounted, ") == 1, "Altered shared Niri executable accepted")
+        print("PASS changed Niri executable refused before shared desktop launch", flush=True)
 
 
 def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
@@ -120,6 +146,8 @@ def run(path, *args):
                 log = errors.read(1 << 20)
                 sys.stderr.buffer.write(log[:16384])
             locked(path)
+            if b"PASS ext4 unmounted," in log:
+                reject_changed(image, commands[0], commands[2])
         require(not os.listdir(cwd), "The host working directory changed")
         with path.open("rb") as independent:
             fcntl.flock(independent, fcntl.LOCK_EX | fcntl.LOCK_NB)
