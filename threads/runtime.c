@@ -147,14 +147,13 @@ void thread_interrupt_io(int fd) {
 
 int thread_poll(struct pollfd *fds, nfds_t count, int timeout) {
     if (!active || !timeout) return poll(fds, count, timeout);
-    enum { LIMIT = 256 };
-    if (count > LIMIT) {
+    if (count > THREAD_POLL_LIMIT) {
         errno = EINVAL;
         return -1;
     }
     int wake[2];
     if (pipe(wake)) return -1;
-    struct pollfd copy[LIMIT + 1];
+    struct pollfd copy[THREAD_POLL_LIMIT + 1];
     for (nfds_t i = 0; i < count; ++i) {
         fds[i].revents = 0;
         copy[i] = fds[i];

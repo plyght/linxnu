@@ -803,6 +803,18 @@ static long vectors(const slot *r) {
     return total;
 }
 
+struct pollfd session_pollfd(int fd, short events) {
+    struct pollfd p = {-1, events & (POLLIN | POLLOUT), 0};
+    if (fd < 0) return p;
+    if (!allocated(fd)) p.revents = POLLNVAL;
+    else if (files[fd].local) p.fd = files[fd].fd;
+    else if (files[fd].monitor) {
+        p.fd = files[fd].monitor - 1;
+        p.events &= POLLIN;
+    } else p.revents = p.events;
+    return p;
+}
+
 static long wait_input(const slot *r) {
     struct pollfd local[SESSION_MAX];
     struct entry { int fd; short events, ready; } entries[SESSION_MAX];
@@ -819,16 +831,8 @@ static long wait_input(const slot *r) {
     }
     if (count) memcpy(entries, (void *)r[0], count * sizeof *entries);
     for (slot i = 0; i < count; ++i) {
-        int fd = entries[i].fd;
-        short events = entries[i].events & 5;
-        entries[i].ready = 0;
-        local[i] = (struct pollfd){-1, events, 0};
-        if (fd < 0) continue;
-        if (!allocated(fd)) entries[i].ready = 32;
-        else if (files[fd].local) local[i].fd = files[fd].fd;
-        else if (files[fd].monitor)
-            local[i] = (struct pollfd){files[fd].monitor - 1, events & POLLIN, 0};
-        else entries[i].ready = events;
+        local[i] = session_pollfd(entries[i].fd, entries[i].events);
+        entries[i].ready = local[i].revents;
         if (entries[i].ready) ++ready;
     }
 #ifdef LINXNU_THREADS
@@ -838,7 +842,7 @@ static long wait_input(const slot *r) {
     if (poll(local, (nfds_t)count, ready ? 0 : delay) < 0) return error_code();
 #endif
     for (slot i = 0; i < count; ++i) {
-        if (!local[i].revents) continue;
+        if (local[i].fd < 0 || !local[i].revents) continue;
         entries[i].ready = local[i].revents & 61;
         if (entries[i].ready) ++ready;
     }

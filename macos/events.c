@@ -30,9 +30,9 @@
 typedef unsigned long word;
 enum {
 #ifdef LINXNU_DESKTOP_COMMANDS
-    FIRST = SESSION_MAX,
+    FIRST = SESSION_MAX, SESSION_POLLS = SESSION_MAX,
 #else
-    FIRST = 64,
+    FIRST = 64, SESSION_POLLS = 0,
 #endif
     COUNT = 192, LIMIT = FIRST + COUNT, WATCHES = 1024, VECTORS = 64,
     NB = 2048, CE = 524288, IN = 1, PRI = 2, OUT = 4, ERR = 8, HUP = 16, NVAL = 32, RDHUP = 8192,
@@ -84,7 +84,7 @@ struct linux_pollfd {
 };
 
 struct survey {
-    struct pollfd fds[COUNT + 2];
+    struct pollfd fds[SESSION_POLLS + COUNT + 2];
     nfds_t count;
     uint64_t until;
     uint32_t bits[COUNT];
@@ -109,6 +109,7 @@ struct signal_info {
 _Static_assert(sizeof(struct event) == 16 && sizeof(struct linux_pollfd) == 8 &&
                sizeof(struct iovec) == 16 && sizeof(struct signal_info) == 128,
                "AArch64 events");
+_Static_assert(SESSION_POLLS + COUNT + 2 <= THREAD_POLL_LIMIT, "Combined desktop and session wait");
 
 static struct slot slots[COUNT];
 static struct object objects[COUNT];
@@ -733,6 +734,14 @@ static short interests(uint32_t mask) {
     return result;
 }
 
+static nfds_t observe(struct survey *s, struct pollfd fd) {
+    nfds_t i = 0;
+    while (i < s->count && s->fds[i].fd != fd.fd) ++i;
+    if (i == s->count) s->fds[s->count++] = fd;
+    else s->fds[i].events |= fd.events;
+    return i;
+}
+
 static uint32_t host_ready(struct object *o, struct survey *s, uint32_t mask, uint32_t seen) {
     if (o->kind != DISPLAY && o->kind != PEER) mask &= ~RDHUP;
     short flags = interests(mask);
@@ -761,10 +770,7 @@ static uint32_t host_ready(struct object *o, struct survey *s, uint32_t mask, ui
     if (!(bits & (mask | ERR | HUP) & ~seen) && !(bits & (HUP | ERR))) {
         flags &= interests(mask & ~(seen & bits));
         fd.events = flags;
-        nfds_t i = 0;
-        while (i < s->count && s->fds[i].fd != o->handle) ++i;
-        if (i == s->count) s->fds[s->count++] = fd;
-        else s->fds[i].events |= flags;
+        observe(s, fd);
     }
     return bits;
 }
@@ -909,29 +915,51 @@ static int poll_many(const word *r, thread_range valid, long *result) {
         } else if (fd >= 0) low = 1;
     }
     if (!high && low) return 0;
+#ifndef LINXNU_DESKTOP_COMMANDS
     if (low) {
         *result = -95;
         return 1;
     }
+#endif
     uint64_t until;
     long rc = check_mask(valid, r[3], r[4]);
     if (!rc) rc = relative(valid, r[2], &until);
+    struct survey s = {0};
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (!rc && low) {
+        for (word i = 0; i < r[1]; ++i) {
+            int fd = pollset[i].fd;
+            if (fd < 0 || in_range(fd)) continue;
+            struct pollfd local = session_pollfd(fd, pollset[i].events);
+            pollset[i].revents = local.revents;
+            tokens[i] = local.fd < 0 ? LIMIT : observe(&s, local);
+        }
+        if (s.count && poll(s.fds, s.count, 0) < 0) rc = failure(errno);
+    }
+#endif
+    nfds_t sessions = s.count;
     while (!rc) {
         if (bytes && !valid(r[0], bytes, 1)) {
             rc = -14;
             break;
         }
         signal_pending();
-        struct survey s = {.until = until};
+        s.count = sessions;
+        s.until = until;
+        memset(s.scanned, 0, sizeof s.scanned);
         for (word i = 0; i < r[1]; ++i) {
             int fd = pollset[i].fd;
-            pollset[i].revents = 0;
-            if (fd < 0) continue;
-            struct object *o = lookup(fd);
-            uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
-            if (!o || slots[fd - FIRST].generation != tokens[i])
-                pollset[i].revents = NVAL;
-            else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
+            if (fd < 0) pollset[i].revents = 0;
+            else if (in_range(fd)) {
+                struct object *o = lookup(fd);
+                uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
+                if (!o || slots[fd - FIRST].generation != tokens[i])
+                    pollset[i].revents = NVAL;
+                else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
+            } else if (tokens[i] < sessions) {
+                short mask = (pollset[i].events & (IN | OUT)) | ERR | HUP | NVAL;
+                pollset[i].revents = s.fds[tokens[i]].revents & mask;
+            }
             if (pollset[i].revents) ++rc;
         }
         if (rc || until <= now(1)) {

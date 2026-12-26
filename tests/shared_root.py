@@ -6,6 +6,7 @@ import shutil
 import socket
 import statistics
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -343,11 +344,15 @@ def invalid_accounts(path, command, cwd):
     print("PASS malformed, missing and ambiguous Linux accounts refused")
 
 
-def test(path, command):
+def test(path, command, poll=False):
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
             with root_image(path) as image, shared_root(command, image, cwd, errors) as root:
+                if poll:
+                    fd = root.shell.fileno()
+                    subprocess.run(["build/test-mixed-poll", str(fd)], pass_fds=(fd,),
+                                   stdin=subprocess.DEVNULL, timeout=30, check=True)
                 exercise(root)
             account(path, command, cwd, errors)
             invalid_accounts(path, command, cwd)
@@ -361,4 +366,6 @@ def test(path, command):
 
 
 if __name__ == "__main__":
-    test(Path(sys.argv[1]), [*sys.argv[2:-1], Path(sys.argv[-1]).resolve()])
+    poll = sys.argv[1:2] == ["--poll"]
+    args = sys.argv[2 if poll else 1:]
+    test(Path(args[0]), [*args[1:-1], Path(args[-1]).resolve()], poll)

@@ -128,5 +128,6 @@ ssize_t session_receive(int, void *, size_t, int *, int);
 long session_watch(int, slot, int *);
 long session_exchange(int, struct packet *, int);
 int session_begin(int, enum session_io, range_fn, int);
+struct pollfd session_pollfd(int, short);
 long session_call(const slot *);
 const struct launch *session_args(void);

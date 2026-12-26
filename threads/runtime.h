@@ -21,6 +21,11 @@ void thread_exec_mask(unsigned long *, int);
 #include <sys/types.h>
 
 enum thread_resource { THREAD_MEMINFO, THREAD_UPTIME, THREAD_RESOURCES };
+#ifdef LINXNU_DESKTOP_COMMANDS
+enum { THREAD_POLL_LIMIT = 512 };
+#else
+enum { THREAD_POLL_LIMIT = 256 };
+#endif
 int thread_resource_read(enum thread_resource, char *, size_t);
 void thread_interrupt_io(int);
 long thread_interrupt_handler(int, unsigned long);

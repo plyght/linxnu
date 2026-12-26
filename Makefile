@@ -650,17 +650,17 @@ arm-terminal-ui: arm-workstation arm-pty
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_terminal.py build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root
 mac-terminal-ui: mac-workstation mac-pty
 	python3 -B tests/desktop_terminal.py build/desktop-roots/ext4.img build/root-winit build/root-qs build/desktop-root
-arm-workstation: arm-root-session arm-desktop-root arm-bus
+arm-workstation: arm-root-session arm-desktop-root arm-bus check-mixed-poll
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/command_bus.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root build/dbus-daemon build/gdbus; \
-		python3 -B tests/shared_root.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
+		python3 -B tests/shared_root.py --poll build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
 		python3 -B tests/selection.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root build/ref-inspect; \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
-mac-workstation: mac-root-session mac-desktop-root mac-bus
+mac-workstation: mac-root-session mac-desktop-root mac-bus check-mixed-poll
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/command_bus.py build/desktop-roots/$$image.img build/desktop-root build/dbus-daemon build/gdbus; \
-		python3 -B tests/shared_root.py build/desktop-roots/$$image.img build/desktop-root; \
+		python3 -B tests/shared_root.py --poll build/desktop-roots/$$image.img build/desktop-root; \
 		python3 -B tests/selection.py build/desktop-roots/$$image.img build/desktop-root build/inspect; \
 		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
