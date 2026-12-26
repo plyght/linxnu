@@ -1,4 +1,5 @@
 import os
+import socket
 import struct
 import sys
 import tempfile
@@ -6,11 +7,11 @@ import time
 from pathlib import Path
 
 from desktop_commands import KEYS, WIDTH, captures, dismiss, locked, require, send_input, type_line
-from applications import fork_connection
+from applications import TERMINAL, fork_connection
 from launch import desktop_clients
 from private_bus import session_bus
 from quickshell import LAYER
-from session import desktop, root_image, session_owner, shared_root
+from session import command_stream, desktop, root_image, session_owner, shared_root
 from shared_root import CWD, HEADER, REPLY, read
 from volumes import digest
 
@@ -63,6 +64,45 @@ def wait_for_output(peer, name, shell):
     raise ValueError(f"Foot command produced no output in /tmp/{name.decode()}")
 
 
+def scroll(session, root, bus, cwd, errors, bash, qs, stream):
+    output = session.request("Outputs")["Outputs"]["winit"]
+    mode = output["modes"][output["current_mode"]]
+    require((mode["width"], mode["height"]) == (1024, 768), "Expected the fixed terminal test output")
+    prefix = TERMINAL.replace(b"max-shm-pool-size-mb=0 ", b"max-shm-pool-size-mb=32 ")
+    require(prefix != TERMINAL, "Expected the adaptive terminal options")
+    command = (prefix + b"/usr/bin/bash --noprofile --norc -c 'read -r || exit 1; "
+               b'printf "\\n%.0s" {1..85}; printf "\\033[48;2;0;255;0m%45s\\033[m\\n" x; '
+               b"for i in 1 2 3 4; do read -r || exit 2; done'\n")
+    with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell):
+        client.sendall(command)
+        client.shutdown(socket.SHUT_WR)
+        focused(session, qs, shell, "foot", 1)
+        stripe = bytes.fromhex("00ff00ff") * 100
+        for step in range(4):
+            type_line(session.seat, "")
+            deadline = time.monotonic() + 45
+            for frame in stream:
+                require(time.monotonic() < deadline and shell.poll() is None, "Foot did not scroll one row")
+                start = frame.find(stripe, 96 * WIDTH * 4) // (WIDTH * 4)
+                if start < 0 or frame.count(bytes.fromhex("242424ff")) < 240000:
+                    continue
+                rows = frame.rfind(stripe) // (WIDTH * 4) - start + 1
+                if step == 0:
+                    if rows < 10:
+                        continue
+                    origin, height = start, rows
+                if start == origin - step * height and rows == height:
+                    break
+        type_line(session.seat, "")
+        require(shell.wait(timeout=40) == 0, "Scrolling terminal failed")
+        client.settimeout(10)
+        with client.makefile("rb") as stream:
+            log = stream.read(16384)
+        require(b"FALLOC_FL_PUNCH_HOLE" not in log and b"failed to trim SHM" not in log,
+                "Foot could not discard shared pages")
+        print(f"PASS Foot scrolled three {height}-pixel rows using a 32 MiB pool", flush=True)
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, writer=None):
     user = "linxnu" if writer else None
     with shared_root(writer or bash, image, cwd, errors, user=user) as root, session_bus(
@@ -110,6 +150,9 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, wri
             require(shell.wait(timeout=40) == 0, "Foot did not exit cleanly")
             require(niri.poll() is None and qs.poll() is None, "Terminal exit stopped the desktop")
             print("PASS Foot saved text in Mg, checked files, Niri and D-Bus, opened a Wayland window, regained focus and exited")
+            if not writer:
+                observer.setblocking(True)
+                scroll(session, root._replace(shell=observer), bus, cwd, errors, bash, qs, stream)
 
 
 def run(path, *args):
