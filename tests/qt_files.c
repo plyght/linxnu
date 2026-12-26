@@ -68,7 +68,7 @@ static int assets(void) {
 #ifdef LINXNU_POND
     const char *calendar = "/etc/xdg/quickshell/calendar";
     const char *notifications = "/etc/xdg/quickshell/notifications";
-    if (entries(dir, "Workspaces.qml") || entries(dir, "NiriMsg.qml") || entries(dir, "Card.qml") ||
+    if (entries(dir, "LICENSE") || entries(dir, "Workspaces.qml") || entries(dir, "NiriMsg.qml") || entries(dir, "Card.qml") ||
         entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
         entries(dir, "PondDesktop.qml") || entries(dir, "NiriEvents.qml") || entries(calendar, "Clock.qml") ||
         entries("/etc/xdg/quickshell/wallpaper/daylight", "Sky.qml") ||
