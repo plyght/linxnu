@@ -1023,6 +1023,65 @@ static int gl_extension(const char *name) {
 #if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
 static PFNGLSHADERSOURCEPROC native_shader;
 
+#ifdef LINXNU_WINIT
+static PFNGLTEXPARAMETERIPROC native_parameter;
+static EGLContext resize_context;
+
+static int native_border(void) {
+    const char *version = (const char *)gl_string(GL_VERSION);
+    return (version && !strncmp(version,"OpenGL ES 3.2",13)) ||
+           gl_extension("GL_EXT_texture_border_clamp") || gl_extension("GL_OES_texture_border_clamp");
+}
+
+static void texture_parameter(GLenum target, GLenum pname, GLint value) {
+    if (value == 0x812d && target == GL_TEXTURE_2D &&
+        (pname == GL_TEXTURE_WRAP_S || pname == GL_TEXTURE_WRAP_T) &&
+        resize_context && get_context() == resize_context) value = GL_CLAMP_TO_EDGE;
+    native_parameter(target,pname,value);
+}
+
+static int resize_shader(GLuint shader, const char *source, GLint length) {
+    static const char main_function[] = "vec4 resize_color(vec3 coords_curr_geo, vec3 size_curr_geo)";
+    static const char previous[] = "texture2D(niri_tex_prev, coords_tex_prev.st)";
+    static const char next[] = "texture2D(niri_tex_next, coords_tex_next.st)";
+    static const char weights[] =
+        "float lx_border(vec2 uv, mat3 tex, mat3 geo) {\n"
+        "    vec2 span = vec2(tex[0][0]*geo[0][0], tex[1][1]*geo[1][1]);\n"
+        "    vec2 pixels = niri_curr_geo_size * niri_scale / span;\n"
+        "    vec2 edge = clamp(min(uv, 1.0 - uv) * pixels + 0.5, 0.0, 1.0);\n"
+        "    return edge.x * edge.y;\n"
+        "}\n";
+    static const char before[] =
+        " * lx_border(coords_tex_prev.st, niri_geo_to_tex_prev, niri_curr_geo_to_prev_geo)";
+    static const char after[] =
+        " * lx_border(coords_tex_next.st, niri_geo_to_tex_next, niri_curr_geo_to_next_geo)";
+    if (length <= 0 || length > 65536 || !native_parameter) return 0;
+    char *copy = malloc((size_t)length + 1);
+    if (!copy) return 0;
+    memcpy(copy,source,(size_t)length);
+    copy[length] = 0;
+    const char *function = strstr(copy,main_function);
+    const char *a = function ? strstr(function,previous) : NULL;
+    const char *b = a ? strstr(a,next) : NULL;
+    int valid = b && strstr(copy,"uniform vec2 niri_curr_geo_size;") &&
+                strstr(copy,"uniform float niri_scale;") &&
+                strstr(copy,"uniform mat3 niri_curr_geo_to_prev_geo;") &&
+                strstr(copy,"uniform mat3 niri_curr_geo_to_next_geo;");
+    if (valid) {
+        a += sizeof previous - 1;
+        b += sizeof next - 1;
+        const GLchar *parts[] = {copy,weights,function,before,a,after,b};
+        const GLint sizes[] = {(GLint)(function-copy),sizeof weights-1,(GLint)(a-function),sizeof before-1,
+                               (GLint)(b-a),sizeof after-1,(GLint)(copy+length-b)};
+        native_shader(shader,7,parts,sizes);
+        if (!resize_context) fprintf(stderr,"Niri resize shader using transparent texture borders\n");
+        resize_context = get_context();
+    }
+    free(copy);
+    return valid;
+}
+#endif
+
 static void shader_source(GLuint shader, GLsizei count, const GLchar *const *source, const GLint *length) {
     static const char prefix[] = "#version 100\n\n#define EXTERNAL\n";
     static const char debug[] = "#define DEBUG_FLAGS\n";
@@ -1043,6 +1102,11 @@ static void shader_source(GLuint shader, GLsizei count, const GLchar *const *sou
             return;
         }
     }
+#ifdef LINXNU_WINIT
+    if (count == 1 && source && *source && length && *length >= 13 &&
+        !memcmp(*source,"#version 100\n",13) && !native_border() &&
+        resize_shader(shader,*source,*length)) return;
+#endif
     native_shader(shader,count,source,length);
 }
 #endif
@@ -1191,6 +1255,7 @@ static void delete_textures(GLsizei count, const GLuint *names) {
 
 void *lx_egl_resolve(const char *name) {
 #ifdef LINXNU_WINIT
+    if (name && !strcmp(name,"glTexParameteri") && native_parameter) return texture_parameter;
 #ifdef __APPLE__
     if (uploads && !strcmp(name,"glGetError")) return upload_error;
 #endif
@@ -1304,6 +1369,8 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     get_integer = dlsym(lib.gles,"glGetIntegerv");
 #endif
 #ifdef LINXNU_WINIT
+    native_parameter = dlsym(lib.gles,"glTexParameteri");
+    resize_context = EGL_NO_CONTEXT;
     const char *mode = getenv("LINXNU_METAL_UPLOAD");
     const char *forced = getenv("LINXNU_METAL_SHM");
     if (mode && (required || measure) && (!forced || strcmp(forced,"cpu"))) {

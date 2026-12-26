@@ -709,6 +709,8 @@ mac-egl-commands: mac-workstation
 arm-egl-callbacks: | build
 	$(filter-out -static,$(ARM_CC)) -DLINXNU_CLIENT_EGL -DWAYLAND_EGL -DPACKAGED_WAYLAND -ffunction-sections -fdata-sections -Wl,--gc-sections tests/egl_callbacks.c -l:libwayland-client.so.0 -ldl -o build/test-egl-callbacks
 	$(WINIT_RUN) $(abspath build/test-egl-callbacks)
+	$(filter-out -static,$(ARM_CC)) -DLINXNU_WINIT -DWAYLAND_EGL -DPACKAGED_WAYLAND -ffunction-sections -fdata-sections -Wl,--gc-sections tests/border.c -lEGL -lGLESv2 -ldl -o build/test-border
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 $(WINIT_RUN) $(abspath build/test-border)
 arm-combined-egl: arm-egl-callbacks arm-egl-commands arm-quickshell-egl-root
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/metal_desktop.py $(WINIT_RUN)
 mac-metal-buffers: mac-egl-commands mac-quickshell-egl-root
