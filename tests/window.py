@@ -14,16 +14,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from session import desktop, endpoints
 
 
-def pacing_report(log, submitted, shown, idle, timeouts):
+def delivery_report(log, submitted, eager):
+    rows = re.findall(rb"^Metal hidden frames (\d+), cancelled before submission (\d+), suspended link waits (\d+)$",
+                      log, re.MULTILINE)
+    require(len(rows) == 1, "Missing hidden frame accounting")
+    hidden, skipped, suspended = map(int, rows[0])
+    rows = re.findall(rb"^Metal handoff commits (\d+), retried on link (\d+), closing without link (\d+)$",
+                      log, re.MULTILINE)
+    if eager:
+        require(len(rows) == 1, "Missing eager Metal report")
+        commits, retries, cancelled = map(int, rows[0])
+        require(commits and commits + retries == submitted and suspended + cancelled <= commits,
+                "Inconsistent eager Metal submissions")
+    else:
+        require(not rows and not suspended, "Unexpected eager Metal submissions")
+        cancelled = 0
+    require(skipped + cancelled <= 1, "Multiple frame cancellations on close")
+    return hidden + skipped, suspended + cancelled
+
+
+def pacing_report(log, submitted, shown, idle, timeouts, bypassed):
     rows = re.findall(rb"^Pacing display links (\d+), sampled (\d+), changed (\d+), held (\d+), unknown (\d+)$",
                       log, re.MULTILINE)
     require(len(rows) == 1, "Missing display link counts")
     ticks, sampled, changed, held, unknown = map(int, rows[0])
-    require(ticks == submitted + idle + timeouts and changed + held + unknown == sampled == min(ticks, 512),
+    require(ticks + bypassed == submitted + idle + timeouts and changed + held + unknown == sampled == min(ticks, 512),
             "Inconsistent display link counts")
     require(changed <= max(0, shown-1) and (shown or not held), "No presented drawable for link samples")
     retained = min(submitted, 512)
     for name, lower, upper in ((b"link intervals", changed + held, min(ticks, 512)-1),
+                               (b"callback intervals", 1, min(ticks, 512)-1),
                                (b"Linux handoff intervals", 1, min(submitted, 512)-1),
                                (b"handoff to encoding", retained, retained),
                                (b"handoff to command completion", retained, retained),
@@ -49,7 +69,10 @@ def metal_report(log, eager, timing):
         rb"^PASS AppKit completed (\d+) Metal commands at (\d+)x(\d+) and (\d+)x(\d+), resized at command (\d+)$")
     require(min(w, h, rw, rh) > 0 and (w, h) != (rw, rh) and resized > 1 and completed == resized + 24,
             "Missing successful commands at both window sizes or incomplete cursor sequence")
-    require(f"Niri display server=0 frames={completed}\n".encode() in log, "Niri and Metal frame counts differ")
+    hidden, bypassed = delivery_report(log, completed, eager)
+    require(f"Niri display server=0 frames={completed + hidden}\n".encode() in log, "Niri and Metal frame counts differ")
+    if not timing:
+        require(hidden > 0, "Missing hidden-window test")
     submitted, shown, dropped, pending, idle, timeouts = fields(
         rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks (\d+), no drawable (\d+)$")
     rows = re.findall(rb"^Metal drawable (\d+) (?:presented ([1-9]\d*) us|(dropped|unreported))$", log, re.MULTILINE)
@@ -59,14 +82,8 @@ def metal_report(log, eager, timing):
     require((shown, dropped, pending) == (sum(map(bool, stamps)), sum(row[2] == b"dropped" for row in rows),
                                           sum(row[2] == b"unreported" for row in rows)),
             "Drawable counts disagree with presentation timestamps")
-    if eager:
-        commits, retries, cancelled = fields(
-            rb"^Metal handoff commits (\d+), retried on link (\d+), closing without link (\d+)$")
-        require(commits and commits + retries == submitted and not cancelled, "Missing eager Metal submissions")
-    else:
-        require(b"Metal handoff commits " not in log, "Unexpected eager Metal submissions")
     if timing:
-        pacing_report(log, submitted, shown, idle, timeouts)
+        pacing_report(log, submitted, shown, idle, timeouts, bypassed)
     else:
         require(b"Pacing display links" not in log, "Unexpected display link sampling")
     gaps = sorted(b-a for a, b in zip(stamps[resized-1:], stamps[resized:]) if 0 < a < b)
@@ -82,14 +99,19 @@ def metal_report(log, eager, timing):
 
 def appkit(executable, eager, timing):
     command = [executable, "--window-check", "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
-    env = dict(os.environ, LINXNU_PACING=str(int(timing)), LINXNU_EAGER_PRESENT=str(int(eager)))
+    env = dict(os.environ, LINXNU_PACING=str(int(timing)))
+    if eager is None:
+        env.pop("LINXNU_EAGER_PRESENT", None)
+    else:
+        env["LINXNU_EAGER_PRESENT"] = str(int(eager))
     with tempfile.TemporaryDirectory() as work:
         result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70, env=env)
     sys.stderr.buffer.write(result.stderr[:16384])
     require(result.returncode == 0 and not result.stdout, f"AppKit window failed with status {result.returncode}")
     require(b"ANGLE Metal Renderer" in result.stderr, "Missing ANGLE Metal renderer")
-    metal_report(result.stderr, eager, timing)
-    print(f"PASS AppKit rendered two sizes without exporting frames, eager={eager}, timing={timing}", flush=True)
+    metal_report(result.stderr, eager is not False, timing)
+    mode = "default" if eager is None else str(eager)
+    print(f"PASS AppKit rendered two sizes without exporting frames, eager={mode}, timing={timing}", flush=True)
 
 
 def frame(frames, niri, offset, expected):
@@ -188,4 +210,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "metal":
         appkit(binary, False, True)
         appkit(binary, True, True)
-        appkit(binary, True, False)
+        appkit(binary, False, False)
+        appkit(binary, None, False)

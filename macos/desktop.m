@@ -217,6 +217,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     LXSeat *_view;
     CAMetalLayer *_layer;
     CADisplayLink *_link;
+    id<MTLCommandQueue> _queue;
     LXProjector *_projector;
     LXMetrics *_metrics;
     dispatch_semaphore_t _released;
@@ -228,6 +229,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
     BOOL _verifyDrawable, _verified, _entered;
     BOOL _pacing, _eager, _matched, _cancelledTick;
+    BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
     char _reportedScale;
     int _reply, _argc, _notice;
@@ -237,6 +239,9 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
 - (instancetype)initWithArguments:(int)argc values:(char **)argv;
 - (int)submit:(const struct lx_frame *)frame;
 - (void)encodeOnHandoff:(BOOL)early;
+- (void)complete:(unsigned)event;
+- (void)commit:(id<MTLCommandBuffer>)command drawable:(id<CAMetalDrawable>)drawable;
+- (void)updateVisibility;
 @end
 
 static int present(void *context, const struct lx_frame *frame) {
@@ -253,7 +258,7 @@ static int present(void *context, const struct lx_frame *frame) {
     const char *pacing = getenv("LINXNU_PACING");
     _pacing = pacing && !strcmp(pacing,"1");
     const char *eager = getenv("LINXNU_EAGER_PRESENT");
-    _eager = eager && !strcmp(eager,"1");
+    _eager = !eager || !strcmp(eager,"1");
     _fullscreen = !strcmp(argv[1],"--fullscreen");
     _check = !strcmp(argv[1],"--window-check");
     _verifyDrawable = argc >= 3 && !strcmp(argv[2],"--verify-drawable");
@@ -276,8 +281,11 @@ static int present(void *context, const struct lx_frame *frame) {
 }
 - (void)finish:(int)status {
     [_link invalidate];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     if (_eager) fprintf(stderr,"Metal handoff commits %llu, retried on link %llu, closing without link %d\n",
-                        _delivery.eager,_delivery.retries,_cancelledTick);
+                        _delivery.eager,_delivery.linked,_cancelledTick);
+    fprintf(stderr,"Metal hidden frames %llu, cancelled before submission %llu, suspended link waits %llu\n",
+            _delivery.hidden,_delivery.cancelled,_delivery.bypassed);
     [_view disconnect];
     if (_notice >= 0) { close(_notice); _notice = -1; }
     _status = status;
@@ -303,7 +311,7 @@ static int present(void *context, const struct lx_frame *frame) {
     return YES;
 }
 - (void)resize {
-    if (!_layer || _closing) return;
+    if (!_layer || _closing || _suspended || (_running && ![_window isVisible])) return;
     NSSize size = [_view convertRectToBacking:_view.bounds].size;
     if (size.width < 1 || size.height < 1) return;
     double factor = MIN(1,MIN(8192/MAX(size.width,size.height),sqrt((double)(1u<<25)/(size.width*size.height))));
@@ -317,7 +325,25 @@ static int present(void *context, const struct lx_frame *frame) {
 - (void)windowDidChangeScreen:(NSNotification *)notification {
     [self refresh];
     [self resize];
+    [self updateVisibility];
 }
+- (void)applicationDidChangeScreenParameters:(NSNotification *)notification {
+    [self refresh];
+    [self resize];
+    [self updateVisibility];
+}
+- (void)screenPowerChanged:(NSNotification *)notification {
+    BOOL asleep = [notification.name isEqualToString:NSWorkspaceScreensDidSleepNotification];
+    dispatch_async(dispatch_get_main_queue(),^{
+        self->_asleep = asleep;
+        [self updateVisibility];
+    });
+}
+- (void)windowDidMiniaturize:(NSNotification *)notification { [self updateVisibility]; }
+- (void)windowDidDeminiaturize:(NSNotification *)notification { [self updateVisibility]; }
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification { [self updateVisibility]; }
+- (void)applicationDidHide:(NSNotification *)notification { [self updateVisibility]; }
+- (void)applicationDidUnhide:(NSNotification *)notification { [self updateVisibility]; }
 - (void)windowDidResize:(NSNotification *)notification { [self resize]; }
 - (void)windowDidEndLiveResize:(NSNotification *)notification { [self resize]; }
 - (void)windowDidChangeBackingProperties:(NSNotification *)notification { [self resize]; }
@@ -333,13 +359,58 @@ static int present(void *context, const struct lx_frame *frame) {
     _reply = result;
     dispatch_semaphore_signal(_released);
 }
+- (void)retirePending {
+    if (!_pending.image || !lx_delivery_retire(&_delivery,_closing)) return;
+    uint32_t image = _pending.image;
+    _pending.image = 0;
+    id<MTLCommandBuffer> command = [_queue commandBuffer];
+    if (!command || !lx_metal_wait(command,image)) {
+        _delivery.waiting = 0;
+        [self releaseImage:-1];
+        return;
+    }
+    [self commit:command drawable:nil];
+}
+- (void)deferHidden {
+    if (_deferred || !_pending.image) return;
+    _deferred = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        self->_deferred = NO;
+        [self updateVisibility];
+        if (self->_suspended && self->_running && !self->_closing) [self retirePending];
+    });
+}
+- (void)updateVisibility {
+    if (!_running || _closing) return;
+    BOOL hidden = _asleep || [NSApp isHidden] || ![_window isVisible] || [_window isMiniaturized] || !_window.screen ||
+                  !(_window.occlusionState & NSWindowOcclusionStateVisible);
+    if (hidden == _suspended) return;
+    _suspended = hidden;
+    if (hidden) {
+        _link.paused = YES;
+        if (lx_delivery_suspend(&_delivery)) [self complete:LX_WAIT_LINK];
+        [self deferHidden];
+    } else {
+        [self refresh];
+        [self resize];
+        if (!_check && !_closing && [_window isKeyWindow]) [_view focus];
+        if (!_closing && (_pending.image || _pacing)) _link.paused = NO;
+    }
+}
 - (int)submit:(const struct lx_frame *)image {
     double handoff = _pacing ? CACurrentMediaTime() : 0;
     struct lx_frame frame = *image;
     dispatch_async(dispatch_get_main_queue(),^{
-        if (self->_closing) { [self releaseImage:1]; return; }
+        [self updateVisibility];
         self->_pending = frame;
+        if (self->_closing) { [self retirePending]; return; }
         self->_handoff = handoff;
+        if (self->_check && !self->_pacing && self->_resized && !self->_didHide) {
+            self->_didHide = YES;
+            [self->_window orderOut:nil];
+            [self updateVisibility];
+        }
+        if (self->_suspended) { [self deferHidden]; return; }
         if (self->_link.paused) self->_link.paused = NO;
         if (self->_eager) [self encodeOnHandoff:YES];
     });
@@ -401,10 +472,16 @@ static int present(void *context, const struct lx_frame *frame) {
 }
 - (void)complete:(unsigned)event {
     if (!lx_delivery_finish(&_delivery,event)) return;
-    if (_check && !_closing) [self checkCompletedSize:_view.viewport matched:_matched];
-    else [self releaseImage:_closing];
+    if (_check && !_closing) {
+        if (!_delivery.offscreen) { [self checkCompletedSize:_view.viewport matched:_matched]; return; }
+        if (![_window isVisible]) [_window makeKeyAndOrderFront:nil];
+        [self updateVisibility];
+        [_view send:LX_ABSOLUTE code:73 value:93];
+    }
+    [self releaseImage:_closing];
 }
 - (void)tick:(CADisplayLink *)link {
+    if (_suspended || _closing) return;
     if (_pacing) [_metrics displayLink:link.timestamp];
     if (_delivery.waiting & LX_WAIT_LINK) {
         if (!_pacing) link.paused = YES;
@@ -439,6 +516,9 @@ static int present(void *context, const struct lx_frame *frame) {
     CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
     _view.viewport = size;
     _matched = _check && size.width == drawable.texture.width && size.height == drawable.texture.height;
+    [self commit:command drawable:drawable];
+}
+- (void)commit:(id<MTLCommandBuffer>)command drawable:(id<CAMetalDrawable>)drawable {
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         BOOL ok = finished.status == MTLCommandBufferStatusCompleted;
         dispatch_async(dispatch_get_main_queue(),^{
@@ -449,7 +529,7 @@ static int present(void *context, const struct lx_frame *frame) {
             } else [self complete:LX_WAIT_METAL];
         });
     }];
-    [command presentDrawable:drawable];
+    if (drawable) [command presentDrawable:drawable];
     [command commit];
 }
 - (void)closeSession {
@@ -457,8 +537,7 @@ static int present(void *context, const struct lx_frame *frame) {
     _closing = YES;
     [_view blur];
     if (_pending.image) {
-        _pending.image = 0;
-        [self releaseImage:1];
+        [self retirePending];
     } else if (_delivery.waiting) {
         _cancelledTick = !!(_delivery.waiting & LX_WAIT_LINK);
         [self complete:LX_WAIT_LINK];
@@ -532,8 +611,8 @@ static int present(void *context, const struct lx_frame *frame) {
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    id<MTLCommandQueue> queue = [device newCommandQueue];
-    if (queue) _projector = [[LXProjector alloc] initWithQueue:queue];
+    _queue = [device newCommandQueue];
+    if (_queue) _projector = [[LXProjector alloc] initWithQueue:_queue];
     if (!_projector) { [self finish:1]; return; }
     NSRect rect = _check ? NSMakeRect(0,0,640,480) : NSMakeRect(0,0,1024,704);
     _window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|
@@ -566,6 +645,9 @@ static int present(void *context, const struct lx_frame *frame) {
     if (!_link) { [self finish:1]; return; }
     _link.paused = YES;
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+    [center addObserver:self selector:@selector(screenPowerChanged:) name:NSWorkspaceScreensDidSleepNotification object:nil];
+    [center addObserver:self selector:@selector(screenPowerChanged:) name:NSWorkspaceScreensDidWakeNotification object:nil];
     [self resize];
     [self start];
 }

@@ -9,6 +9,7 @@ static void cadence(void) {
     struct lx_pacing p = {
         .ticks = 8,
         .links = {0,8000,16000,24000,32000,40000,48000,56000},
+        .callbacks = {1000,9100,17200,25300,33400,41500,49600,57700},
         .handoffs = {1000,20000,24000,40000},
         .encoded = {3000,21000,25000,44000},
         .completed = {5000,23000,27000,46000},
@@ -28,6 +29,7 @@ static void cadence(void) {
     assert(!strcmp(result,
         "Pacing display links 8, sampled 8, changed 2, held 4, unknown 2\n"
         "Pacing link intervals 6 samples, p50 8000 us, p95 8000 us, p99 8000 us, longest 8000 us\n"
+        "Pacing callback intervals 7 samples, p50 8100 us, p95 8100 us, p99 8100 us, longest 8100 us\n"
         "Pacing Linux handoff intervals 3 samples, p50 16000 us, p95 19000 us, p99 19000 us, longest 19000 us\n"
         "Pacing handoff to encoding 4 samples, p50 1000 us, p95 4000 us, p99 4000 us, longest 4000 us\n"
         "Pacing handoff to command completion 4 samples, p50 3000 us, p95 6000 us, p99 6000 us, longest 6000 us\n"
@@ -49,6 +51,7 @@ static void missing(void) {
     struct lx_pacing_report r;
     lx_pacing_measure(&p,shown,5,&r);
     assert(!r.changed && r.held == 3 && r.unknown == 7 && r.latency.count == 3);
+    assert(!r.callbacks.count);
     assert(r.encoding.count == 3 && r.completion.count == 1 && r.completion.samples[0] == 3);
     assert(r.gpu.count == 1 && r.gpu.samples[0] == 2);
     shown[1] = 0;
@@ -72,16 +75,20 @@ static void wrap(void) {
         p.completed[i%HISTORY] = i*2+3;
         p.gpu[i%HISTORY] = i+1;
         shown[i%HISTORY] = i*2+2;
+        p.callbacks[p.ticks%HISTORY] = i*4+2;
         p.links[p.ticks++%HISTORY] = i*2+1;
+        p.callbacks[p.ticks%HISTORY] = i*4+4;
         p.links[p.ticks++%HISTORY] = i*2+2;
     }
     struct lx_pacing_report r;
     lx_pacing_measure(&p,shown,count,&r);
     assert(r.changed == HISTORY/2 && r.held == HISTORY/2-1 && r.unknown == 1);
     assert(r.latency.count == HISTORY && r.linux_frames.count == HISTORY-1 && r.display.count == HISTORY-1);
+    assert(r.callbacks.count == HISTORY-1);
     assert(r.encoding.count == HISTORY && r.completion.count == HISTORY && r.gpu.count == HISTORY);
     assert(r.gpu.samples[0] == count-HISTORY+1 && r.gpu.samples[HISTORY-1] == count);
     for (unsigned i = 0; i < HISTORY-1; ++i) {
+        assert(r.callbacks.samples[i] == 2);
         assert(r.display.samples[i] == 1 && r.latency.samples[i] == 1 && r.linux_frames.samples[i] == 2);
     }
 }
@@ -103,16 +110,46 @@ static void delivery(void) {
             assert(!lx_delivery_finish(&state,last) && !state.waiting);
         }
     }
-    assert(eager == state.eager && !state.retries);
+    assert(eager == state.eager && !state.linked);
     assert(!lx_delivery_start(&state,1,0) && !state.waiting);
     assert(!lx_delivery_start(&state,0,0) && !state.waiting);
     assert(lx_delivery_start(&state,0,1));
-    assert(state.eager == eager && state.retries == 1);
+    assert(state.eager == eager && state.linked == 1);
     assert(!lx_delivery_finish(&state,LX_WAIT_LINK));
     assert(lx_delivery_finish(&state,LX_WAIT_METAL));
     assert(lx_delivery_start(&state,1,1));
     assert(!lx_delivery_finish(&state,LX_WAIT_LINK) && state.waiting == LX_WAIT_METAL);
     assert(lx_delivery_finish(&state,LX_WAIT_METAL));
+}
+
+static void suspend_delivery(void) {
+    struct lx_delivery state = {0};
+    assert(!lx_delivery_suspend(&state));
+    for (int first = 0; first <= 2; ++first) {
+        assert(lx_delivery_start(&state,1,1) && !state.offscreen);
+        assert(!lx_delivery_retire(&state,0) && !lx_delivery_retire(&state,1));
+        if (first) assert(!lx_delivery_finish(&state,(unsigned)first));
+        int suspended = lx_delivery_suspend(&state);
+        assert(suspended == (first != LX_WAIT_LINK));
+        if (suspended) assert(lx_delivery_finish(&state,LX_WAIT_LINK) == (first == LX_WAIT_METAL));
+        assert(!lx_delivery_suspend(&state));
+        if (first != LX_WAIT_METAL) {
+            assert(state.waiting == LX_WAIT_METAL && !lx_delivery_retire(&state,0));
+            assert(lx_delivery_finish(&state,LX_WAIT_METAL));
+        }
+        assert(!state.waiting && lx_delivery_retire(&state,0));
+        assert(state.offscreen && !lx_delivery_retire(&state,0));
+        assert(!lx_delivery_start(&state,0,1) && !lx_delivery_start(&state,1,1));
+        assert(!lx_delivery_suspend(&state) && !lx_delivery_finish(&state,LX_WAIT_LINK));
+        assert(lx_delivery_finish(&state,LX_WAIT_METAL));
+        assert(!lx_delivery_finish(&state,LX_WAIT_METAL));
+        assert(lx_delivery_start(&state,0,1) && !state.offscreen && !lx_delivery_suspend(&state));
+        assert(lx_delivery_finish(&state,LX_WAIT_METAL));
+    }
+    assert(state.eager == 3 && state.linked == 3 && state.bypassed == 2 && state.hidden == 3);
+    assert(lx_delivery_retire(&state,1) && state.offscreen && !lx_delivery_retire(&state,1));
+    assert(!lx_delivery_finish(&state,LX_WAIT_LINK) && lx_delivery_finish(&state,LX_WAIT_METAL));
+    assert(state.hidden == 3 && state.cancelled == 1 && !state.waiting);
 }
 
 int main(void) {
@@ -122,6 +159,8 @@ int main(void) {
     missing();
     wrap();
     delivery();
+    suspend_delivery();
+    puts("PASS hidden windows wait for Metal, release once and resume with both submission modes");
     puts("PASS one frame in flight across display ticks, Metal completions and drawable retries");
     puts("PASS display links, Linux handoffs, Metal latency, repeated frames and missing timestamps");
     return 0;

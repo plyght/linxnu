@@ -30,9 +30,19 @@ def wait_window(state, errors, fullscreen):
     raise RuntimeError("Session closed during startup")
 
 
-def check_window(state, errors, fullscreen):
+def check_window(state, errors, fullscreen, *, motion=0):
     wait_window(state, errors, fullscreen)
     session, _, niri, panel, shell = state
+    if motion:
+        from nested import send_input
+        limit = time.monotonic() + motion
+        sent = 0
+        while time.monotonic() < limit:
+            require(all(proc.poll() is None for proc in (niri, panel, shell)), "Desktop stopped during pointer motion")
+            send_input(session.seat, ((3, 70 + (sent*13) % 300, 90 + (sent*5) % 200),))
+            sent += 1
+            time.sleep(1/120)
+        print(f"Sent {sent} pointer events over {motion} seconds of fullscreen operation")
     type_line(session.seat, "test -f /etc/xdg/niri/config.kdl && exit $((7*3)); exit 22")
     require(shell.wait(timeout=20) == 21 and not running(*state),
             "Linux Bash did not receive the expression")
@@ -40,6 +50,7 @@ def check_window(state, errors, fullscreen):
 
 
 def check_log(log, fullscreen, filesystem):
+    from window import delivery_report
     evidence = evidence_for(fullscreen)
     require(b"Exiting due to IPC request" in log and b"ANGLE Metal Renderer" in log, "Missing client or graphics")
     require((b"AppKit entered fullscreen" in log) == fullscreen, "Wrong AppKit mode")
@@ -54,17 +65,22 @@ def check_log(log, fullscreen, filesystem):
                 "Drawable was sampled before fullscreen entry")
     frames = re.search(rb"Niri display server=0 frames=(\d+)", log)
     gpu = re.search(rb"Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+)", log)
-    require(frames and gpu and int(frames[1]) >= 2 and frames[1] == gpu[1] and
-            int(gpu[1]) == sum(map(int, gpu.groups()[1:])), "Incomplete Metal frame accounting")
+    require(frames and gpu and int(gpu[1]) >= 2 and int(gpu[1]) == sum(map(int, gpu.groups()[1:])),
+            "Incomplete Metal frame accounting")
+    hidden, _ = delivery_report(log, int(gpu[1]), os.environ.get("LINXNU_EAGER_PRESENT", "1") == "1")
+    require(int(frames[1]) == int(gpu[1]) + hidden, "Niri and Metal frame counts differ")
     print(f"PASS AppKit {'fullscreen' if fullscreen else 'window'} with Linux Bash, verified {width}x{height} drawable and {filesystem}")
 
 
-def check_timing(log):
-    from window import pacing_report
+def check_timing(log, minimum=2):
+    from window import delivery_report, pacing_report
     counts = re.findall(rb"^Metal submitted (\d+), shown (\d+), dropped \d+, unreported \d+, "
                         rb"idle ticks (\d+), no drawable (\d+)$", log, re.MULTILINE)
     require(len(counts) == 1, "Missing fullscreen timing counts")
-    pacing_report(log, *map(int, counts[0]))
+    submitted, shown, idle, timeouts = map(int, counts[0])
+    require(submitted >= minimum, "Too few frames in fullscreen session")
+    _, bypassed = delivery_report(log, submitted, os.environ.get("LINXNU_EAGER_PRESENT", "1") == "1")
+    pacing_report(log, submitted, shown, idle, timeouts, bypassed)
 
 
 def check(fullscreen):
@@ -74,7 +90,7 @@ def check(fullscreen):
     with tempfile.TemporaryFile() as errors:
         try:
             with workstation(filesystem, fullscreen, errors, verify_drawable=True) as state:
-                check_window(state, errors, fullscreen)
+                check_window(state, errors, fullscreen, motion=6 if fullscreen else 0)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)
@@ -82,13 +98,14 @@ def check(fullscreen):
     require(digest(root) == before and log.count(b" unmounted, ") == 1, "Unclean Linux filesystem shutdown")
     check_log(log, fullscreen, filesystem)
     if fullscreen:
-        check_timing(log)
+        check_timing(log, minimum=60)
     else:
         require(b"Pacing display links" not in log, "Idle pacing measurement active by default")
 
 
 if __name__ == "__main__":
     os.environ.pop("LINXNU_PACING", None)
+    os.environ.pop("LINXNU_EAGER_PRESENT", None)
     check(False)
     os.environ["LINXNU_PACING"] = "1"
     check(True)

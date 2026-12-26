@@ -147,8 +147,11 @@ static void presentation(const unsigned long long *times, unsigned long long sub
     [self watch:drawable handoff:0 command:nil];
 }
 - (void)displayLink:(double)time {
+    unsigned long long callback = lx_microseconds(CACurrentMediaTime());
     @synchronized (self) {
-        _pacing.links[_pacing.ticks++%HISTORY] = lx_microseconds(time);
+        unsigned index = _pacing.ticks++%HISTORY;
+        _pacing.links[index] = lx_microseconds(time);
+        _pacing.callbacks[index] = callback;
     }
 }
 - (void)watch:(id<MTLDrawable>)drawable handoff:(double)time command:(id<MTLCommandBuffer>)command {

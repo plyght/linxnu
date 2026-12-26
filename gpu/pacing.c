@@ -5,7 +5,7 @@
 enum { HISTORY = 512 };
 
 struct lx_pacing {
-    unsigned long long ticks, links[HISTORY], handoffs[HISTORY];
+    unsigned long long ticks, links[HISTORY], callbacks[HISTORY], handoffs[HISTORY];
     unsigned long long encoded[HISTORY], completed[HISTORY], gpu[HISTORY];
 };
 
@@ -16,7 +16,7 @@ struct lx_intervals {
 
 struct lx_pacing_report {
     unsigned changed, held, unknown;
-    struct lx_intervals display, linux_frames, latency;
+    struct lx_intervals display, callbacks, linux_frames, latency;
     struct lx_intervals encoding, completion, gpu;
 };
 
@@ -70,8 +70,12 @@ static void lx_pacing_measure(const struct lx_pacing *p, const unsigned long lon
         previous = ready;
     }
     previous = 0;
-    unsigned long long prior_id = 0, latest = 0;
+    unsigned long long prior_id = 0, latest = 0, previous_callback = 0;
     for (unsigned long long i = lx_begin(p->ticks); i < p->ticks; ++i) {
+        unsigned long long callback = p->callbacks[i%HISTORY];
+        if (previous_callback && callback > previous_callback)
+            r->callbacks.samples[r->callbacks.count++] = callback-previous_callback;
+        previous_callback = callback;
         unsigned long long tick = p->links[i%HISTORY];
         if (tick <= latest) {
             ++r->unknown;
@@ -110,6 +114,7 @@ static void lx_pacing_print(FILE *log, const struct lx_pacing *p, const unsigned
     fprintf(log,"Pacing display links %llu, sampled %u, changed %u, held %u, unknown %u\n",
             p->ticks,r.changed+r.held+r.unknown,r.changed,r.held,r.unknown);
     lx_distribution(log,"link intervals",&r.display);
+    lx_distribution(log,"callback intervals",&r.callbacks);
     lx_distribution(log,"Linux handoff intervals",&r.linux_frames);
     lx_distribution(log,"handoff to encoding",&r.encoding);
     lx_distribution(log,"handoff to command completion",&r.completion);
