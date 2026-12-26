@@ -74,7 +74,7 @@ static const struct method factory_methods[] = {
 };
 static const struct interface factory = {LX_FACTORY,1,2,factory_methods,0,NULL};
 
-static struct connection {
+struct connection {
     void *display, *queue, *proxy, *shm;
     struct wl_egl_window *window;
     EGLDisplay native;
@@ -84,7 +84,7 @@ static struct connection {
     unsigned long long submitted_bytes;
     void *pixels;
     unsigned char *rgba;
-} w;
+};
 
 static struct lx_library native;
 static PFNEGLGETPROCADDRESSPROC native_proc;
@@ -102,7 +102,7 @@ static PFNGLGETERRORPROC gl_error;
 static PFNGLGETSTRINGPROC gl_string;
 static PFNGLFINISHPROC finish;
 
-static struct {
+struct presentation {
     struct lx_exchange exchange;
     struct lx_target targets[LX_SLOTS];
     EGLConfig config;
@@ -119,7 +119,48 @@ static struct {
 #ifndef __APPLE__
     EGLContext reader;
 #endif
-} direct;
+};
+
+#ifdef LINXNU_QT_EGL
+static struct window_state {
+    struct connection link;
+    struct presentation frames;
+} windows[LX_QT_WINDOWS];
+static _Thread_local unsigned active_window;
+static unsigned completed;
+#define w (windows[active_window].link)
+#define direct (windows[active_window].frames)
+
+static int activate(unsigned i) {
+    if (i >= LX_QT_WINDOWS) return 0;
+    active_window = i;
+#ifdef __APPLE__
+    lx_metal_select(i);
+#endif
+    return 1;
+}
+
+static int select_surface(EGLSurface surface) {
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+        if (surface && surface == windows[i].link.surface) return activate(i);
+    return 0;
+}
+
+static int select_window(struct wl_egl_window *window) {
+    unsigned slot = LX_QT_WINDOWS;
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i) {
+        if (windows[i].link.window == window || windows[i].link.failed) return 0;
+        if (!windows[i].link.window && slot == LX_QT_WINDOWS) slot = i;
+    }
+    if (slot == LX_QT_WINDOWS) return 0;
+    struct connection link = {.display=w.display,.native=w.native,.platform_display=w.platform_display};
+    windows[slot] = (struct window_state){.link=link};
+    return activate(slot);
+}
+#else
+static struct connection w;
+static struct presentation direct;
+#endif
 
 static PFNEGLMAKECURRENTPROC make_current;
 static PFNEGLGETCURRENTCONTEXTPROC get_context;
@@ -557,14 +598,24 @@ static EGLBoolean choose(EGLDisplay dpy, const EGLint *requested, EGLConfig *con
 }
 
 static EGLSurface resolve(EGLSurface surface) {
+#ifdef LINXNU_QT_EGL
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+        if (surface && surface == windows[i].link.surface) return windows[i].link.shared;
+#else
     if (surface && surface == w.surface)
         return direct.limit ? direct.images[direct.current].surface : w.shared;
+#endif
     return surface;
 }
 
 static EGLSurface current(EGLint which) {
     EGLSurface surface = current_surface(which);
+#ifdef LINXNU_QT_EGL
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+        if (windows[i].link.surface && surface == windows[i].link.shared) return windows[i].link.surface;
+#else
     if (w.surface && surface == resolve(w.surface)) return w.surface;
+#endif
     return surface;
 }
 
@@ -608,6 +659,12 @@ static EGLBoolean inspect(EGLDisplay display, EGLSurface surface, EGLint field, 
 }
 
 static int allocate_images(void) {
+#ifdef LINXNU_QT_EGL
+    size_t total = 0;
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+        if (windows[i].link.window) total += (size_t)windows[i].link.width*windows[i].link.height*4;
+    if (total > (128u<<20)) return 0;
+#endif
     const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
     if (direct.limit) return native_images(w.native,direct.config,settings);
     w.shared = native_surface(w.native,direct.config,settings);
@@ -621,6 +678,9 @@ static int replace_images(struct wl_egl_window *window) {
         (size_t)window->width*window->height*4 > (128u<<20)) return 0;
     if (window->width == w.width && window->height == w.height) return 1;
     EGLContext context = get_context();
+#ifdef LINXNU_QT_EGL
+    EGLSurface draw = current(EGL_DRAW), read = current(EGL_READ);
+#endif
     if (context && !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)) return 0;
     if (direct.limit) {
         if (!destroy_images(0)) return 0;
@@ -636,10 +696,20 @@ static int replace_images(struct wl_egl_window *window) {
     w.width = window->width;
     w.height = window->height;
     if (!allocate_images()) return 0;
+#ifdef LINXNU_QT_EGL
+    return !context || bind_surface(w.native,draw,read,context);
+#else
     return !context || bind_surface(w.native,w.surface,w.surface,context);
+#endif
 }
 
 static void resize(struct wl_egl_window *window, void *private_data) {
+#ifdef LINXNU_QT_EGL
+    if (!select_surface(private_data)) {
+        lx_drop_connection();
+        return;
+    }
+#endif
     if (private_data != &direct || w.failed || !replace_images(window)) {
         w.failed = 1;
         lx_drop_connection();
@@ -652,10 +722,18 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
         platform_error = EGL_BAD_ATTRIBUTE;
         return EGL_NO_SURFACE;
     }
-    if (dpy != w.native || !window || window->version != 3 || w.window ||
+    if (dpy != w.native || !window || window->version != 3 ||
         window->width <= 0 || window->height <= 0 ||
         window->width > 8192 || window->height > 8192 || !window->surface ||
         get_display(window->surface) != w.display) return EGL_NO_SURFACE;
+#ifdef LINXNU_QT_EGL
+    if (!select_window(window)) {
+        platform_error = EGL_BAD_ALLOC;
+        return EGL_NO_SURFACE;
+    }
+#else
+    if (w.window) return EGL_NO_SURFACE;
+#endif
     w.window = window;
     w.width = window->width;
     w.height = window->height;
@@ -680,6 +758,9 @@ static EGLBoolean fail_frame(void) {
 }
 
 static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
+#ifdef LINXNU_QT_EGL
+    if (!select_surface(surface) || current_surface(EGL_DRAW) != w.shared) return fail_frame();
+#endif
     if (dpy != w.native || surface != w.surface || !w.surface || w.failed ||
         w.width != w.window->width || w.height != w.window->height) return fail_frame();
     if (!w.frames) {
@@ -731,6 +812,9 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 }
 
 static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
+#ifdef LINXNU_QT_EGL
+    if (!select_surface(surface)) return native_destroy(dpy,surface);
+#endif
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
     if (direct.limit) return destroy_images(1);
     if (SHM_SLOTS > 1) {
@@ -755,7 +839,16 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     w.window = NULL;
     w.surface = EGL_NO_SURFACE;
     if (direct.generation > 1) fprintf(stderr,"Wayland EGL shared buffers at %u negotiated sizes\n",direct.generation);
-    return native_destroy(dpy,w.shared);
+    EGLBoolean result = native_destroy(dpy,w.shared);
+#ifdef LINXNU_QT_EGL
+    if (!result || direct.released != w.frames) w.failed = 1;
+    completed += w.frames;
+    w.shared = EGL_NO_SURFACE;
+#ifdef __APPLE__
+    lx_metal_retire();
+#endif
+#endif
+    return result;
 }
 
 static EGLSurface create_window(EGLDisplay dpy, EGLConfig config, void *window, const EGLint *attributes) {
@@ -1119,6 +1212,12 @@ int lx_egl_ok(void) {
 #endif
     if (w.platform_display && w.platform_window)
         fprintf(stderr,"EGL_EXT_platform_wayland display and window via eglGetProcAddress\n");
+#ifdef LINXNU_QT_EGL
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+        if (windows[i].link.failed || windows[i].link.window || windows[i].link.surface) return 0;
+    return completed != 0;
+#else
     return !w.failed && !w.surface && w.frames;
+#endif
 }
 #endif

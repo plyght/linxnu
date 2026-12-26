@@ -1,8 +1,9 @@
 #define _GNU_SOURCE
 #include "events.h"
-#ifdef LINXNU_BUS_COMMANDS
+#ifdef LINXNU_DESKTOP_COMMANDS
 #include "session.h"
 #include "channel.h"
+#include "../wayland/pool.h"
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +22,7 @@
 
 typedef unsigned long word;
 enum {
-#ifdef LINXNU_BUS_COMMANDS
+#ifdef LINXNU_DESKTOP_COMMANDS
     FIRST = SESSION_MAX,
 #else
     FIRST = 64,
@@ -900,7 +901,7 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
     case 79: case 80: case 291:
         if (o->kind == LOCKFILE || local_socket(o)) return local_stat(r, valid, o);
         return backing_call(r, valid, o);
-    case 46: case 62: case 67: case 68:
+    case 46: case 47: case 62: case 67: case 68:
         return backing_call(r, valid, o);
     case 32: return file_lock(r, fd, o);
     case 200: case 201: case 202: case 203: case 204: case 205: case 206: case 207:
@@ -960,7 +961,7 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         *result = descriptor_call(r, valid, fd, lookup(fd));
         break;
     case 23: case 24: case 25: case 29: case 32: case 57:
-    case 46: case 62: case 67: case 68: case 79: case 80: case 291:
+    case 46: case 47: case 62: case 67: case 68: case 79: case 80: case 291:
     case 211: case 212:
     case 63: case 64: case 65: case 66:
         if (!in_range(fd)) return 0;

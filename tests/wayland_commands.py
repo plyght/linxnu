@@ -1,0 +1,110 @@
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from desktop_commands import WIDTH, captures, dismiss, locked, require, type_line
+from private_bus import session_bus
+from quickshell import LAYER
+from session import command_stream, desktop, root_image, shared_root
+from volumes import digest
+
+
+def discover(channel):
+    channel.settimeout(40)
+    try:
+        with channel.makefile("rb") as stream:
+            channel.sendall(b"echo $WAYLAND_DISPLAY; wayland-info; echo result=$?\n")
+            require(stream.readline(128) == b"/tmp/linxnu-wayland\n", "Wrong Wayland display")
+            required = {b"wl_compositor", b"wl_shm", b"xdg_wm_base"}
+            for _ in range(4096):
+                line = stream.readline(4096)
+                require(line.endswith(b"\n"), "Incomplete Wayland output")
+                if line.startswith(b"result="):
+                    require(line == b"result=0\n" and not required, "Missing Niri interfaces")
+                    break
+                if line.startswith(b"interface: '"):
+                    required.discard(line.split(b"'")[1])
+            else:
+                raise ValueError("Unbounded Wayland output")
+            channel.sendall(b"WAYLAND_DISPLAY=/tmp/not-ours wayland-info >/tmp/foreign 2>&1; echo $?\n")
+            require(int(stream.readline(128)) != 0, "Connected to an unrelated display")
+    finally:
+        channel.settimeout(None)
+
+
+def focus(session, shell, panel, launched):
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        require(shell.poll() is None and panel.poll() is None, "Desktop process exited while switching windows")
+        windows = session.request("Windows")["Windows"]
+        bash = [w for w in windows if w["title"] == "Bash" and w["is_focused"] != launched]
+        app = [w for w in windows if w["title"] == "simple-shm" and w["is_focused"]]
+        if len(windows) == 1 + launched and len(bash) == 1 and len(app) == launched:
+            return (app or bash)[0]
+        time.sleep(0.05)
+    raise ValueError(f"Unexpected windows after launch={launched}: {windows!r}")
+
+
+def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
+    with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
+            compositor, cwd, None, frames, errors, root=root) as (session, niri):
+        stream = captures(frames, niri)
+        dismiss(session, stream, next(stream))
+        with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (channel, shell), \
+                session.connection() as ipc:
+            discover(channel)
+            channels = {"niri": ipc, "shell": channel}
+            with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
+                ipc.close()
+                channel.close()
+                window = focus(session, shell, qs, False)
+                deadline = time.monotonic() + 40
+                for frame in stream:
+                    if frame.count(bytes.fromhex("241810ff")) > 240000:
+                        break
+                    require(time.monotonic() < deadline, "Bash window did not draw")
+                type_line(session.seat, "weston-simple-shm")
+                app = focus(session, shell, qs, True)
+                require(app["workspace_id"] == window["workspace_id"] and
+                        app["app_id"] == "org.freedesktop.weston.simple-shm", "Wrong desktop client")
+                deadline = time.monotonic() + 45
+                for frame in stream:
+                    right = memoryview(frame)[64 * WIDTH * 4:].cast("I")
+                    colors = set()
+                    for start in range(WIDTH // 2, len(right), WIDTH):
+                        colors.update(right[start:start + WIDTH // 2])
+                    if len(colors) > 350 and frame.count(bytes.fromhex("241810ff")) > 180000:
+                        break
+                    require(time.monotonic() < deadline, "No client pixels alongside Bash")
+                require(session.request("Layers") == {"Layers": [LAYER]}, "Panel vanished during launch")
+                session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
+                require(focus(session, shell, qs, False)["id"] == window["id"], "Lost original shell")
+                type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
+                require(shell.wait(timeout=40) == 23, "Wayland client or next Bash command failed")
+                require(niri.poll() is None and qs.poll() is None, "Shell exit stopped desktop")
+
+
+def run(path, *args):
+    require(len(args) >= 4, "Expected Niri, Quickshell, Linux root and dbus-daemon")
+    commands = [[*args[:-4], Path(program).resolve()] for program in args[-4:]]
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
+        with root_image(path) as image:
+            before = digest(path)
+            try:
+                exercise(cwd, image, frames, errors, *commands)
+            except Exception:
+                errors.seek(0)
+                sys.stderr.buffer.write(errors.read(16384))
+                raise
+            locked(path)
+        errors.seek(0)
+        log = errors.read(1 << 20)
+        require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log, "Unclean shutdown")
+        require(before == digest(path) and not os.listdir(cwd), "Session changed the Linux root or host")
+        print("PASS installed Wayland discovery, keyboard launch, shared panel, client pixels and Bash focus")
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]), *sys.argv[2:])

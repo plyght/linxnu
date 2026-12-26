@@ -636,7 +636,7 @@ long session_call(const slot *r) {
 
 const struct launch *session_args(void) { return &next; }
 
-int session_begin(int fd, enum session_io io, range_fn check, int bus) {
+int session_begin(int fd, enum session_io io, range_fn check, int services) {
     valid = check;
     channel = fd;
     int terminal = io == SESSION_TERMINAL;
@@ -658,7 +658,9 @@ int session_begin(int fd, enum session_io io, range_fn check, int bus) {
            (terminal && (pack("--noprofile", 0) || pack("--norc", 0))) ||
            pack(terminal || io == SESSION_CONSOLE ? "-i" : "-s", 0) ||
            (terminal && (pack("TERM=dumb", 1) || pack("HISTFILE=", 1))) ||
-           (bus && pack("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus", 1)) ||
+           ((services & SESSION_BUS) && pack("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus", 1)) ||
+           ((services & SESSION_NIRI) && pack("NIRI_SOCKET=/tmp/linxnu-niri", 1)) ||
+           ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=/tmp/linxnu-wayland", 1)) ||
 #ifdef LINXNU_ROOT
            pack(runtime, 1) || pack("TMPDIR=/tmp", 1) ||
            pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||

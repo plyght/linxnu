@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from attached import Rejected, attached, diagnostic, reference_image, require
+from attached import Rejected, attached, checked_attachment, diagnostic, hdiutil, reference_image, require
 from session import root_image, selection_record
 from volumes import digest, table
 
@@ -92,8 +92,17 @@ def test(live):
         path.chmod(0o400)
         before = digest(path)
         if live:
-            with reference_image(path, source, uid) as image, attached(path) as (parent, child, fd):
-                status = invoke(work, image, selection(image, uid, parent, child), fd)
+            with reference_image(path, source, uid) as image:
+                with attached(path) as (parent, child, fd):
+                    status = invoke(work, image, selection(image, uid, parent, child), fd)
+                if status == 77:
+                    print("Refused existing claim on the unmounted test image", flush=True)
+                    require(digest(path) == before, "Claimed fixture changed")
+                    receipt = hdiutil("attach", "-readonly", "-mount", "optional", "-nobrowse", "-noautoopen",
+                                      "-noautofsck", "-plist", "-imagekey", "diskimage-class=CRawDiskImage",
+                                      "-drivekey", "linxnu-image-test=readonly", str(path))
+                    with checked_attachment(path, receipt) as (parent, child, fd):
+                        status = invoke(work, image, selection(image, uid, parent, child), fd)
                 require(status == 0, "Claims rehearsal failed at " + STAGES.get(status, "service"))
         else:
             offline(work, path, source, uid)

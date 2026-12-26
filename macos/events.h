@@ -8,8 +8,8 @@ int desktop_events_call(const unsigned long *, thread_range, long *);
 int desktop_events_signal(int);
 int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
-#ifdef LINXNU_BUS_COMMANDS
-void desktop_bus_requests(int, int);
+#ifdef LINXNU_DESKTOP_COMMANDS
+void desktop_command_requests(int, int, int);
 #endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
 enum desktop_stream { STREAM_NIRI, STREAM_SHELL, STREAM_BUS, STREAM_COUNT };

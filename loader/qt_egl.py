@@ -9,6 +9,7 @@ import desktop
 import modules
 import plan
 import qt
+import root_ui
 import winit
 from elf import QT_PLUGINS, require
 from fetch import KEYRING, checked, members
@@ -20,15 +21,20 @@ ARCHIVE = Path("build/qt-egl-assets.bin")
 ELFS = qt.ELFS | qt.pond.ELFS | {PLUGIN: DIGEST, winit.WINDOW: winit.DIGEST}
 
 
+def plugin(work, offline):
+    package = assets.package(work, qt.PACKAGE, offline)
+    data = members(package, [str(PLUGIN)])[str(PLUGIN)]
+    require(len(data) == 133584, "unexpected Qt EGL plugin size")
+    return checked(data, DIGEST, NAME)
+
+
 def resources(work, offline, source):
     files = qt.resources(work, offline, source)
     checked(assets.serialize(files), qt.POND_DIGEST, "Pond assets")
     assets.package(work, KEYRING, offline)
-    for package, member, path, size in ((qt.PACKAGE, str(PLUGIN), PLUGIN, 133584),
-                                        (winit.PACKAGE, winit.MEMBER, winit.WINDOW, 67424)):
-        data = members(assets.package(work, package, offline), [member])[member]
-        require(str(path) not in files and len(data) == size, "unexpected Qt EGL asset")
-        files[str(path)] = checked(data, ELFS[path], path.name)
+    require(str(PLUGIN) not in files and str(winit.WINDOW) not in files, "duplicate Qt EGL asset")
+    files[str(PLUGIN)] = plugin(work, offline)
+    files[str(winit.WINDOW)] = root_ui.niri_files(work, offline)[winit.WINDOW]
     for path in ELFS:
         target = work / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -106,6 +112,8 @@ def build(linux, offline, source):
         paths = modules.extend(images, list(ELFS), [(desktop.ROOT, desktop.ELFS), (work, ELFS)])
         require(paths == [""] * 95 + ["/" + str(p) for p in ELFS], "unexpected Qt EGL dependencies")
         qt.emit_assets(work, payload, offsets, linux, ARCHIVE, {PLUGIN: ("egl", len(files[str(PLUGIN)]))})
+        with Path("build/root-qt-egl.s").open("w") as out:
+            root_ui.manifest(out, linux, images, list(ELFS), {Path(path): data for path, data in files.items()})
     folder = Path("build/objects-qt-egl")
     folder.mkdir(exist_ok=True)
     objects = [desktop.DesktopImage(e, i, linux, index[e.name], folder) for i, e in enumerate(images)]

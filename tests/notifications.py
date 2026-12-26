@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -6,6 +7,7 @@ import time
 from pathlib import Path
 
 from desktop_session import WIDTH, captures, dismiss, send_input
+from pond_workspace import indicator
 from private_bus import session_bus
 from quickshell import LAYER
 from session import command_stream, desktop, root_image, shared_root
@@ -81,12 +83,41 @@ def check(bus, client, cwd, errors, session, stream, panel, channel):
     require(panel.poll() is None, "Notification expiry stopped Pond")
 
 
+def check_compositor(channel, session):
+    channel.settimeout(30)
+    with channel.makefile("rb") as stream:
+        for request in ("workspaces", "version", "windows"):
+            channel.sendall(f"niri msg -j {request} || echo failed\n".encode())
+            reply = json.loads(stream.readline(65536))
+            field = request.title()
+            current = session.request(field)[field]
+            if request == "version":
+                require(reply["cli"] == current and reply["compositor"] == current,
+                        "Niri client and server versions disagree")
+            else:
+                require(reply == current, "Niri command reached the wrong session")
+        channel.sendall(b"NIRI_SOCKET=/tmp/not-niri niri msg -j windows >/tmp/unexpected 2>&1; echo $?\n")
+        require(int(stream.readline(128)) != 0, "Niri opened a foreign socket")
+    channel.settimeout(None)
+
+
+def switch_from_bash(channel, session, stream):
+    for index in (2, 1):
+        channel.sendall(f"niri msg action focus-workspace {index}\n".encode())
+        indicator(stream, index, occupied=index == 1)
+        active, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["is_focused"]]
+        require(active["idx"] == index, "Bash and the Pond workspace indicator disagree")
+    print("PASS installed Niri CLI changed workspaces through Bash and Pond followed both switches", flush=True)
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, client):
     with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
-        with command_stream(bash, root, cwd, errors, bus=bus) as (channel, shell), session.connection() as ipc:
+        with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (channel, shell), \
+                session.connection() as ipc:
+            check_compositor(channel, session)
             channels = {"niri": ipc, "shell": channel}
             with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
                 ipc.close()
@@ -96,6 +127,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, client
                     if frame.count(bytes.fromhex("241810ff")) > 240000:
                         break
                 check(bus, client, cwd, errors, session, stream, qs, channel)
+                switch_from_bash(channel, session, stream)
                 channel.close()
                 require(shell.poll() is None and niri.poll() is None, "Desktop exited during notifications")
         require(b"org.freedesktop.Notifications" not in call(bus, client, cwd, errors, "DBus", "ListNames"),

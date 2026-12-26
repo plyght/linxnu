@@ -119,6 +119,12 @@ def attached(path, *, direct=False):
     receipt = hdiutil("attach", "-readonly", "-nomount", "-plist",
                       "-imagekey", "diskimage-class=CRawDiskImage",
                       "-drivekey", "linxnu-image-test=readonly", str(path))
+    with checked_attachment(path, receipt, direct=direct) as nodes:
+        yield nodes
+
+
+@contextlib.contextmanager
+def checked_attachment(path, receipt, *, direct=False):
     try:
         parent, child = verify(receipt, hdiutil("info", "-plist"), path)
         with block_node(child) as fd, contextlib.ExitStack() as stack:

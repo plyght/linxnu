@@ -3,6 +3,8 @@
 #include "../core/host.h"
 #include "../wayland/pool.h"
 #include "../wayland/server.h"
+#endif
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
 static int pool_socket = -1;
 #endif
 
@@ -89,7 +91,7 @@ static void drop_ticket(int index) {
 }
 
 static void display_reset(void) {
-#ifdef LINXNU_QT
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
     if (pool_socket >= 0) close(pool_socket);
     pool_socket = -1;
 #endif
@@ -403,8 +405,8 @@ static long backing_resize(struct object *o, word size) {
     if ((o->seals & (size < o->size ? 2 : 4))) return -1;
     if (size < o->size && o->maps) return -16;
     if (size > BACKING_LIMIT - backing_bytes + o->size) return -12;
-#ifdef LINXNU_QT
-    if (pool_socket >= 0 && !o->size && !o->maps && o->seals == 3) {
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
+    if (pool_socket >= 0 && !o->size && !o->maps && (o->seals == 2 || o->seals == 3)) {
         struct stat st;
         int fd = lx_pool_request(pool_socket, (uint32_t)size, &st);
         if (fd < 0) return -5;
@@ -544,6 +546,12 @@ static long backing_call(const word *r, thread_range valid, struct object *o) {
     if (o->kind != SHARED) return r[8] == 62 ? -29 : -95;
     switch (r[8]) {
     case 46: return backing_resize(o, r[1]);
+    case 47:
+        if (o->readonly) return -9;
+        if (r[1]) return -95;
+        if ((long)r[2] < 0 || (long)r[3] <= 0) return -22;
+        if (r[2] > MAX_BUFFER || r[3] > MAX_BUFFER - r[2]) return -27;
+        return r[2] + r[3] > o->size ? backing_resize(o, r[2] + r[3]) : 0;
     case 62: {
         if (r[2] > 2) return -22;
         long base = r[2] == 2 ? (long)o->size : r[2] ? (long)o->value : 0;
@@ -762,7 +770,7 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
             goto finished;
         }
     }
-#ifdef LINXNU_QT
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
     if (o->kind == DISPLAY && pool_socket >= 0) {
         result = sendmsg(o->handle, msg, MSG_DONTWAIT | send_flags());
         if (result < 0) result = failure(errno);
@@ -816,7 +824,7 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
             int host, guest = -1;
             memcpy(&host, (unsigned char *)CMSG_DATA(c) + pos, sizeof host);
             int allowed = o->kind == DISPLAY && keymap >= 0 && same_file(host, keymap);
-#ifdef LINXNU_QT
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
             if (!allowed && o->kind == DISPLAY) allowed = lx_confirm_keymap(pool_socket, host);
 #endif
             if (o->client) {

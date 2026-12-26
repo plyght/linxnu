@@ -40,6 +40,9 @@ def include(files, work, offline=False, source=None):
         resources = qt_files(scratch, source, offline)
         assets.package(scratch, assets.KEYRING, offline)
         niri = niri_files(scratch, offline)
+        if source is not None:
+            import qt_egl
+            niri[qt_egl.PLUGIN] = qt_egl.plugin(scratch, offline)
         require(resources.keys().isdisjoint(niri), "duplicate desktop path")
         resources.update(niri)
     for path, data in resources.items():

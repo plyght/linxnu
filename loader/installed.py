@@ -128,7 +128,9 @@ def main():
     if not args.programs:
         args.programs = ["bash", "cat", *UTILITIES]
         if args.desktop:
+            from clients import CLIENTS
             args.programs.extend(BUS_CLIENTS)
+            args.programs.extend(CLIENTS)
     command = [*shlex.split(args.runner), args.reader.resolve()]
     with root_image(args.image) as image, mounted(command, image) as files:
         graphs = files.programs(args.programs)

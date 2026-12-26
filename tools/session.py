@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import termios
+import threading
 import time
 from typing import NamedTuple
 from uuid import UUID
@@ -161,14 +162,22 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
                     raise RuntimeError(f"Linux filesystem exited with status {process.returncode}")
 
 
+def start_shell(command, fd, server, cwd, errors, bus, compositor, terminal):
+    args = [*command, "--command-pty" if terminal else "--command-fd", str(fd)]
+    options = dict(cwd=cwd, env=client_env(), pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
+                   start_new_session=True)
+    if bus is not None:
+        return bus.commands(args, desktop=compositor, **options)
+    if compositor is not None:
+        raise ValueError("Compositor commands require a private session")
+    return launch(args, **options)
+
+
 @contextlib.contextmanager
-def command_stream(command, root, cwd, errors, *, bus=None):
+def command_stream(command, root, cwd, errors, *, bus=None, compositor=None):
     client, server = socket.socketpair()
     fd = root.shell.fileno()
-    start = bus.commands if bus else launch
-    with client, server, start([*command, "--command-fd", str(fd)], cwd=cwd, env=client_env(),
-                                pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
-                                start_new_session=True) as shell:
+    with client, server, start_shell(command, fd, server, cwd, errors, bus, compositor, False) as shell:
         root.shell.close()
         server.close()
         yield client, shell
@@ -199,13 +208,10 @@ def finish_terminal(terminal, shell):
 
 
 @contextlib.contextmanager
-def command_terminal(command, root, cwd, errors, *, bus=None):
+def command_terminal(command, root, cwd, errors, *, bus=None, compositor=None):
     client, server = socket.socketpair()
     fd = root.shell.fileno()
-    start = bus.commands if bus else launch
-    with client, server, start([*command, "--command-pty", str(fd)], cwd=cwd, env=client_env(),
-                                pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
-                                start_new_session=True) as shell:
+    with client, server, start_shell(command, fd, server, cwd, errors, bus, compositor, True) as shell:
         root.shell.close()
         server.close()
         client.settimeout(30)
@@ -234,6 +240,7 @@ class Desktop:
         self.errors = errors
         self.image = image
         self.root = root
+        self.lock = threading.Lock()
         self.channel.settimeout(45)
         self.ipc, self.seat = endpoints(channel, b"I", 2)
         self.seat.settimeout(5)
@@ -243,10 +250,16 @@ class Desktop:
         self.seat.close()
 
     def connection(self):
-        self.channel.sendall(b"I")
-        ipc, seat = endpoints(self.channel, b"I", 2)
+        with self.lock:
+            self.channel.sendall(b"I")
+            ipc, seat = endpoints(self.channel, b"I", 2)
         seat.close()
         return ipc
+
+    def wayland(self):
+        with self.lock:
+            self.channel.sendall(b"W")
+            return endpoints(self.channel, b"W", 2)
 
     def request(self, message):
         with self.connection() as ipc:
@@ -268,9 +281,9 @@ class Desktop:
         if channels and (not shell or set(channels) - {"niri", "shell", "terminal"} or
                          {"shell", "terminal"} <= set(channels)):
             raise ValueError("Expected private Quickshell channels")
-        self.channel.sendall(b"W")
-        display, allocator = endpoints(self.channel, b"W", 2)
+        display, allocator = self.wayland()
         with display, allocator, contextlib.ExitStack() as stack:
+            allocator.setblocking(True)
             args = list(command)
             extra = ()
             env = None

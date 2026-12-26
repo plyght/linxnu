@@ -115,6 +115,7 @@ def terminal_socket(terminal):
 
 
 @contextlib.contextmanager
-def terminal_stream(command, root, cwd, errors, *, bus=None):
-    with command_terminal(command, root, cwd, errors, bus=bus) as (terminal, shell), terminal_socket(terminal) as client:
+def terminal_stream(command, root, cwd, errors, *, bus=None, compositor=None):
+    with command_terminal(command, root, cwd, errors, bus=bus, compositor=compositor) as (terminal, shell), \
+            terminal_socket(terminal) as client:
         yield client, shell

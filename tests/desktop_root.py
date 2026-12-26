@@ -38,6 +38,8 @@ VERSION = b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)
 DENIED = {
     "niri": ("bin/niri", "lib/libinput.so.10"),
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
+    "wayland-info": ("bin/wayland-info",),
+    "weston-simple-shm": ("bin/weston-simple-shm",),
 }
 
 

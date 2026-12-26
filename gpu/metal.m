@@ -29,6 +29,15 @@ static PFNEGLCREATEPBUFFERFROMCLIENTBUFFERPROC create_buffer;
 static PFNEGLGETERRORPROC egl_error;
 static IOSurfaceRef output;
 static int selected;
+#ifdef LINXNU_QT_EGL
+static unsigned active_window;
+static IOSurfaceRef window_outputs[LX_QT_WINDOWS];
+
+void lx_metal_select(unsigned index) {
+    active_window = index;
+    output = window_outputs[index];
+}
+#endif
 #ifdef WAYLAND_EGL
 static unsigned populated;
 static IOSurfaceRef sources[LX_SLOTS];
@@ -76,7 +85,7 @@ static int metal_device(EGLDisplay display) {
 
 static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLint *bounds) {
     EGLint target = 0;
-#ifdef WAYLAND_EGL
+#if defined(WAYLAND_EGL) && !defined(LINXNU_QT_EGL)
     if (populated >= LX_SLOTS) return EGL_NO_SURFACE;
 #else
     if (output) return EGL_NO_SURFACE;
@@ -93,7 +102,9 @@ static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLi
     IOSurfaceRef source = IOSurfaceCreate((__bridge CFDictionaryRef)spec);
     if (!source) return EGL_NO_SURFACE;
     if (!output) output = source;
-#ifdef WAYLAND_EGL
+#ifdef LINXNU_QT_EGL
+    window_outputs[active_window] = source;
+#elif defined(WAYLAND_EGL)
     unsigned slot = populated++;
     sources[slot] = source;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -456,6 +467,10 @@ int lx_metal_start(void) {
 }
 
 void lx_metal_retire(void) {
+#ifdef LINXNU_QT_EGL
+    if (output) CFRelease(output);
+    window_outputs[active_window] = NULL;
+#endif
     for (unsigned i=0; i<populated; ++i) {
         textures[i] = nil;
         events[i] = nil;
@@ -469,7 +484,13 @@ void lx_metal_retire(void) {
 }
 
 int lx_metal_finish(void) {
+#ifdef LINXNU_QT_EGL
+    int ok = selected && lx_egl_ok();
+    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+        if (window_outputs[i]) ok = 0;
+#else
     int ok = selected && output && lx_egl_ok();
+#endif
 #ifdef LINXNU_WESTON_CLIENT
     fprintf(stderr,"Weston Metal shared memory %u GPU transfers, %u CPU copies, %u/%u pools verified\n",
             transferred,copied,verified,registered);

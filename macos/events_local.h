@@ -25,27 +25,76 @@ static pthread_cond_t local_change = PTHREAD_COND_INITIALIZER;
 static int online;
 static word incarnation;
 
-#ifdef LINXNU_BUS_COMMANDS
-static int requests = -1, session_pid;
+#ifdef LINXNU_DESKTOP_COMMANDS
+static int requests = -1, session_pid, services;
 
-void desktop_bus_requests(int fd, int pid) {
+void desktop_command_requests(int fd, int pid, int enabled) {
     requests = fd;
     session_pid = pid;
+    services = enabled;
 }
 
-static long command_peer(struct object *o, const char *path) {
-    if (requests < 3 || session_pid <= 0) return -2;
+static int receive_command_peer(int fd, int expected) {
+    struct pollfd ready = {fd, POLLIN, 0};
+    int rc;
+    do rc = poll(&ready, 1, 10000); while (rc < 0 && errno == EINTR);
+    if (rc != 1 || !(ready.revents & POLLIN)) return -1;
+    unsigned char tag;
+    union ancillary data = {0};
+    struct iovec vec = {&tag, 1};
+    struct msghdr msg = {.msg_iov = &vec, .msg_iovlen = 1,
+                         .msg_control = data.bytes, .msg_controllen = sizeof data.bytes};
+    ssize_t n;
+    do n = recvmsg(fd, &msg, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    int peer;
+    if (n < 0 || !receive_fd(&msg, &peer) || peer < 0) return -1;
+    if (n == 1 && tag == expected && peer >= 3 && lx_unnamed_socket(peer, SOCK_STREAM) && !configure(peer)) {
+#ifdef SO_NOSIGPIPE
+        int on = 1;
+        if (setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on)) {
+            close(peer);
+            return -1;
+        }
+#endif
+        return peer;
+    }
+    close(peer);
+    return -1;
+}
+
+static long command_peer(struct object *o, const char *path, int service) {
+    if (requests < 3 || session_pid <= 0 || !(services & service)) return -2;
+    if (service == SESSION_WAYLAND && connected) return -111;
     int pair[2], rc = pair_create(pair);
     if (rc) return rc;
-    int32_t pid = getpid();
-    if (!desktop_rights(requests, &pid, sizeof pid, pair[1], -1)) {
+    int32_t request[] = {getpid(), service};
+    if (!desktop_rights(requests, request, sizeof request, pair[1], -1)) {
         close_pair(pair);
         return -111;
     }
     close(pair[1]);
-    o->handle = pair[0];
-    o->kind = PEER;
-    o->peer_pid = session_pid;
+    if (service == SESSION_NIRI || service == SESSION_WAYLAND) {
+        int wayland = service == SESSION_WAYLAND;
+        int peer = receive_command_peer(pair[0], wayland ? 'W' : 'I');
+        int allocator = wayland && peer >= 0 ? receive_command_peer(pair[0], 'A') : -1;
+        close(pair[0]);
+        if (peer < 0) return -111;
+        if (wayland) {
+            int flags = allocator >= 0 ? fcntl(allocator, F_GETFL) : -1;
+            if (flags < 0 || fcntl(allocator, F_SETFL, flags & ~O_NONBLOCK)) {
+                if (allocator >= 0) close(allocator);
+                close(peer);
+                return -111;
+            }
+            pool_socket = allocator;
+            connected = 1;
+        }
+        o->handle = peer;
+    } else {
+        o->handle = pair[0];
+        o->peer_pid = session_pid;
+    }
+    o->kind = service == SESSION_WAYLAND ? DISPLAY : PEER;
     memcpy(o->peer, path, strlen(path) + 1);
     refresh(o, IN | OUT | HUP);
     return 0;
@@ -446,8 +495,10 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
     if (name.family != 1) return -97;
     int lock_file, bind_name = r[8] == 200;
     if (!memchr(name.path, 0, sizeof name.path)) return -36;
-#ifdef LINXNU_BUS_COMMANDS
-    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return command_peer(o, name.path);
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return command_peer(o, name.path, SESSION_BUS);
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-niri")) return command_peer(o, name.path, SESSION_NIRI);
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-wayland")) return command_peer(o, name.path, SESSION_WAYLAND);
 #endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return imported_peer(o, STREAM_BUS, name.path);

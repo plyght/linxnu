@@ -59,12 +59,12 @@ class SessionBus:
             if n != len(packet) or self.control.recv(1) != b"D":
                 raise RuntimeError("Linux session bus rejected the connection")
 
-    def receive(self, channel, leader):
-        packet, files, flags, _ = socket.recv_fds(channel, 4, 2)
+    def receive(self, channel, leader, desktop=None):
+        packet, files, flags, _ = socket.recv_fds(channel, 8, 2)
         try:
-            if len(packet) != 4 or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            if len(packet) != 8 or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
                 raise ValueError("Invalid command bus request")
-            pid, = struct.unpack("<i", packet)
+            pid, service = struct.unpack("<ii", packet)
             try:
                 if pid <= 0 or os.getsid(pid) != leader:
                     raise ValueError("Incorrect session for command bus request")
@@ -76,27 +76,44 @@ class SessionBus:
                 if (peer.family != socket.AF_UNIX or peer.type != socket.SOCK_STREAM or
                         peer.getsockname() or peer.getpeername()):
                     raise ValueError("Expected an anonymous command bus socket")
-                self.accept(pid, peer.fileno())
+                if service == 1:
+                    self.accept(pid, peer.fileno())
+                elif service in (2, 4) and desktop is not None:
+                    with contextlib.ExitStack() as stack:
+                        if service == 2:
+                            connections = [(b"I", stack.enter_context(desktop.connection()))]
+                        else:
+                            connections = [(tag, stack.enter_context(item))
+                                           for tag, item in zip((b"W", b"A"), desktop.wayland(), strict=True)]
+                        try:
+                            for tag, link in connections:
+                                if socket.send_fds(peer, [tag], [link.fileno()]) != 1:
+                                    raise OSError("Short desktop connection")
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                else:
+                    raise ValueError("Unsupported desktop command connection")
         finally:
             for fd in files:
                 os.close(fd)
 
-    def forward(self, channel, leader, done):
+    def forward(self, channel, leader, done, desktop):
         while not done.is_set():
             if not select.select([channel], [], [], 0.1)[0]:
                 continue
-            self.receive(channel, leader)
+            self.receive(channel, leader, desktop)
 
     @contextlib.contextmanager
-    def commands(self, command, *, pass_fds, **options):
+    def commands(self, command, *, pass_fds, desktop=None, **options):
         host, remote = socket.socketpair(type=socket.SOCK_DGRAM)
         with host, remote, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             fd = remote.fileno()
-            args = [*command, "--bus-requests", str(fd), str(self.daemon.pid)]
+            mode = "--desktop-requests" if desktop is not None else "--bus-requests"
+            args = [*command, mode, str(fd), str(self.daemon.pid)]
             with launch(args, pass_fds=(*pass_fds, fd), **options) as process:
                 remote.close()
                 done = threading.Event()
-                relay = pool.submit(self.forward, host, process.pid, done)
+                relay = pool.submit(self.forward, host, process.pid, done, desktop)
                 try:
                     yield process
                 finally:

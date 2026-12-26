@@ -33,7 +33,8 @@ void qt_prepare(void) {
     fputs("Qt Wayland requested OpenGL ES 3.0\n", stderr);
 }
 
-static struct mapping { int fd; size_t length; void *data; } pools[LX_SLOTS];
+enum { POOL_COUNT = LX_SLOTS * LX_QT_WINDOWS };
+static struct mapping { int fd; size_t length; void *data; } pools[POOL_COUNT];
 static int failed;
 
 int lx_frame_pool(size_t length, void **pixels) {
@@ -41,8 +42,8 @@ int lx_frame_pool(size_t length, void **pixels) {
            LX_F_SEAL_SEAL = 1, LX_F_SEAL_SHRINK = 2, LX_PROT_RW = 3, LX_MAP_SHARED = 1 };
     if (!length || length > 128u << 20 || !pixels) return -1;
     int i = 0;
-    while (i < LX_SLOTS && pools[i].length) ++i;
-    if (i == LX_SLOTS) return -1;
+    while (i < POOL_COUNT && pools[i].length) ++i;
+    if (i == POOL_COUNT) return -1;
     char name[] = "qt-wayland-egl";
     int fd = guest_memfd_create(name, LX_MFD_CLOEXEC | LX_MFD_ALLOW_SEALING);
     if (fd < 0) return -1;
@@ -59,7 +60,7 @@ int lx_frame_pool(size_t length, void **pixels) {
 }
 
 int lx_release_pool(int fd) {
-    for (int i = 0; i < LX_SLOTS; ++i) {
+    for (int i = 0; i < POOL_COUNT; ++i) {
         if (!pools[i].length || fd != pools[i].fd) continue;
         int result = guest_munmap(pools[i].data, pools[i].length);
         if (guest_close(fd) || result) return -1;
@@ -121,7 +122,7 @@ int desktop_qt_egl_start(void) {
 }
 
 int desktop_qt_egl_stop(void) {
-    for (int i = 0; i < LX_SLOTS; ++i) if (pools[i].length) return 0;
+    for (int i = 0; i < POOL_COUNT; ++i) if (pools[i].length) return 0;
 #ifdef __APPLE__
     return !failed && lx_metal_finish();
 #else

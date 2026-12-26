@@ -113,12 +113,15 @@ def roots(create, profile="", source=None):
         include_elf(files, path, elf.data)
     if profile == "desktop":
         from bus import executable
+        from clients import applications
         from root_ui import include
         include(files, BASE, source=source)
         for name, data in utilities().items():
             include_elf(files, Path(name), data)
         for name in BUS_CLIENTS:
             include_elf(files, Path("usr/bin", name), executable(name).data)
+        for path, data in applications().items():
+            include_elf(files, path, data)
     for kind in ("ext4", "btrfs-16"):
         size = BYTES
         if profile == "desktop":

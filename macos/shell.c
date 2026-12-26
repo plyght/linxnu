@@ -43,10 +43,10 @@ int desktop_assets(syscall_fn);
 #ifdef SESSION
 #include "session.h"
 #include <limits.h>
-static int bus_requests = -1;
-#ifdef LINXNU_BUS_COMMANDS
+static int command_services;
+#ifdef LINXNU_DESKTOP_COMMANDS
 #include "events.h"
-static int command_events, broker_pid;
+static int command_events, command_requests = -1, broker_pid;
 #endif
 #endif
 #ifdef LINXNU_NIRI_ROOT
@@ -116,7 +116,7 @@ static int valid(word p, word n, int write_access) {
         inside(p, n, (word)ash_data, (word)ash_data_end - (word)ash_data)) return 1;
     if (!write_access && inside(p, n, (word)ash_text, (word)ash_text_end - (word)ash_text)) return 1;
 #endif
-#ifdef LINXNU_DESKTOP
+#if defined(LINXNU_DESKTOP) || defined(LINXNU_DESKTOP_COMMANDS)
     if (desktop_events_valid(p, n, write_access)) return 1;
 #endif
     return memory_valid(p, n, write_access);
@@ -318,7 +318,7 @@ long ash_syscall(const word *r) {
         }
     }
 #endif
-#if defined(LINXNU_BUS) || defined(LINXNU_BUS_COMMANDS)
+#if defined(LINXNU_BUS) || defined(LINXNU_DESKTOP_COMMANDS)
     if (r[8] == 169 && !r[1]) {
         if (!r[0]) return 0;
         if (!valid(r[0], 16, 1)) return -14;
@@ -329,12 +329,12 @@ long ash_syscall(const word *r) {
         return 0;
     }
 #endif
-#ifdef LINXNU_BUS_COMMANDS
-    if (bus_requests >= 0 && !command_events) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (command_requests >= 0 && !command_events) {
         switch (r[8]) {
         case 19: case 20: case 74: case 85: case 198: case 199:
             if (!desktop_events_start()) return -24;
-            desktop_bus_requests(bus_requests, broker_pid);
+            desktop_command_requests(command_requests, broker_pid, command_services);
             command_events = 1;
             break;
         }
@@ -449,7 +449,7 @@ static word *session_stack(void) {
 }
 
 static int run_processes(int channel) {
-    if (session_begin(channel, session_mode, valid, bus_requests >= 0)) return 125;
+    if (session_begin(channel, session_mode, valid, command_services)) return 125;
     size_t bytes = (word)ash_data_end - (word)ash_data;
     unsigned char *original = malloc(bytes);
     if (!original) return 125;
@@ -463,7 +463,7 @@ static int run_processes(int channel) {
 #else
         long status = enter_ash(session_stack());
 #endif
-#ifdef LINXNU_BUS_COMMANDS
+#ifdef LINXNU_DESKTOP_COMMANDS
         if (command_events) desktop_events_reset();
         command_events = 0;
 #endif
@@ -786,14 +786,16 @@ int main(int argc, char **argv) {
 #elif defined(SESSION)
 #ifdef LINXNU_NIRI_ROOT
     static int channels[DESKTOP_PEERS];
-#ifdef LINXNU_BUS_COMMANDS
-    if (argc == 6 && !strcmp(argv[3], "--bus-requests") &&
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (argc == 6 && (!strcmp(argv[3], "--bus-requests") || !strcmp(argv[3], "--desktop-requests")) &&
         (!strcmp(argv[1], "--command-fd") || !strcmp(argv[1], "--command-pty"))) {
-        if ((bus_requests = desktop_socket(argv[4], SOCK_DGRAM)) < 0 ||
+        if ((command_requests = desktop_socket(argv[4], SOCK_DGRAM)) < 0 ||
             !*argv[5] || argv[5][strspn(argv[5], "0123456789")]) return 64;
         long pid = strtol(argv[5], NULL, 10);
         if (pid <= 0 || pid > INT_MAX) return 64;
         broker_pid = (int)pid;
+        command_services = SESSION_BUS;
+        if (!strcmp(argv[3], "--desktop-requests")) command_services |= SESSION_NIRI | SESSION_WAYLAND;
         argc -= 3;
     }
 #endif

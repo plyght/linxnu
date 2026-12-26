@@ -406,7 +406,8 @@ arm-bus: build/desktop-index.json desktop-packages build/ref-kernel.o
 		$(ARM_CC) $(BUS_FLAGS) $(ARM_KERNEL) build/$$program.s $$(tail -1 build/$$program.log) -o build/$$program; \
 	done
 	python3 -B tests/session_bus.py $(ARM_RUN) $(BUS_BINARIES)
-mac-bus: build/desktop-index.json desktop-packages build/kernel.s
+mac-bus: build/desktop-index.json desktop-packages
+	test -s build/kernel.s
 	@set -e; for program in $(BUS_PROGRAMS); do \
 		python3 -B loader/bus.py $$program; \
 		$(MAC_CC) $(BUS_FLAGS) build/kernel.s build/$$program.s -o build/$$program; \
@@ -487,18 +488,29 @@ mac-quickshell: mac-quickshell-plan
 	$(MAC_CC) tests/qt_files.c $(QT_FILES) build/kernel.s -o build/test-qt-files
 	build/test-qt-files
 	$(MAC_CC) $(QT_CLIENT) build/kernel.s -o build/qs-client
-QT_EGL_CLIENT = $(filter-out build/qt.s build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_QT_EGL -DWAYLAND_EGL macos/qt_egl.c wayland/egl.c build/qt-egl.s build/qt-egl-assets.s
+QT_EGL_CLIENT = $(filter-out build/qt.s build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_QT_EGL -DWAYLAND_EGL macos/qt_egl.c wayland/egl.c build/qt-egl.o build/qt-egl-assets.s
+QT_EGL_ROOT = $(filter-out macos/assets.c build/qt-egl-assets.s,$(QT_EGL_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) $(ROOT_CLIENT) build/root-qt-egl.s
 .PHONY: arm-quickshell-egl mac-quickshell-egl
 arm-quickshell-egl: arm-winit
 	test -n "$$POND_SOURCE"
 	python3 -B loader/qt_egl.py --pond "$$POND_SOURCE" --linux > build/qt-egl-plan.log
+	$(CC) $(A64FLAGS) -c build/qt-egl.s -o build/qt-egl.o
 	$(filter-out -static,$(ARM_CC)) -Wstrict-prototypes -Wformat=2 $(QT_EGL_CLIENT) $(ARM_KERNEL) $$(tail -1 build/qt-egl-plan.log) -ldl -o build/qs-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux $(WINIT_RUN) build/winit build/qs-egl
 mac-quickshell-egl: mac-winit
 	test -n "$$POND_SOURCE"
 	python3 -B loader/qt_egl.py --pond "$$POND_SOURCE"
+	$(MAC_CC) -c build/qt-egl.s -o build/qt-egl.o
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_CLIENT) gpu/metal.m build/kernel.s -framework Foundation -framework IOSurface -framework Metal -o build/qs-egl
 	python3 -B tests/qt_egl.py metal build/winit build/qs-egl
+
+.PHONY: arm-quickshell-egl-root mac-quickshell-egl-root
+arm-quickshell-egl-root: arm-quickshell-egl arm-winit-root arm-desktop-root
+	$(filter-out -static,$(ARM_CC)) -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) build/ref-root.o $$(tail -1 build/qt-egl-plan.log) -ldl -o build/root-qs-egl
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux --root build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root
+mac-quickshell-egl-root: mac-quickshell-egl mac-winit-root mac-desktop-root
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) gpu/metal.m build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/root-qs-egl
+	python3 -B tests/qt_egl.py metal --root build/desktop-roots/ext4.img build/root-winit build/root-qs-egl build/desktop-root
 
 .PHONY: arm-winit-plan mac-winit-plan
 arm-winit-plan: build/desktop-index.json desktop-packages
@@ -583,12 +595,16 @@ mac-workstation: mac-root-session mac-desktop-root mac-bus
 		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
 	python3 -B tests/launcher.py
-.PHONY: arm-notifications mac-notifications
+.PHONY: arm-notifications mac-notifications arm-wayland-commands mac-wayland-commands
 NOTIFICATION_APPS = build/root-winit build/root-qs
 arm-notifications: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/notifications.py build/desktop-roots/ext4.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon build/gdbus
 mac-notifications: mac-workstation
 	python3 -B tests/notifications.py build/desktop-roots/ext4.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon build/gdbus
+arm-wayland-commands: arm-workstation
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/wayland_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
+mac-wayland-commands: mac-workstation
+	python3 -B tests/wayland_commands.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \
@@ -623,11 +639,11 @@ desktop-root-files: build/arch-index.json build/desktop-index.json arch-packages
 	python3 -B loader/compose.py --desktop $(POND_FILES) --materialize
 mac-desktop-root: desktop-root-files mac-inspect
 	python3 -B loader/installed.py --desktop build/desktop-roots/ext4.img
-	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_BUS_COMMANDS macos/events.c build/desktop-root.s build/root.s -o build/desktop-root
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c build/desktop-root.s build/root.s -o build/desktop-root
 	python3 -B tests/desktop_root.py build/desktop-root
 arm-desktop-root: build/ref-root.o desktop-root-files arm-inspect
 	python3 -B loader/installed.py --desktop --linux --runner "$(ARM_RUN)" --reader build/ref-inspect build/desktop-roots/ext4.img > build/ref-desktop-root.log
-	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_BUS_COMMANDS macos/events.c build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
+	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
 
 .PHONY: claims-offline mac-claims
