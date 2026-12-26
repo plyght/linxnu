@@ -1,8 +1,11 @@
+import fcntl
 import hashlib
 import io
 import json
 import mmap
 import os
+import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -21,6 +24,9 @@ PROGRAMS = {
 INDEX = "b45a83fac4444c01cd4770397945c9c5096e9ddd357019efb7bef3b5ff05920c"
 BYTES = 128 << 20
 BLOCK = 4096
+LEAF = 16384
+PREFIX = 64
+INLINE = struct.Struct("<Q5x")
 INDEX_PATH = Path("build/root-index.json")
 
 
@@ -52,6 +58,11 @@ def archive():
 
 def populate(root, files):
     root.mkdir(parents=True)
+    root.chmod(0o755)
+    for parent in {parent for path in files for parent in path.parents if parent.parts and parent not in files}:
+        directory = root / parent
+        directory.mkdir(exist_ok=True, parents=True)
+        directory.chmod(0o755)
     for path, (member, data) in files.items():
         target = root / path
         if member.isdir():
@@ -65,6 +76,23 @@ def populate(root, files):
         if not member.issym():
             target.chmod(member.mode & 0o1777)
         os.utime(target, (member.mtime, member.mtime), follow_symlinks=False)
+
+
+def install_image(source, destination):
+    try:
+        fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        os.link(source, destination)
+        source.unlink()
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = os.fstat(fd)
+        require(stat.S_ISREG(current.st_mode) and os.path.samestat(current, destination.lstat()),
+                "Linux image changed during rebuild")
+        source.replace(destination)
+    finally:
+        os.close(fd)
 
 
 def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
@@ -92,12 +120,39 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
                            check=True)
             subprocess.run(["btrfs", "check", "--readonly", "--check-data-csum", image], check=True)
         require(image.stat().st_size == image_size, "unexpected test size")
-        image.replace(path)
+        install_image(image, path)
 
 
 def inline_program(path, data):
-    return bool(data and len(data) < 16384 and (data.startswith(b"\x7fELF") or
+    return bool(data and len(data) < LEAF and (data.startswith(b"\x7fELF") or
                 (path.parent == PurePosixPath("usr/bin") and data.startswith(b"#!"))))
+
+
+def inline_prefix(data, size):
+    return INLINE.pack(len(data)) + data[:size]
+
+
+def stale_prefix(raw, start, data):
+    leaf = start - start % LEAF
+    pos = start + INLINE.size
+    if leaf + LEAF > len(raw) or pos + len(data) > leaf + LEAF:
+        return 0
+    address, = struct.unpack_from("<Q", raw, leaf + 48)
+    generation, _, count, level = struct.unpack_from("<QQIB", raw, leaf + 80)
+    table = leaf + 101 + 25 * count
+    if address != leaf or level or not count or table > start - 8:
+        return 0
+    version, = struct.unpack_from("<Q", raw, start - 8)
+    if not 0 < version <= generation or raw[pos:pos + len(data)] == data:
+        return 0
+    offset, length = struct.unpack_from("<II", raw, table - 8)
+    limit = leaf + 101 + offset
+    if limit < pos + PREFIX or limit + length > leaf + LEAF:
+        return 0
+    size = PREFIX
+    while size < len(data) and pos + size < limit and raw[pos + size] == data[size]:
+        size += 1
+    return size if size < len(data) else 0
 
 
 def inline_programs(image, files):
@@ -108,20 +163,32 @@ def inline_programs(image, files):
             if not inline_program(path, data):
                 continue
             pos = raw.find(data)
+            if pos < 0:
+                continue
+            name = path.as_posix()
             while pos >= 0:
                 end = pos + len(data)
                 if pos % BLOCK or any(raw[end:end + (-end % BLOCK)]):
-                    spans.setdefault((pos, end), path.as_posix())
+                    spans.setdefault((pos, end), (name,))
                 pos = raw.find(data, pos + 1)
+            if len(data) <= PREFIX:
+                continue
+            signature = inline_prefix(data, PREFIX)
+            start = raw.find(signature)
+            while start >= 0:
+                size = stale_prefix(raw, start, data)
+                if size:
+                    spans.setdefault((start, start + INLINE.size + size), (name, size))
+                start = raw.find(signature, start + 1)
         cursor = 0
-        for (pos, end), name in sorted(spans.items()):
+        for (pos, end), program in sorted(spans.items()):
             require(pos >= cursor, "overlapping inline programs")
             if pos >= cursor + (-cursor % BLOCK):
                 inline.append([])
                 cursor = pos - pos % BLOCK
             else:
                 inline[-1].pop()
-            inline[-1].extend([name, raw[cursor:pos].hex(), raw[end:end + (-end % BLOCK)].hex()])
+            inline[-1].extend([*program, raw[cursor:pos].hex(), raw[end:end + (-end % BLOCK)].hex()])
             cursor = end
     return [list(entry) for entry in dict.fromkeys(map(tuple, inline))]
 
@@ -137,18 +204,28 @@ def chunks(files, inline=()):
                 yield data[i:i + BLOCK].ljust(BLOCK, b"\0")
     seen = set()
     for entry in inline:
-        require(isinstance(entry, list) and len(entry) >= 3 and len(entry) % 2 and
-                all(isinstance(s, str) for s in entry) and tuple(entry) not in seen, "invalid inline recipe")
+        require(isinstance(entry, list) and len(entry) >= 3 and isinstance(entry[-1], str) and
+                all(type(s) in (str, int) for s in entry) and tuple(entry) not in seen, "invalid inline recipe")
         seen.add(tuple(entry))
         extent = bytearray()
-        for i in range(0, len(entry) - 1, 2):
+        i = 0
+        while i < len(entry) - 1:
+            require(isinstance(entry[i], str), "invalid inline path")
             path = PurePosixPath(entry[i])
+            i += 1
             require(path in files, "unexpected inline file")
             data = files[path][1]
             require(inline_program(path, data), "invalid inline program")
-            prefix = bytes.fromhex(entry[i + 1])
+            if isinstance(entry[i], int):
+                size = entry[i]
+                require(PREFIX <= size < len(data), "invalid inline prefix length")
+                data = inline_prefix(data, size)
+                i += 1
+            require(i < len(entry) - 1 and isinstance(entry[i], str), "invalid inline metadata")
+            prefix = bytes.fromhex(entry[i])
+            i += 1
             require(len(prefix) < BLOCK and metadata(prefix) and
-                    (not i or len(prefix) < -len(extent) % BLOCK), "invalid inline metadata")
+                    (not extent or len(prefix) < -len(extent) % BLOCK), "invalid inline metadata")
             extent.extend(prefix)
             extent.extend(data)
         suffix = bytes.fromhex(entry[-1])
@@ -213,7 +290,7 @@ def materialize(image, files, allow_inline=False, image_size=BYTES):
             for piece in iter(lambda: src.read(65536), b""):
                 h.update(piece)
             require(h.hexdigest() == spec["sha256"], "unexpected reconstituted image")
-        path.replace(image)
+        install_image(path, image)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -76,7 +77,8 @@ def cleanup_parent(receipt, report, path):
         require(len(parents) == 1, "Unknown test image parent")
         return parents[0]
     parent = whole(receipt)
-    require(whole(attachment(report, path)) == parent, "Attachment changed before detach")
+    current = attachment(report, path)
+    require(verify(current, report, path)[0] == parent, "Attachment changed before detach")
     return parent
 
 
@@ -93,6 +95,8 @@ def verify(receipt, report, path):
 def hdiutil(*args):
     result = subprocess.run(["/usr/bin/hdiutil", *args], stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=60)
+    if args[0] == "detach":
+        return result.returncode
     require(result.returncode == 0, "hdiutil " + args[0] + " failed")
     if "-plist" in args:
         report = plistlib.loads(result.stdout)
@@ -114,8 +118,23 @@ def block_node(name):
         os.close(fd)
 
 
+def detach_image(receipt, path, original):
+    for attempt, delay in enumerate((0, 0.25, 0.5, 1, 2, 4), 1):
+        if delay:
+            time.sleep(delay)
+        require(os.path.samestat(original, path.lstat()), "Test image changed before detach")
+        parent = cleanup_parent(receipt, hdiutil("info", "-plist"), path)
+        status = hdiutil("detach", parent)
+        if not status:
+            return
+        print(f"Test image detach attempt {attempt} returned status {status}", file=sys.stderr)
+    raise Rejected("hdiutil detach failed after six verified attempts")
+
+
 @contextlib.contextmanager
 def attached(path, *, direct=False):
+    original = path.lstat()
+    require(stat.S_ISREG(original.st_mode), "Expected a regular test image")
     receipt = hdiutil("attach", "-readonly", "-nomount", "-plist",
                       "-imagekey", "diskimage-class=CRawDiskImage",
                       "-drivekey", "linxnu-image-test=readonly", str(path))
@@ -131,8 +150,7 @@ def attached(path, *, direct=False):
             if direct:
                 verify(receipt, hdiutil("info", "-plist"), path)
     finally:
-        parent = cleanup_parent(receipt, hdiutil("info", "-plist"), path)
-        hdiutil("detach", parent)
+        detach_image(receipt, path, original)
 
 
 @contextlib.contextmanager
@@ -259,11 +277,12 @@ def offline():
         mounted["system-entities"][names.index(name)]["mount-point"] = "mounted"
         bad.append([{**info, **mounted}])
     for images in bad:
-        try:
-            verify(receipt, {"images": images}, path)
-        except Rejected:
-            continue
-        raise Rejected("Unsafe image metadata accepted")
+        for check in (verify, cleanup_parent):
+            try:
+                check(receipt, {"images": images}, path)
+            except Rejected:
+                continue
+            raise Rejected("Unsafe image metadata accepted")
     print("PASS attached image metadata rejects mounted, writable, mismatched and ambiguous devices")
 
 

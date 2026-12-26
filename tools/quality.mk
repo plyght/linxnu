@@ -12,8 +12,10 @@ check-pacing: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/pacing.c -o build/test-pacing
 	./build/test-pacing
 
-.PHONY: check-client-exec check-desktop-imports
-check: check-client-exec check-desktop-imports
+.PHONY: check-client-exec check-desktop-imports check-inline-programs
+check: check-client-exec check-desktop-imports check-inline-programs
+check-inline-programs:
+	python3 -B tests/inline_programs.py
 check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import desktop_terminal; desktop_terminal.check_screen()'
 	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config, desktop_scale'

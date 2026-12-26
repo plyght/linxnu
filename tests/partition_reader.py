@@ -24,9 +24,9 @@ PHYSICAL = BUILD / "media-inspect"
 
 def check_summary(files):
     result = summary(files)
-    require(result == ["Found 39 eligible commands in /usr/bin.", "Resolved bash, niri, quickshell, foot.",
+    require(result == ["Found 40 eligible commands in /usr/bin.", "Resolved bash, niri, quickshell, foot.",
                        "Read 123 distinct ELF files. No installed programs were started."],
-            "Unexpected command inventory or dependencies")
+            f"Unexpected command inventory or dependencies {result!r}")
 
 
 def offline():
