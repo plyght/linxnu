@@ -70,26 +70,36 @@ def scroll(session, root, bus, cwd, errors, bash, qs, stream):
     require((mode["width"], mode["height"]) == (1024, 768), "Expected the fixed terminal test output")
     prefix = TERMINAL.replace(b"max-shm-pool-size-mb=0 ", b"max-shm-pool-size-mb=32 ")
     require(prefix != TERMINAL, "Expected the adaptive terminal options")
-    command = (prefix + b"/usr/bin/bash --noprofile --norc -c 'read -r || exit 1; "
-               b'printf "\\n%.0s" {1..85}; printf "\\033[48;2;0;255;0m%45s\\033[m\\n" x; '
+    command = (prefix + b"/usr/bin/bash --noprofile --norc -c '"
+               b'printf "\\n%.0s" {1..85}; printf "\\033[48;2;0;255;0m%32s\\033[m\\n\\033[48;2;255;0;255m%32s\\033[m" x x; '
                b"for i in 1 2 3 4; do read -r || exit 2; done'\n")
     with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell):
         client.sendall(command)
         client.shutdown(socket.SHUT_WR)
         focused(session, qs, shell, "foot", 1)
-        stripe = bytes.fromhex("00ff00ff") * 100
+        green = bytes.fromhex("00ff00ff") * 100
+        magenta = bytes.fromhex("ff00ffff") * 100
+
+        def band(frame, stripe):
+            return frame.find(stripe, 96 * WIDTH * 4) // (WIDTH * 4), frame.rfind(stripe) // (WIDTH * 4)
+
+        origin = height = None
         for step in range(4):
-            type_line(session.seat, "")
+            if step:
+                type_line(session.seat, "")
             deadline = time.monotonic() + 45
+            last = None
             for frame in stream:
-                require(time.monotonic() < deadline and shell.poll() is None, "Foot did not scroll one row")
-                start = frame.find(stripe, 96 * WIDTH * 4) // (WIDTH * 4)
-                if start < 0 or frame.count(bytes.fromhex("242424ff")) < 240000:
+                require(time.monotonic() < deadline and shell.poll() is None,
+                        f"Foot scroll step {step} failed, origin={origin}, height={height}, last rows={last}")
+                last = band(frame, green), band(frame, magenta)
+                (start, end), (below, bottom) = last
+                rows = end - start + 1
+                if start < 0 or rows < 10 or below != end + 1 or bottom - below + 1 != rows:
                     continue
-                rows = frame.rfind(stripe) // (WIDTH * 4) - start + 1
+                if frame.count(bytes.fromhex("242424ff")) < 240000:
+                    continue
                 if step == 0:
-                    if rows < 10:
-                        continue
                     origin, height = start, rows
                 if start == origin - step * height and rows == height:
                     break
