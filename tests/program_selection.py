@@ -75,6 +75,26 @@ def python_commands(source, commands):
         rejected(lambda: Files(Inventory(changed)).select(5, request), "SHA-256 mismatch for " + Path(name).name)
 
 
+def shared_failures(source, cat):
+    cases = (("libz.so.9", "missing approved dependency libz.so.9"),
+             ("libx.so.0", "reader status -8"), ("libq.so.5", "ET_DYN"))
+    entries = {**source, "/usr/bin/cat": cat, "/usr/lib/libx.so.0": -8, "/usr/lib/libq.so.5": cat[:20] + bytes(64)}
+    for index, (library, _) in enumerate(cases):
+        program = cat.replace(b"libc.so.6", library.encode("ascii"))
+        entries.update({f"/usr/bin/a{index}{n:03}": program for n in range(850)})
+    reader = Inventory(entries)
+    files = Files(reader)
+    bundle, excluded = files.select(2, linux=True, desktop=True)
+    require([bundle.objects[row[4]].elf.name for row in bundle.programs] == ["bash", "cat"] and
+            len(excluded) == 2550 and files.requests < MAX_REQUESTS, "Shared failures exhausted the reader")
+    for index, (library, reason) in enumerate(cases):
+        require(reader.requests.count("/usr/lib/" + library) == 1 and
+                all(reason in excluded[f"a{index}{n:03}"] for n in range(850)),
+                "Repeated lookup or wrong exclusion for " + library)
+    require(files.bytes == sum(len(obj.elf.data) for obj in bundle.objects) and len(files.paths) == len(bundle.objects),
+            "Rejected dependencies entered the command bundle")
+
+
 def exercise():
     source = {"/" + str(path): load(ROOT / path, digest).data for path, digest in ELFS.items()}
     source["/bin/sh"] = source["/usr/bin/bash"]
@@ -126,6 +146,7 @@ def exercise():
                     b"/usr/bin/a-script" in data and b"/usr/bin/a-rela" not in data,
                     "Adapters separated from code or the wrong commands were emitted")
     small = {name: data for name, data in source.items() if not name.startswith("/usr/bin/") or name == "/usr/bin/bash"}
+    shared_failures(small, cat.data)
     rejected(Files(Inventory({**small, "/usr/bin/a-bad": b"x" * 64})).discovered, "ET_DYN")
     rejected(lambda: Files(Inventory({**small, "/usr/bin/error": -5})).select(2), "status -5", ReaderError)
     rejected(lambda: Files(Inventory({**small, "/usr/bin/short": 0})).select(2), "invalid file size", ReaderError)

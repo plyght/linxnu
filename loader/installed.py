@@ -37,6 +37,7 @@ class Files:
     def __init__(self, sock):
         self.sock = sock
         self.images = {}
+        self.unavailable = {}
         self.script_data = {}
         self.scripts = {}
         self.python = {}
@@ -76,13 +77,15 @@ class Files:
         require(len(name) < 80, "Linux image path too long")
         size = self.request(name)
         if size == -2:
+            self.unavailable[path] = None
             return None
         if size < 0:
             reason = {-8: "short read or unsupported file header", -13: "access, file type, mode, size or read budget",
                       -18: "path crosses a mount", -20: "invalid directory", -40: "invalid symbolic link"}
             if size not in reason:
                 raise ReaderError(f"Linux image reader failed for {path} with status {size}")
-            raise ValueError(f"{path} ({reason[size]}, reader status {size})")
+            self.unavailable[path] = f"{path} ({reason[size]}, reader status {size})"
+            raise ValueError(self.unavailable[path])
         if not 0 < size <= MAX_FILE:
             raise ReaderError("invalid file size from Linux image reader")
         data = receive(self.sock, size)
@@ -91,6 +94,11 @@ class Files:
 
     def __contains__(self, path):
         if path not in self.images:
+            if path in self.unavailable:
+                reason = self.unavailable[path]
+                if reason is None:
+                    return False
+                raise ValueError(reason)
             data = self.read(path)
             image = None
             if data is not None:
@@ -110,7 +118,8 @@ class Files:
                     try:
                         image = Elf(path.name, data, extension=path)
                     except ValueError as error:
-                        raise ValueError(f"{path} ({error})") from error
+                        self.unavailable[path] = f"{path} ({error})"
+                        raise ValueError(self.unavailable[path]) from error
                     self.paths[path.name] = path
             self.images[path] = image
         return self.images[path] is not None
