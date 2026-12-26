@@ -5,6 +5,7 @@ check: check-pool check-scripts check-input-flow
 check: check-client-exec check-desktop-imports
 check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands'
+	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline
 ifeq ($(shell uname -s),Darwin)
 CLIENT_EXEC_LINK = -Wl,-dead_strip
 else
@@ -65,6 +66,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DLINXNU_DURABILITY -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DLINXNU_PERSISTENCE -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c lab/root.c lab/volume.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/inspect.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DLINXNU_MEDIA_READER -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/inspect.c macos/storage.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
 quality: format-check lint typecheck check

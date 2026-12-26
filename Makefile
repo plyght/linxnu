@@ -63,6 +63,8 @@ build/kernel.s: build/payload.elf tools/macho.py build/probe.elf tests/hosted.py
 mac-check: | build
 	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST -fsyntax-only macos/attached.c macos/storage.c
 	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST -DLINXNU_DIRECT_TEST -fsyntax-only macos/attached.c macos/storage.c
+	$(MAC_CC) $(MEDIA_READER) -fsyntax-only
+	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE -fsyntax-only
 	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -DLINXNU_WINIT -DLINXNU_WINDOW -DWAYLAND_EGL -c macos/desktop.m -o build/desktop-window.o
@@ -200,6 +202,17 @@ arm-inspect: build/ref-root.o
 	$(ARM_CC) $(INSPECT) build/ref-root.o -o build/ref-inspect
 mac-inspect:
 	$(MAC_CC) $(INSPECT) build/root.s -o build/inspect
+
+.PHONY: mac-media-inspect mac-media-check arm-media-check
+MEDIA_READER = $(INSPECT) -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
+MEDIA_LIBS = build/root.s -framework CoreFoundation -framework IOKit -framework DiskArbitration
+mac-media-inspect:
+	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
+mac-media-check: mac-media-inspect mac-desktop-root
+	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
+	python3 -B tests/partition_reader.py --devices
+arm-media-check: arm-desktop-root
+	python3 -B tests/partition_reader.py --images $(ARM_RUN) build/ref-inspect
 MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability

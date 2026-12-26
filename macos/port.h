@@ -16,7 +16,11 @@ struct volume_selection {
     unsigned long parent, start, length;
     unsigned int sector, kind;
 };
-#ifdef LINXNU_DIRECT_TEST
+#ifdef LINXNU_MEDIA_READER
+unsigned long linxnu_media_identity(int, const struct volume_selection *, int);
+int linxnu_lease_live(void);
+int linxnu_lease_end(void);
+#elif defined(LINXNU_DIRECT_TEST)
 unsigned long linxnu_pair(int, int, const struct volume_selection *, unsigned long *);
 int linxnu_pair_live(int, int, const struct volume_selection *);
 #elif defined(LINXNU_ATTACHED_TEST)

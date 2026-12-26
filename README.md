@@ -124,6 +124,8 @@ The smoke test exits after Linux shuts down. The transcript window opened by `./
 
 The [partition preflight](docs/storage-preflight.md) compares a selected GPT partition UUID against two local metadata scans. It never opens a device. For a separate optional check on macOS, run `python3 tools/storage.py`. It asks `diskutil list` for internal physical disks and prints counts of recognized Linux partition types. It omits disk names, identifiers, labels and sizes. The partition type is a hint. It cannot tell us whether Aurora uses ext4, Btrfs or encryption. The check never mounts a volume or reads files from it.
 
+The separate [partition reader](loader/media.py) builds with `make mac-media-inspect` after preparing `build/root.s`. It uses a read-only child device and a Disk Arbitration claim. It reports which of Bash, Niri, Quickshell and Foot have resolvable ELF dependencies. It never runs them. Internal SSD access remains unverified. The [device tests](tests/partition_reader.py) run only on disposable disk images.
+
 ## Test storage on disposable images
 
 On Linux with the lab toolchain, e2fsprogs and btrfs-progs 6.14, run `make linux-storage` followed by `make build/storage.s build/sample.ext4 build/sample.btrfs build/ash.s`. This builds a separate LKL with a synchronous [read-only block driver](linux/volume.c). It lives in the library, with no module installed in the host kernel. Use the matching assembly and the two generated test images on the Apple silicon runner with `make mac-storage`.

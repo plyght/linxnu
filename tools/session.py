@@ -82,7 +82,7 @@ def root_env(image, selection_fd=None):
     return env
 
 
-def selection_record(image, selection, *, direct=False):
+def selection_bytes(selection):
     if not isinstance(selection, tuple) or len(selection) != 8:
         raise ValueError("Invalid Linux image selection")
     uid, parent, child, size, sector, start, length, kind = selection
@@ -94,6 +94,12 @@ def selection_record(image, selection, *, direct=False):
             size % sector or start % sector or length % 4096 or not 128 << 20 <= length <= 2 << 40 or
             start < 2 * sector + 16384 or start + length > size - sector - 16384):
         raise ValueError("Invalid Linux image selection")
+    return struct.pack("<16sQQQII", uid.bytes_le, size, start, length, sector, 1 if kind == "data" else 2)
+
+
+def selection_record(image, selection, *, direct=False):
+    record = selection_bytes(selection)
+    uid, parent, child, size, sector, start, length, kind = selection
     info = os.fstat(image.fileno())
     if direct:
         if (not stat.S_ISBLK(info.st_mode) or image.fileno() < 3 or
@@ -104,12 +110,13 @@ def selection_record(image, selection, *, direct=False):
             raise ValueError("Invalid test image parent")
     elif size != info.st_size:
         raise ValueError("Invalid Linux image selection")
-    return struct.pack("<16sQQQII", uid.bytes_le, size, start, length, sector, 1 if kind == "data" else 2)
+    return record
 
 
 def client_env():
     env = os.environ.copy()
-    for key in ("LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT", "LINXNU_DURABILITY"):
+    for key in ("LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT", "LINXNU_DURABILITY",
+                "LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"):
         env.pop(key, None)
     return env
 
@@ -121,6 +128,29 @@ class SharedRoot(NamedTuple):
 
 
 @contextlib.contextmanager
+def selection_channel(payload):
+    reader, writer = os.pipe()
+    try:
+        with os.fdopen(writer, "wb", buffering=0) as pipe:
+            os.set_blocking(reader, False)
+            if pipe.write(payload) != len(payload):
+                raise OSError("Short Linux volume selection")
+        yield reader
+    finally:
+        os.close(reader)
+
+
+@contextlib.contextmanager
+def media_handles(fd, selection):
+    if (type(fd) is not int or fd < 3 or not stat.S_ISBLK(os.fstat(fd).st_mode) or
+            fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_ACCMODE | os.O_APPEND) != os.O_RDONLY):
+        raise ValueError("Expected a read-only partition")
+    with selection_channel(selection_bytes(selection)) as reader:
+        env = dict(client_env(), LINXNU_MEDIA_FD=str(fd), LINXNU_MEDIA_SELECTION=str(reader))
+        yield [fd, reader], env
+
+
+@contextlib.contextmanager
 def root_handles(image, selection=None, *, attached_fd=None, direct=False):
     if direct and (selection is None or attached_fd is None or attached_fd == image.fileno()):
         raise ValueError("Missing test partition")
@@ -129,12 +159,7 @@ def root_handles(image, selection=None, *, attached_fd=None, direct=False):
         selection_fd = None
         if selection is not None:
             payload = selection_record(image, selection, direct=direct)
-            selection_fd, writer = os.pipe()
-            services.callback(os.close, selection_fd)
-            with os.fdopen(writer, "wb", buffering=0) as pipe:
-                os.set_blocking(selection_fd, False)
-                if pipe.write(payload) != len(payload):
-                    raise OSError("Short Linux image selection")
+            selection_fd = services.enter_context(selection_channel(payload))
             fds.append(selection_fd)
         env = root_env(image, selection_fd)
         if attached_fd is not None:

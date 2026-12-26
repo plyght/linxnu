@@ -1,4 +1,6 @@
 import os
+import socket
+import struct
 import sys
 import tempfile
 import time
@@ -9,6 +11,40 @@ from private_bus import session_bus
 from quickshell import LAYER
 from session import command_stream, desktop, root_image, shared_root
 from volumes import digest
+from wayland import message, string
+
+
+def disconnect_during_keymap(session):
+    display, allocator = session.wayland()
+    with display, allocator:
+        display.settimeout(10)
+        allocator.settimeout(10)
+        display.sendall(message(1, 1, 2))
+        data = bytearray()
+        files = []
+        try:
+            for _ in range(256):
+                while len(data) < 8 or len(data) < struct.unpack_from("<H", data, 6)[0]:
+                    packet, rights, flags, _ = socket.recv_fds(display, 65536, 2)
+                    files.extend(rights)
+                    require(packet and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC), "Incomplete display event")
+                    data.extend(packet)
+                target, op, size = struct.unpack_from("<IHH", data)
+                require(size >= 8 and not size % 4, "Malformed display event")
+                payload = data[8:size]
+                del data[:size]
+                if target == 2 and op == 0 and payload[8:16] == b"wl_seat\0":
+                    seat = struct.unpack_from("<I", payload)[0]
+                    display.sendall(message(2, 0, seat, string("wl_seat"), 1, 3) + message(3, 1, 4))
+                if target == 4 and op == 0:
+                    require(len(files) == 1 and len(payload) == 8, "Missing keyboard descriptor")
+                    allocator.shutdown(socket.SHUT_RD)
+                    require(socket.send_fds(allocator, [b"K"], files) == 1, "Missing keymap request")
+                    return
+            raise ValueError("No keyboard keymap")
+        finally:
+            for fd in files:
+                os.close(fd)
 
 
 def discover(channel):
@@ -54,6 +90,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
+        disconnect_during_keymap(session)
         with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (channel, shell), \
                 session.connection() as ipc:
             discover(channel)

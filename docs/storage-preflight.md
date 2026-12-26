@@ -39,12 +39,32 @@ a stable diskutil schema or confirm how the current OS reports Linux slices.
 The tests use only synthetic XML and binary plists. Missing required keys
 block discovery.
 
-Two matching scans can race a device change. A future broker would need a
-successful [Disk Arbitration claim](https://github.com/apple-oss-distributions/DiskArbitration/blob/a542bda934211dc3c301bfdcc7f21349c4164a85/DiskArbitration/DiskArbitration.h#L438-L485),
-proof of exclusion against existing and new writers through all aliases, and
-identity and geometry checks on the actual acquired resource. The claim alone
-doesn't demonstrate those properties. The appropriate authorization path for
-internal partition I/O remains unverified. macOS [sandbox and Full Disk Access
+The separate [reader](../loader/media.py) is experimental. For a trusted,
+cleanly shut down Linux installation, `python3 -B loader/media.py --inspect`
+accepts one GPT partition UUID on standard input. It requires the
+`mac-media-inspect` build and an unprivileged macOS account that can already
+open the selected partition. It has no elevation path. It rescans the
+metadata around the open, checks the device node and passes the child
+descriptor and selection record to a private inspection process. It never
+opens the whole disk. It relies on the partition geometry reported by
+macOS and cannot independently verify the parent's two GPT copies.
+
+The [native verifier](../macos/attached.c) checks the IOKit ancestry, Linux
+type, partition UUID, block size, offset and length. The [claim worker](../macos/lease.c)
+holds a [Disk Arbitration claim](https://github.com/apple-oss-distributions/DiskArbitration/blob/a542bda934211dc3c301bfdcc7f21349c4164a85/DiskArbitration/DiskArbitration.h#L438-L485)
+while the Linux filesystem code inspects the selected device. Reads require
+a live claim and stay within the selected partition. The build contains no
+block write callback. Linux uses read-only mounts with ext4 journal recovery
+and Btrfs log replay disabled. It reads the program inventory and a bounded
+set of executables and libraries. It accepts the report only after clean
+unmount, identity recheck and claim release.
+
+The physical reader refuses marked virtual test media. The test build accepts
+only a marked read-only disk image and requires the parent to be unmounted.
+The claim can coordinate cooperating clients. It cannot exclude independent
+raw writers, establish a clean shutdown or make write-back safe. Do not use
+the reader on a hibernated, damaged or concurrently used installation.
+The authorization path for internal partition I/O remains unverified. macOS [sandbox and Full Disk Access
 controls](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
 are separate from metadata discovery. A successful query cannot establish TCC
 authorization or confer a raw descriptor. This check requests no security

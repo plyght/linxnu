@@ -480,6 +480,9 @@ jobs:
       - name: Read a partition of a read-only hdiutil attachment
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-attached POND_SOURCE=build/pond
+      - name: Inspect an isolated Linux partition under a Disk Arbitration claim
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-desktop-root mac-media-check
       - name: Read the GPT and filesystem only from the two verified test devices
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-direct POND_SOURCE=build/pond
@@ -491,7 +494,7 @@ jobs:
         run: |
           test "$(uname -m)" = aarch64
           sudo apt-get update && sudo apt-get install -y gcc binutils llvm libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg e2fsprogs btrfs-progs
-          make --keep-going -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-wayland-commands arm-foot arm-egl-commands arm-egl-session arm-quickshell-egl-overlays arm-terminal-ui arm-persistence arm-installed CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          make --keep-going -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-wayland-commands arm-foot arm-egl-commands arm-egl-session arm-quickshell-egl-overlays arm-terminal-ui arm-persistence arm-installed arm-media-check CC=gcc ARM_RUN= POND_SOURCE=build/pond
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/keymap.py build/winit build/qs-client
           python3 -B tests/llvm_annotations.py
           python3 -B tests/installed.py build/ref-inspect build/ref-installed

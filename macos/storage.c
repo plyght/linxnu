@@ -19,6 +19,9 @@ typedef unsigned long word;
 #if defined(LINXNU_DIRECT_TEST) && (!defined(LINXNU_ATTACHED_TEST) || !defined(LINXNU_NIRI_ROOT))
 #error Direct reads require the attached image root service
 #endif
+#if defined(LINXNU_MEDIA_READER) && (!defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST) || defined(LINXNU_ATTACHED_TEST))
+#error Selected partition inspection requires a separate read-only root build
+#endif
 
 extern long linxnu_volume(void *, word, void (*)(const char *, int), unsigned long long (*)(void),
                           const struct volume_source *, enum volume_format, exercise_fn)
@@ -30,6 +33,11 @@ struct file {
     word size;
     word count;
     word transferred;
+#ifdef LINXNU_MEDIA_READER
+    struct volume_selection target;
+    word identity;
+    int failed;
+#endif
 #ifdef LINXNU_ATTACHED_TEST
     struct volume_selection target;
     int slice, failed;
@@ -142,7 +150,14 @@ static int slice_read(struct file *file, word pos, unsigned char *dst, word n) {
 static int read_at(void *context, word pos, void *dst, word n) {
     struct file *file = context;
     if (!n || pos > file->size || n > file->size - pos || n > 16384) return -1;
-#ifdef LINXNU_DIRECT_TEST
+#ifdef LINXNU_MEDIA_READER
+    if (!file->identity || file->failed || !linxnu_lease_live() || read_exact(file->fd, pos, dst, n) ||
+        !linxnu_lease_live()) {
+        memset(dst, 0, n);
+        file->failed = 1;
+        return -1;
+    }
+#elif defined(LINXNU_DIRECT_TEST)
     if (!file->serial || !file->parent_serial || file->failed ||
         !linxnu_pair_live(file->fd, file->slice, &file->target) ||
         read_exact(file->slice, pos, dst, n) || !linxnu_pair_live(file->fd, file->slice, &file->target)) {
@@ -226,6 +241,18 @@ static int read_selection(const char *number, struct volume_selection *record) {
 #endif
 
 static int select_volume(struct file *file) {
+#ifdef LINXNU_MEDIA_READER
+    const char *number = getenv("LINXNU_MEDIA_SELECTION");
+    struct volume_selection *s = &file->target;
+    static const unsigned char empty[16];
+    if (!number || !read_selection(number, s) || !memcmp(empty, s->id, sizeof empty) ||
+        (s->sector != 512 && s->sector != 4096) || s->parent % s->sector || s->start % s->sector ||
+        s->start < 2 * s->sector + 16384 || s->start >= s->parent ||
+        s->length > s->parent - s->start || s->parent - s->start - s->length < s->sector + 16384) return 0;
+    file->size = s->length;
+    file->identity = linxnu_media_identity(file->fd, s, 1);
+    return file->identity && linxnu_media_identity(file->fd, s, 0) == file->identity;
+#else
     const char *table = getenv("LINXNU_SAMPLE_GPT");
 #ifdef LINXNU_ATTACHED_TEST
 #ifdef LINXNU_DIRECT_TEST
@@ -287,6 +314,7 @@ static int select_volume(struct file *file) {
     file->size = area.length;
     return 1;
 #endif
+#endif
 }
 
 static int same_file(const struct stat *before, int fd) {
@@ -304,7 +332,12 @@ static int same_file(const struct stat *before, int fd) {
 
 long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
                 unsigned long long (*now)(void), exercise_fn exercise) {
+#ifdef LINXNU_MEDIA_READER
+    if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") || getenv("LINXNU_DURABILITY")) return -1;
+    const char *source = getenv("LINXNU_MEDIA_FD");
+#else
     const char *source = getenv("LINXNU_SAMPLE_FD");
+#endif
     if (!source || !*source || strspn(source, "0123456789") != strlen(source)) return -1;
     errno = 0;
     long fd = strtol(source, NULL, 10);
@@ -317,8 +350,10 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     else if (strcmp(action, "verify")) return -1;
 #endif
     struct stat info;
-#ifdef LINXNU_DIRECT_TEST
+#if defined(LINXNU_DIRECT_TEST) || defined(LINXNU_MEDIA_READER)
     if (getenv("LINXNU_DURABILITY") || fstat((int)fd, &info) || !S_ISBLK(info.st_mode)) return -1;
+    int flags = fcntl((int)fd, F_GETFL);
+    if (flags < 0 || (flags & (O_ACCMODE | O_APPEND)) != O_RDONLY) return -1;
     struct file file = {.fd = (int)fd};
 #else
     if (fstat((int)fd, &info) || !S_ISREG(info.st_mode) || info.st_size < (1 << 20) ||
@@ -353,6 +388,13 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
         result = -1;
 #endif
     if (mode == O_RDONLY && !same_file(&info, file.fd)) result = -1;
+#ifdef LINXNU_MEDIA_READER
+    if (file.identity) {
+        if (file.failed || !file.count || !linxnu_lease_live() ||
+            linxnu_media_identity(file.fd, &file.target, 0) != file.identity) result = -1;
+        if (!linxnu_lease_end()) result = -1;
+    } else result = -1;
+#endif
 #ifdef LINXNU_ATTACHED_TEST
 #ifdef LINXNU_DIRECT_TEST
     if (file.failed || file.verified <= initial || !file.serial || !direct_match(&file)) result = -1;
@@ -367,7 +409,9 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #endif
     if (close(file.fd)) result = -1;
     if (result > 0) {
-#ifdef LINXNU_DIRECT_TEST
+#ifdef LINXNU_MEDIA_READER
+        fputs("PASS selected child read-only, claim released\n", stderr);
+#elif defined(LINXNU_DIRECT_TEST)
         fprintf(stderr, "PASS read-only device, %lu direct partition reads\n", file.verified - initial);
 #elif defined(LINXNU_ATTACHED_TEST)
         fprintf(stderr, "PASS read-only attached image, %lu verified partition reads\n", file.verified);

@@ -112,9 +112,15 @@ class Files:
 
 @contextlib.contextmanager
 def mounted(command, image, selection=None, *, attached_fd=None, direct=False):
+    handles = root_handles(image, selection, attached_fd=attached_fd, direct=direct)
+    with reader(command, handles, b" direct partition reads" if direct else None) as files:
+        yield files
+
+
+@contextlib.contextmanager
+def reader(command, handles, evidence=None):
     client, server = socket.socketpair()
-    with client, server, tempfile.TemporaryFile() as errors, root_handles(
-            image, selection, attached_fd=attached_fd, direct=direct) as (fds, env), launch(
+    with client, server, tempfile.TemporaryFile() as errors, handles as (fds, env), launch(
             command, stdin=server, stdout=server, stderr=errors, pass_fds=fds, env=env) as process:
         server.close()
         client.settimeout(45)
@@ -131,7 +137,7 @@ def mounted(command, image, selection=None, *, attached_fd=None, direct=False):
         errors.seek(0)
         log = errors.read(16384)
         require(code == 0 and log.count(b" unmounted, ") == 1 and
-                (not direct or log.count(b" direct partition reads") == 1),
+                (not evidence or log.count(evidence) == 1),
                 "Linux image inspection failed to unmount cleanly")
 
 

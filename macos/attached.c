@@ -1,7 +1,11 @@
 #include "port.h"
 #include "../core/volume.h"
-#if !defined(__APPLE__) || !defined(LINXNU_ATTACHED_TEST) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST)
-#error The attached image verifier requires the macOS read-only root test
+#if !defined(__APPLE__) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST) || \
+    defined(LINXNU_ATTACHED_TEST) == defined(LINXNU_MEDIA_READER)
+#error Choose one read-only macOS partition verifier
+#endif
+#if defined(LINXNU_MEDIA_READER) && defined(LINXNU_DIRECT_TEST)
+#error A selected media reader cannot accept the parent device
 #endif
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -17,6 +21,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <uuid/uuid.h>
+
+#ifdef LINXNU_MEDIA_READER
+int linxnu_lease_begin(io_service_t, uint64_t);
+#ifndef LINXNU_MEDIA_FIXTURE
+#define LINXNU_INTERNAL_MEDIA
+#endif
+#endif
 
 static int attachment_check(int ok, const char *stage) {
     if (!ok) fprintf(stderr, "Attachment rejected at %s\n", stage);
@@ -38,15 +49,23 @@ static int text(CFDictionaryRef props, CFStringRef key, const char *expected) {
            CFStringGetLength(s) == (CFIndex)strlen(value) && !strcasecmp(value, expected);
 }
 
-static int test_image(io_registry_entry_t disk) {
+static int transport(io_registry_entry_t disk) {
     IOOptionBits flags = kIORegistryIterateRecursively | kIORegistryIterateParents;
     CFDictionaryRef protocol = IORegistryEntrySearchCFProperty(disk, kIOServicePlane,
                                 CFSTR("Protocol Characteristics"), NULL, flags);
     CFTypeRef marker = IORegistryEntrySearchCFProperty(disk, kIOServicePlane,
                         CFSTR("linxnu-image-test"), NULL, flags);
+#ifdef LINXNU_INTERNAL_MEDIA
+    CFStringRef link = protocol && CFGetTypeID(protocol) == CFDictionaryGetTypeID() ?
+                       CFDictionaryGetValue(protocol, CFSTR("Physical Interconnect")) : NULL;
+    int ok = attachment_check(link && CFGetTypeID(link) == CFStringGetTypeID() && CFStringGetLength(link) &&
+                   !text(protocol, CFSTR("Physical Interconnect"), "Virtual Interface") &&
+                   text(protocol, CFSTR("Physical Interconnect Location"), "Internal") && !marker, "internal media");
+#else
     int ok = attachment_check(protocol && CFGetTypeID(protocol) == CFDictionaryGetTypeID() &&
                    text(protocol, CFSTR("Physical Interconnect"), "Virtual Interface"), "protocol") &&
              attachment_check(marker && CFEqual(marker, CFSTR("readonly")), "marker");
+#endif
     if (marker) CFRelease(marker);
     if (protocol) CFRelease(protocol);
     return ok;
@@ -80,8 +99,13 @@ static int matches(CFDictionaryRef part, CFDictionaryRef disk, dev_t device,
            number(part, CFSTR("BSD Minor"), minor(device)) &&
            CFDictionaryGetValue(part, CFSTR("Whole")) == kCFBooleanFalse &&
            CFDictionaryGetValue(disk, CFSTR("Whole")) == kCFBooleanTrue &&
+#ifdef LINXNU_INTERNAL_MEDIA
+           CFDictionaryGetValue(disk, CFSTR("Removable")) == kCFBooleanFalse &&
+           CFDictionaryGetValue(disk, CFSTR("Ejectable")) == kCFBooleanFalse &&
+#else
            CFDictionaryGetValue(part, CFSTR("Writable")) == kCFBooleanFalse &&
            CFDictionaryGetValue(disk, CFSTR("Writable")) == kCFBooleanFalse &&
+#endif
            CFDictionaryGetValue(part, CFSTR("Leaf")) == kCFBooleanTrue &&
            text(part, CFSTR("Content Hint"), kind) && text(part, CFSTR("UUID"), value) &&
            number(part, CFSTR("Preferred Block Size"), target->sector) &&
@@ -95,17 +119,23 @@ static int block_node(int fd, char *path, struct stat *st) {
     int flags = fcntl(fd, F_GETFL);
     return geteuid() && flags >= 0 && (flags & (O_ACCMODE | O_APPEND | O_EVTONLY)) == O_RDONLY &&
            !fstat(fd, st) && S_ISBLK(st->st_mode) && !fcntl(fd, F_GETPATH, path) &&
-           !strncmp(path, "/dev/disk", 9) && path[9] != '0' &&
+           !strncmp(path, "/dev/disk", 9) &&
+#ifndef LINXNU_INTERNAL_MEDIA
+           path[9] != '0' &&
+#endif
            !lstat(path, &node) && S_ISBLK(node.st_mode) && node.st_rdev == st->st_rdev &&
            node.st_ino == st->st_ino && node.st_dev == st->st_dev;
 }
 
 static int geometry(int fd, unsigned int sector, unsigned long length) {
     uint64_t blocks = 0;
-    uint32_t size = 0, writable = 1;
+    uint32_t size = 0;
+#ifndef LINXNU_INTERNAL_MEDIA
+    uint32_t writable = 1;
+    if (ioctl(fd, DKIOCISWRITABLE, &writable) || writable) return 0;
+#endif
     return sector && !(length % sector) && !ioctl(fd, DKIOCGETBLOCKSIZE, &size) && size == sector &&
-           !ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) && blocks == length / size &&
-           !ioctl(fd, DKIOCISWRITABLE, &writable) && !writable;
+           !ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) && blocks == length / size;
 }
 
 #ifdef LINXNU_DIRECT_TEST
@@ -137,6 +167,8 @@ static int same_parent(int fd, const char *name, io_registry_entry_t disk, CFDic
 }
 
 unsigned long linxnu_pair(int whole_fd, int fd, const struct volume_selection *target, unsigned long *saved) {
+#elif defined(LINXNU_MEDIA_READER)
+unsigned long linxnu_media_identity(int fd, const struct volume_selection *target, int claim) {
 #else
 unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
 #endif
@@ -145,7 +177,8 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
     if (!block_node(fd, path, &st)) return 0;
     const char *name = path + 5;
     size_t n = 4 + strspn(name + 4, "0123456789");
-    if (n == 4 || n >= sizeof parent || name[n] != 's' || name[n + 1] < '1' || name[n + 1] > '9' ||
+    if (n == 4 || (name[4] == '0' && n != 5) || n >= sizeof parent ||
+        name[n] != 's' || name[n + 1] < '1' || name[n + 1] > '9' ||
         name[n + 1 + strspn(name + n + 1, "0123456789")]) return 0;
     memcpy(parent, name, n);
     parent[n] = 0;
@@ -160,13 +193,20 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
                    !IORegistryEntryGetParentEntry(part, kIOServicePlane, &scheme) &&
                    IOObjectConformsTo(scheme, "IOGUIDPartitionScheme") &&
                    !IORegistryEntryGetParentEntry(scheme, kIOServicePlane, &disk) &&
-                   IOObjectConformsTo(disk, "IOMedia"), "ancestry") && test_image(disk) &&
+                   IOObjectConformsTo(disk, "IOMedia"), "ancestry") && transport(disk) &&
              attachment_check(!IORegistryEntryCreateCFProperties(part, &child, NULL, 0) && child &&
                    !IORegistryEntryCreateCFProperties(disk, &whole, NULL, 0) && whole &&
                    matches(child, whole, st.st_rdev, name, parent, target), "metadata") &&
+#ifdef LINXNU_INTERNAL_MEDIA
+             attachment_check(unmounted(name), "mounts") &&
+#else
              attachment_check(unmounted(parent), "mounts") &&
+#endif
              attachment_check(geometry(fd, target->sector, target->length), "geometry") &&
-             attachment_check(!IORegistryEntryGetRegistryEntryID(part, &serial), "identity");
+             attachment_check(!IORegistryEntryGetRegistryEntryID(part, &serial) && serial, "identity");
+#ifdef LINXNU_MEDIA_READER
+    if (ok && claim) ok = attachment_check(linxnu_lease_begin(part, serial), "claim");
+#endif
 #ifdef LINXNU_DIRECT_TEST
     if (ok) ok = attachment_check(!strcmp(name + n, "s2") && whole_fd != fd &&
                     same_parent(whole_fd, parent, disk, whole, saved) && serial != *saved &&
