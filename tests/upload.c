@@ -118,6 +118,7 @@ int main(void) {
     int fd = deliver(first, receiver, plain);
     long ptr = CALL(222, 0, BYTES, 3, MAP_SHARED, fd);
     assert(ptr > 0 && !desktop_wayland_pixels((void *)ptr, BYTES, &view));
+    assert(!desktop_wayland_frame((void *)ptr));
     assert(!CALL(215, ptr, BYTES) && !CALL(57, fd) && !close(plain));
     int frame = desktop_wayland_frame_pool(first, SPAN);
     assert(frame >= 0 && deliver(second, other, frame) == -1);
@@ -131,6 +132,10 @@ int main(void) {
     assert(!CALL(215, ptr, BYTES - P));
     ptr = CALL(222, 0, BYTES, 3, MAP_SHARED, fd);
     assert(ptr > 0 && !CALL(57, fd) && !close(frame));
+    assert(!desktop_wayland_frame((void *)(ptr - 1)));
+    assert(desktop_wayland_frame((void *)ptr));
+    assert(desktop_wayland_frame((void *)(ptr + BYTES - 1)));
+    assert(!desktop_wayland_frame((void *)(ptr + BYTES)));
     assert(!desktop_wayland_pixels((void *)(ptr + 1), BYTES, &view));
     assert(!desktop_wayland_pixels((void *)ptr, BYTES - 1, &view));
     assert(!desktop_wayland_pixels((void *)ptr, BYTES + 1, &view));
@@ -142,6 +147,7 @@ int main(void) {
     memset((void *)ptr, 43, BYTES);
     assert(!memcmp(bytes, (void *)ptr, BYTES));
     assert(!CALL(226, ptr, BYTES, 0));
+    assert(!desktop_wayland_frame((void *)ptr));
     assert(!desktop_wayland_pixels((void *)ptr, BYTES, &view));
     assert(!CALL(215, ptr, BYTES));
     assert(!desktop_wayland_pixels((void *)ptr, BYTES, &view));

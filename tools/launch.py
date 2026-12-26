@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import os
 import select
 import socket
 import struct
@@ -11,12 +12,51 @@ from pathlib import Path
 
 from private_bus import session_bus
 from pty_bridge import terminal_stream
-from session import command_stream, desktop, root_image, shared_root
+from session import client_env, command_stream, desktop, root_image, shared_root
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 FOOT = (b"LANG=C LC_CTYPE=C.UTF-8 HISTFILE=/dev/null foot --config=/dev/null --override=workers=0 "
         b"--override=tweak.max-shm-pool-size-mb=0 --term=xterm-256color '--font=DejaVu Sans Mono:size=9' "
         b"--log-no-syslog /usr/bin/bash --noprofile --norc -i")
+
+
+class MetalUnavailable(RuntimeError):
+    pass
+
+
+@contextlib.contextmanager
+def metal_buffers(enabled):
+    if not enabled:
+        yield
+        return
+    if sys.platform != "darwin" or os.environ.get("LINXNU_METAL_SHM") == "cpu":
+        raise MetalUnavailable("Metal buffers require macOS with GPU transfers available.")
+    programs = [BUILD / name for name in ("root-winit", "root-qs-egl", "desktop-egl")]
+    files = [*programs, *(BUILD / "angle" / name for name in ("libEGL.dylib", "libGLESv2.dylib"))]
+    if any(not path.is_file() or not os.access(path, os.X_OK) for path in files):
+        raise MetalUnavailable("Build mac-workstation, mac-quickshell-egl-root and mac-egl-commands first.")
+    mode = "LINXNU_METAL_UPLOAD"
+    env = client_env()
+    env[mode] = "required"
+    try:
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *files], env=env, check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        for program in programs:
+            result = subprocess.run([program, "--check-metal-buffers"], env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=30)
+            if result.returncode or result.stdout != b"Metal buffers ready\n":
+                raise MetalUnavailable(f"{program.name} could not initialize Metal transfers and shared events.")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MetalUnavailable("Metal dependency verification failed.") from error
+    previous = os.environ.get(mode)
+    os.environ[mode] = env[mode]
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ[mode]
+        else:
+            os.environ[mode] = previous
 
 
 def dismiss_overlay(seat):
@@ -142,12 +182,18 @@ def main():
     shell.add_argument("--foot", action="store_true", help="Run the installed Foot terminal with interactive Bash")
     parser.add_argument("--qt-egl", action="store_true", help="Render Quickshell with the experimental GLES build")
     parser.add_argument("--app-egl", action="store_true", help="Use the OpenGL ES build for installed commands")
+    parser.add_argument("--metal-buffers", action="store_true",
+                        help="Require Metal transfers for both Quickshell and installed GLES apps")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("The AppKit session requires macOS")
-    with workstation(args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl,
-                     foot=args.foot, app_egl=args.app_egl) as state:
-        run_window(state)
+    try:
+        with metal_buffers(args.metal_buffers), workstation(
+                args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl or args.metal_buffers,
+                foot=args.foot, app_egl=args.app_egl or args.metal_buffers) as state:
+            run_window(state)
+    except MetalUnavailable as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

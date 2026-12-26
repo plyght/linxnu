@@ -91,7 +91,8 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foo
             if not foot:
                 restored = focused(session, qs, shell, "org.quickshell", 1)
                 require(original["id"] == restored["id"], "Bash window changed")
-                bash_prompt(stream, shell, qs, submitted=True)
+                stream = captures(frames, niri, fresh=True)
+                bash_prompt(stream, shell, qs, submitted=True, empty=blank[:4])
                 type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
             status = shell.wait(timeout=45)
             require(status == (0 if foot else 23), f"Unexpected exit after OpenGL ES client ({status})")

@@ -89,7 +89,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
     with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
-        dismiss(session, stream, next(stream))
+        blank = dismiss(session, stream, next(stream))
         disconnect_during_keymap(session)
         with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (channel, shell), \
                 session.connection() as ipc:
@@ -116,7 +116,8 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                 require(session.request("Layers") == {"Layers": [LAYER]}, "Panel vanished during launch")
                 session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
                 require(focus(session, shell, qs, False)["id"] == window["id"], "Lost original shell")
-                bash_prompt(stream, shell, qs, submitted=True)
+                stream = captures(frames, niri, fresh=True)
+                bash_prompt(stream, shell, qs, submitted=True, empty=blank[:4])
                 type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
                 status = shell.wait(timeout=40)
                 require(status == 23, f"Wayland client or next Bash command failed ({status})")

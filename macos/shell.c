@@ -1,5 +1,8 @@
 #include "port.h"
 #include "address.h"
+#if defined(__APPLE__) && defined(WAYLAND_EGL) && (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_WINIT))
+#include "../wayland/egl.h"
+#endif
 #ifdef LINXNU_THREADS
 #include "../threads/runtime.h"
 #endif
@@ -737,6 +740,13 @@ static void log_message(const char *p, int n) {
 int desktop_linux_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {
+#endif
+#if defined(__APPLE__) && defined(WAYLAND_EGL) && (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_WINIT))
+    if (argc == 2 && !strcmp(argv[1], "--check-metal-buffers")) {
+        if (!lx_metal_probe()) return 77;
+        puts("Metal buffers ready");
+        return 0;
+    }
 #endif
 #if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
     int root_fd = -1;

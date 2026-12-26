@@ -61,6 +61,7 @@ struct desktop_pixels {
 };
 int desktop_wayland_defer(unsigned long, void *, int (*)(void *));
 int desktop_wayland_complete(unsigned long);
+int desktop_wayland_frame(const void *);
 int desktop_wayland_pixels(const void *, size_t, struct desktop_pixels *);
 #endif
 int desktop_wayland_keymap(int, int);

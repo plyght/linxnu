@@ -25,6 +25,7 @@ void lx_drop_connection(void);
 int lx_frame_pool(size_t, void **);
 int lx_release_pool(int);
 int lx_egl_open(struct lx_library, void *, void *);
+int lx_metal_required(void);
 void *lx_egl_resolve(const char *);
 int lx_egl_init(struct lx_library, void *, void *);
 int lx_egl_ok(void);
@@ -35,6 +36,7 @@ const uint32_t *lx_egl_capture(uint32_t);
 
 #ifdef __APPLE__
 int lx_metal_start(void);
+int lx_metal_probe(void);
 #ifdef LINXNU_CLIENT_EGL
 void lx_metal_select(unsigned);
 #endif

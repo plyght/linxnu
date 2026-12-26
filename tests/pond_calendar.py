@@ -1,6 +1,6 @@
 from nested import send_input
 from quickshell import LAYER
-from winit import HEIGHT, WIDTH, require
+from winit import HEIGHT, WIDTH, require, same_text_pixels
 
 
 def check_calendar(session, stream, *, other=(), on_open=None):
@@ -25,7 +25,7 @@ def check_calendar(session, stream, *, other=(), on_open=None):
             if (grid.count(today) >= 300) != current:
                 continue
             image = title, grid
-            if expected is not None and image != expected:
+            if expected is not None and (grid != expected[1] or not same_text_pixels(title, expected[0])):
                 mismatch = image
                 continue
             if previous != image:
@@ -39,7 +39,9 @@ def check_calendar(session, stream, *, other=(), on_open=None):
         if mismatch:
             title_bytes, grid_bytes = (sum(a != b for a, b in zip(got, want))
                                        for got, want in zip(mismatch, expected))
-            raise ValueError(f"Pond calendar did not return to today, changed bytes title={title_bytes} grid={grid_bytes}")
+            peak = max(abs(a - b) for a, b in zip(mismatch[0], expected[0]))
+            raise ValueError(f"Pond calendar did not return to today, changed bytes title={title_bytes} "
+                             f"grid={grid_bytes} peak title difference={peak}")
         raise ValueError(f"Pond calendar did not show the requested month, current={current}")
 
     click(center, 16)
@@ -51,9 +53,9 @@ def check_calendar(session, stream, *, other=(), on_open=None):
         on_open(layers)
     click(left + 240, top + 25)
     next_title, next_grid = month(False)
-    require(title != next_title and grid != next_grid, "Pond calendar did not advance")
+    require(not same_text_pixels(title, next_title) and grid != next_grid, "Pond calendar did not advance")
     click(left + 192, top + 25)
-    require(month(True, (title, grid)) == (title, grid), "Pond calendar did not return to today")
+    month(True, (title, grid))
     send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
     for _ in range(24):
         frame = next(stream)

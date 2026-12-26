@@ -1,0 +1,128 @@
+import os
+import re
+import sys
+import tempfile
+import time
+
+from desktop_commands import locked, type_line
+from egl_commands import LAYER, exercise, focused, require
+from launch import BUILD, MetalUnavailable, metal_buffers, running, workstation
+from launcher import check_log, wait_window
+from session import root_image
+from volumes import digest
+
+
+def records(log, pattern):
+    return [tuple(map(int, fields)) for fields in re.findall(pattern, log)]
+
+
+def check(log, metal):
+    renderer = b"ANGLE Metal Renderer" if metal else b"softpipe"
+    displays = re.findall(rb"Wayland GLES renderer (.+)", log)
+    qt = re.findall(rb"qt.rhi.general: OpenGL VENDOR: .*? RENDERER: (.+?) VERSION: OpenGL ES 3\.", log)
+    require(qt and len(displays) == 4 and all(renderer in name for name in displays + qt),
+            "Missing Niri, two Qt windows or installed app renderer")
+    require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log and
+            b"GLES validation " not in log and b"Failed to copy" not in log, "Unclean joint desktop session")
+    frames = records(log, rb"Wayland EGL shared buffers (\d+) submitted, (\d+) released, "
+                          rb"(\d+) callbacks, (\d+) peak in flight, (\d+) cancelled on unmap")
+    require(len(frames) == 3 and all(sent == released == done + cancelled and cancelled <= 1 and
+                                     sent >= 2 and peak in (1, 2) for sent, released, done, peak, cancelled in frames),
+            "Unbalanced EGL buffers")
+    total = sum(sent for sent, *_ in frames)
+    sizes = re.findall(rb"(?:App|Qt) EGL submitted (\d+) BGRA bytes", log)
+    size = sum(map(int, sizes))
+    require(len(sizes) == 3 and size, "Missing Qt or app frame sizes")
+    if not metal:
+        uploads = records(log, rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
+                               rb"(\d+)/(\d+) pools verified, (\d+) bytes matched")
+        require(len(uploads) == 1 and uploads[0][:2] == (0, total) and uploads[0][2] == uploads[0][3] >= 6 and
+                uploads[0][4] == size, "Linux reference rejected a shared frame")
+        print(f"PASS Linux imported {total} frames and {size} bytes from two Quickshell windows and the app")
+        return
+    exported = pools = 0
+    for label, windows in ((b"Qt", 2), (b"App", 1)):
+        sync = re.findall(label + rb" transfer sync (.+)", log)
+        require(sync == [b"Metal shared event"] * windows, "Missing Metal producer events")
+        rows = records(log, label + rb" Metal shared memory (\d+) GPU transfers, (\d+) CPU copies, "
+                                  rb"(\d+)/(\d+) pools verified")
+        require(len(rows) == 1, "Missing exporter counters")
+        sent, copies, readbacks, count = rows[0]
+        require(sent >= count >= 2 * windows and not copies and not readbacks, "Unexpected CPU transfer or readback")
+        require(records(log, rb"Metal " + label + rb" export (\d+) submitted, (\d+) deferred, (\d+) completed")
+                == [(sent, sent, sent)], "Unfinished Metal exports")
+        exported += sent
+        pools += count
+    require(exported == total and records(log, rb"Niri Metal transfers (\d+) snapshots, (\d+) pools, "
+                                              rb"(\d+) BGRA bytes") == [(total, pools, size)],
+            "Niri and its Metal clients disagree on frames, byte count or pools")
+    require(records(log, rb"Metal import (\d+) submitted, (\d+) deferred, (\d+) completed")
+            == [(total, total, total)] and b"Wayland producer sync Metal shared event" in log,
+            "Missing import completions or display fence")
+    print(f"PASS {total} Metal exports and imports, {size} bytes, {pools} pools, no CPU buffer copies")
+
+
+def headless(path, commands, metal):
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
+        try:
+            with root_image(path) as image:
+                before = digest(path)
+                exercise(cwd, image, frames, errors, *commands, foot=False)
+                locked(path)
+            require(before == digest(path) and not os.listdir(cwd), "Session modified the image or host")
+            check(os.pread(errors.fileno(), 1 << 20, 0), metal)
+        finally:
+            sys.stderr.buffer.write(os.pread(errors.fileno(), 32768, 0))
+
+
+def fullscreen():
+    path = BUILD / "desktop-roots" / "btrfs-16.img"
+    before = digest(path)
+    with tempfile.TemporaryFile() as errors:
+        try:
+            with workstation("btrfs-16", True, errors, verify_drawable=True, egl=True, app_egl=True) as state:
+                session, _, niri, panel, shell = state
+                original = wait_window(state, errors, True)
+                type_line(session.seat, "weston-simple-egl && exit 23; exit 24")
+                app = focused(session, panel, shell, "org.freedesktop.weston.simple-egl", 2)
+                for _ in range(6):
+                    require(running(*state) and session.request("Layers") == {"Layers": [LAYER]},
+                            "Lost the panel or fullscreen desktop during animation")
+                session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
+                require(shell.wait(timeout=35) == 23 and niri.poll() is None and panel.poll() is None,
+                        "Installed graphics command did not exit cleanly")
+                deadline = time.monotonic() + 10
+                while True:
+                    windows = session.request("Windows")["Windows"]
+                    if len(windows) == 1 and windows[0]["is_focused"]:
+                        require(windows[0]["id"] == original["id"], "Bash window changed")
+                        break
+                    require(time.monotonic() < deadline, "Bash did not regain focus")
+                    time.sleep(0.02)
+            log = os.pread(errors.fileno(), 1 << 20, 0)
+            check_log(log, True, "btrfs-16")
+            check(log, True)
+            require(digest(path) == before, "Fullscreen session modified the image")
+        finally:
+            sys.stderr.buffer.write(os.pread(errors.fileno(), 32768, 0))
+
+
+def run(args):
+    metal = sys.platform == "darwin"
+    if not metal:
+        try:
+            with metal_buffers(True):
+                raise AssertionError("Metal requested outside macOS")
+        except MetalUnavailable:
+            pass
+        os.environ.update(LINXNU_QT_TRANSFER="verify", LINXNU_APP_TRANSFER="verify",
+                          LINXNU_METAL_UPLOAD="verify", LINXNU_METAL_PIPELINE="1")
+    with metal_buffers(metal):
+        apps = ("root-winit", "root-qs-egl", "desktop-egl" if metal else "ref-desktop-egl", "dbus-daemon")
+        headless(BUILD / "desktop-roots" / "ext4.img", [[*args, BUILD / app] for app in apps], metal)
+        if metal:
+            fullscreen()
+
+
+if __name__ == "__main__":
+    run(sys.argv[1:])

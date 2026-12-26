@@ -155,6 +155,19 @@ static int anonymous_file(int fd, struct stat *st) {
 }
 
 #ifdef LINXNU_WINIT
+int desktop_wayland_frame(const void *pixels) {
+    int found = 0;
+    pthread_mutex_lock(&ticket_lock);
+    for (unsigned i = 0; i < MAX_MAPS; ++i) {
+        if ((word)pixels - uploads[i].start < uploads[i].length) {
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ticket_lock);
+    return found;
+}
+
 int desktop_wayland_pixels(const void *pixels, size_t bytes, struct desktop_pixels *out) {
     if (!pixels || !bytes || !out) return 0;
     int ok = 0;

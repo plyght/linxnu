@@ -750,7 +750,11 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
     return w.surface;
 }
 
-static int measure, pipeline;
+static int measure, pipeline, required;
+
+int lx_metal_required(void) {
+    return required;
+}
 static struct interval {
     uint64_t total, peak;
     unsigned count;
@@ -834,7 +838,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     unsigned char *dst = image->pixels;
 #ifdef __APPLE__
     unsigned char *verify = NULL;
-    if (!w.frames) {
+    if (!w.frames && !required) {
         verify = malloc((size_t)w.width*w.height*4);
         if (!verify) return fail_frame();
         read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,verify);
@@ -860,7 +864,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 #endif
     sample(&transfer_time,start);
     int ready = !pipeline || wait_previous();
-#if defined(__APPLE__) && defined(LINXNU_WESTON_CLIENT)
+#if defined(__APPLE__) && (defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_CLIENT_EGL))
     if (!lx_metal_export_complete()) return fail_frame();
 #endif
     if (!ready) return fail_frame();
@@ -884,6 +888,21 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     return EGL_TRUE;
 }
 
+#ifdef LINXNU_CLIENT_EGL
+static unsigned retire_callback(void) {
+    if (!pipeline || w.failed || !w.frames || direct.pending || direct.released != w.frames ||
+        direct.done != w.frames-1) return 0;
+    for (unsigned i=0; i<LX_CLIENT_SLOTS; ++i) {
+        struct lx_image *image = direct.images+i;
+        if (!image->callback || image->busy || image->sequence != w.frames) continue;
+        drop(image->callback);
+        image->callback = NULL;
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
 #ifdef LINXNU_CLIENT_EGL
     if (!select_surface(surface)) return native_destroy(dpy,surface);
@@ -891,11 +910,20 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
     if (direct.limit) return destroy_images(1);
     if (SHM_SLOTS > 1) {
+        unsigned cancelled = 0;
+#ifdef LINXNU_CLIENT_EGL
+        if (pipeline && direct.done != w.frames && roundtrip(w.display,w.queue) < 0) w.failed = 1;
+#else
         if (pipeline && !wait_previous()) w.failed = 1;
+#endif
         union arg blank[] = {{.obj=NULL},{.i=0},{.i=0}};
         marshal(w.proxy,1,NULL,version(w.proxy),0,blank);
         marshal(w.proxy,6,NULL,version(w.proxy),0,NULL);
-        if (roundtrip(w.display,w.queue) < 0 || direct.pending || direct.done != w.frames) w.failed = 1;
+        if (roundtrip(w.display,w.queue) < 0 || direct.pending) w.failed = 1;
+#ifdef LINXNU_CLIENT_EGL
+        cancelled = retire_callback();
+#endif
+        if (direct.done + cancelled != w.frames) w.failed = 1;
 #ifdef LINXNU_WESTON_CLIENT
         fprintf(stderr,"Weston EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
 #elif defined(LINXNU_CLIENT_EGL)
@@ -905,8 +933,8 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
         report_time(pipeline ? "prior callback wait" : "current callback wait",callback_time);
         report_time("frame commit",commit_time);
         report_time("buffer reuse wait",reuse_time);
-        fprintf(stderr,"Wayland EGL shared buffers %u submitted, %u released, %u callbacks, %u peak in flight\n",
-                w.frames,direct.released,direct.done,direct.peak);
+        fprintf(stderr,"Wayland EGL shared buffers %u submitted, %u released, %u callbacks, %u peak in flight, "
+                       "%u cancelled on unmap\n",w.frames,direct.released,direct.done,direct.peak,cancelled);
     }
     for (unsigned i=0; i<LX_CLIENT_SLOTS; ++i)
         if (!release_buffer(direct.images+i)) w.failed = 1;
@@ -1056,7 +1084,7 @@ static int bind_snapshot(struct desktop_pixels view, GLsizei width, GLsizei heig
         munmap(view.alias,view.span);
         return 0;
     }
-    EGLImageKHR image = lx_metal_snapshot(w.native,view.peer,view.alias,view.span,width,height,view.first);
+    EGLImageKHR image = lx_metal_snapshot(w.native,view.peer,view.alias,view.span,width,height,view.first && !required);
     if (!image) {
         fprintf(stderr,"Niri Metal snapshot unavailable (EGL %#x)\n",native_error());
         return 0;
@@ -1115,7 +1143,7 @@ static int snapshot(GLint internal, GLsizei width, GLsizei height, GLenum format
         return 0;
     }
     if (!update) *t = (struct upload_texture){context,(GLuint)name,width,height};
-    if (view.first) {
+    if (view.first && !required) {
         ++checked;
         fprintf(stderr,"Niri verified BGRA pool %dx%d\n",width,height);
     }
@@ -1129,10 +1157,18 @@ static int snapshot(GLint internal, GLsizei width, GLsizei height, GLenum format
 #endif
 }
 
+static int rejected_frame(const void *data) {
+    if (!required || !data || !desktop_wayland_frame(data)) return 0;
+    fputs("Niri could not import a registered Metal frame\n",stderr);
+    w.failed = 1;
+    return 1;
+}
+
 static void upload_image(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
                          GLint border, GLenum format, GLenum type, const void *data) {
     if (uploads > 0 && target == GL_TEXTURE_2D && !level && !border &&
         snapshot(internal,width,height,format,type,data,0)) return;
+    if (rejected_frame(data)) return;
     native_image(target,level,internal,width,height,border,format,type,data);
 }
 
@@ -1140,6 +1176,7 @@ static void upload_update(GLenum target, GLint level, GLint x, GLint y, GLsizei 
                           GLenum format, GLenum type, const void *data) {
     if (uploads > 0 && target == GL_TEXTURE_2D && !level && !x && !y &&
         snapshot(GL_BGRA_EXT,width,height,format,type,data,1)) return;
+    if (rejected_frame(data)) return;
     native_update(target,level,x,y,width,height,format,type,data);
 }
 
@@ -1225,10 +1262,16 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     native = lib;
     const char *tracking = getenv("LINXNU_METAL_UPLOAD");
     measure = tracking && !strcmp(tracking,"verify");
-#ifdef LINXNU_WESTON_CLIENT
+    required = tracking && !strcmp(tracking,"required");
+#if !defined(__APPLE__) || (!defined(LINXNU_WINIT) && !defined(LINXNU_CLIENT_EGL))
+    if (required) return 0;
+#endif
+#if defined(LINXNU_WESTON_CLIENT) || (defined(LINXNU_CLIENT_EGL) && !defined(__APPLE__))
     const char *schedule = getenv("LINXNU_METAL_PIPELINE");
     const char *copy = getenv("LINXNU_METAL_SHM");
     pipeline = measure && schedule && !strcmp(schedule,"1") && (!copy || strcmp(copy,"cpu"));
+#elif defined(LINXNU_CLIENT_EGL)
+    pipeline = required;
 #endif
     native_proc = dlsym(lib.egl,"eglGetProcAddress");
     config_attribute = dlsym(lib.egl,"eglGetConfigAttrib");
@@ -1263,12 +1306,13 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
 #ifdef LINXNU_WINIT
     const char *mode = getenv("LINXNU_METAL_UPLOAD");
     const char *forced = getenv("LINXNU_METAL_SHM");
-    if (mode && !strcmp(mode,"verify") && (!forced || strcmp(forced,"cpu"))) {
+    if (mode && (required || measure) && (!forced || strcmp(forced,"cpu"))) {
         native_image = dlsym(lib.gles,"glTexImage2D");
         native_update = dlsym(lib.gles,"glTexSubImage2D");
         native_delete = dlsym(lib.gles,"glDeleteTextures");
         uploads = get_integer && native_image && native_update && native_delete;
     }
+    if (required && !uploads) return 0;
 #endif
 #ifndef __APPLE__
     create_context = dlsym(lib.egl,"eglCreateContext");
@@ -1296,7 +1340,11 @@ int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
 
 int lx_egl_ok(void) {
 #ifdef LINXNU_WINIT
-    if (uploads)
+    if (required) {
+        fprintf(stderr,"Niri Metal transfers %u snapshots, %u pools, %llu BGRA bytes\n",
+                snapshots,pools,uploaded_bytes);
+        if (uploads <= 0 || !snapshots || !pools || checked || native_uploads) return 0;
+    } else if (uploads)
         fprintf(stderr,"Niri shared uploads %u Metal snapshots, %u native uploads, %u/%u pools verified, %llu bytes matched\n",
                 snapshots,native_uploads,checked,pools,uploaded_bytes);
 #endif

@@ -167,7 +167,11 @@ int lx_metal_fence(void *display, uint32_t token) {
 #endif
     if (!token || token > SOURCE_SLOTS) return -1;
     unsigned slot = token-1;
-    if (!events[slot]) return 0;
+    if (!events[slot]) {
+        if (!lx_metal_required()) return 0;
+        fputs("Metal transfers require ANGLE shared events\n",stderr);
+        return -1;
+    }
     uint64_t value = ++signals[slot];
     const EGLAttrib attrs[] = {
         EGL_SYNC_METAL_SHARED_EVENT_OBJECT_ANGLE, (EGLAttrib)(__bridge void *)events[slot],
@@ -230,11 +234,11 @@ static int start_transfer(void) {
     initialized = 1;
     const char *mode = getenv("LINXNU_METAL_SHM");
     if (mode && !strcmp(mode,"cpu")) return 0;
+    pipeline = lx_metal_required();
+#ifndef LINXNU_CLIENT_EGL
     const char *schedule = getenv("LINXNU_METAL_PIPELINE");
     const char *tracking = getenv("LINXNU_METAL_UPLOAD");
-    pipeline = schedule && !strcmp(schedule,"1") && tracking && !strcmp(tracking,"verify");
-#ifdef LINXNU_CLIENT_EGL
-    pipeline = 0;
+    if (schedule && !strcmp(schedule,"1") && tracking && !strcmp(tracking,"verify")) pipeline = 1;
 #endif
     NSString *code =
         @"#include <metal_stdlib>\n"
@@ -335,7 +339,11 @@ static uint32_t transfer_token(void) {
 }
 
 int lx_metal_signal_pool(void *display, void *pixels) {
-    if (transfer_slot(pixels) == EXPORT_SLOTS) return 0;
+    if (transfer_slot(pixels) == EXPORT_SLOTS) {
+        if (!lx_metal_required()) return 0;
+        fputs("Metal export requires a registered shared buffer\n",stderr);
+        return -1;
+    }
     return lx_metal_fence(display,transfer_token());
 }
 
@@ -411,6 +419,10 @@ static EGLSync import_fence(EGLDisplay display, id<MTLCommandBuffer> command) {
 
 static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommandBuffer> command, int verify) {
     EGLSync fence = verify ? EGL_NO_SYNC : import_fence(display,command);
+    if (!fence && lx_metal_required()) {
+        fputs("Niri requires a Metal import fence\n",stderr);
+        return 0;
+    }
     [command commit];
     ++submitted;
     if (!fence) return finish_transfer(command);
@@ -418,10 +430,10 @@ static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommand
     EGLBoolean dropped = destroy_sync(display,fence);
     if (!accepted || !dropped) {
         egl_error();
-        return finish_transfer(command);
+        return finish_transfer(command) && !lx_metal_required();
     }
     void *task = (__bridge_retained void *)command;
-    if (!desktop_wayland_defer(peer,task,finish_import)) return finish_import(task);
+    if (!desktop_wayland_defer(peer,task,finish_import)) return finish_import(task) && !lx_metal_required();
     ++deferred;
     return 1;
 }
@@ -499,9 +511,10 @@ int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, siz
     if (stride < width*4 || stride > IOSurfaceGetAllocSize(output)/height) return 0;
 #ifdef LX_METAL_EXPORT
     unsigned slot = transfer_slot(pixels);
+    if (lx_metal_required() && (slot == EXPORT_SLOTS || rgba || !pipeline)) return 0;
     if (slot < EXPORT_SLOTS) {
         if (!export_frame(slot,width,height)) return 0;
-        if (pipeline && checked[slot] && !rgba) {
+        if (pipeline && (checked[slot] || lx_metal_required()) && !rgba) {
             ++deferred;
             return 1;
         }
@@ -599,6 +612,29 @@ int lx_metal_start(void) {
     return prepare();
 }
 
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_WINIT)
+int lx_metal_probe(void) {
+    @autoreleasepool {
+        if (prepare() || !lx_metal_required()) return 0;
+        PFNEGLINITIALIZEPROC initialize = lx_egl_resolve("eglInitialize");
+        PFNEGLTERMINATEPROC terminate = lx_egl_resolve("eglTerminate");
+        EGLDisplay display = metal_display(NULL);
+        if (!initialize || !terminate || !display || !initialize(display,NULL,NULL)) return 0;
+        const char *extensions = query_string(display,EGL_EXTENSIONS);
+        int ok = metal_device(display) && create_sync && destroy_sync && flush_gl &&
+                 extension(extensions,"EGL_ANGLE_iosurface_client_buffer") &&
+                 extension(extensions,"EGL_ANGLE_metal_shared_event_sync") &&
+                 [renderer_device newSharedEvent] != nil && start_transfer() && pipeline;
+#ifdef LINXNU_WINIT
+        ok = ok && wait_sync && extension(extensions,"EGL_ANGLE_metal_texture_client_buffer") &&
+             lx_egl_resolve("eglCreateImageKHR") && lx_egl_resolve("eglDestroyImageKHR") &&
+             lx_egl_resolve("glEGLImageTargetTexture2DOES");
+#endif
+        return terminate(display) && ok;
+    }
+}
+#endif
+
 static void retire_texture(unsigned slot) {
     textures[slot] = nil;
     events[slot] = nil;
@@ -656,9 +692,10 @@ int lx_metal_finish(void) {
         if (transfer_pixels[i]) ok = 0;
         transfer_buffers[i] = nil;
     }
-    if (verified != registered || (!transferred && !copied)) ok = 0;
+    if (verified != (lx_metal_required() ? 0 : registered) || (!transferred && !copied)) ok = 0;
 #endif
 #if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
+    if (lx_metal_required() && (!submitted || deferred != submitted)) ok = 0;
     if (submitted) {
 #ifdef LINXNU_CLIENT_EGL
         const char *stage = LX_EGL_SOURCE " export";

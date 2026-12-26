@@ -121,8 +121,6 @@ int desktop_egl_start(void) {
     if (!egl_count || egl_count > sizeof egl_slots / sizeof egl_slots[0]) return 0;
     const char *mode = getenv(LX_EGL_TRANSFER);
     const char *upload = getenv("LINXNU_METAL_UPLOAD");
-    transfer = mode && !strcmp(mode, "verify") && upload && !strcmp(upload, "verify");
-    if (mode && !transfer) return 0;
 #ifdef __APPLE__
     if (lx_metal_start()) return 0;
 #else
@@ -130,6 +128,8 @@ int desktop_egl_start(void) {
                              dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL)};
     if (!lx_egl_open(lib, NULL, NULL)) return 0;
 #endif
+    transfer = lx_metal_required() || (mode && !strcmp(mode, "verify") && upload && !strcmp(upload, "verify"));
+    if (mode && !transfer) return 0;
     const char *name = egl_names;
     size_t i = 0;
     while (*name && i < egl_count) {

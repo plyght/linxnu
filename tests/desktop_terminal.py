@@ -10,7 +10,11 @@ from desktop_commands import KEYS, captures, dismiss, locked, output_rows, send_
 from pty_bridge import Screen, terminal_socket
 from session import command_terminal, desktop, root_image, shared_root
 from volumes import digest
-from winit import require
+from winit import require, same_text_pixels
+
+
+def same_line(left, right):
+    return len(left) == len(right) and bool(left) and same_text_pixels(b"".join(left), b"".join(right))
 
 
 class Transcript(Screen):
@@ -28,6 +32,12 @@ class Transcript(Screen):
 
 
 def check_screen():
+    pixel = bytes.fromhex("ffe7dcff")
+    rounded = bytes.fromhex("fee8dbff")
+    require(same_line([pixel], [rounded]) and same_line([rounded], [pixel]), "Text rounding")
+    for changed in (b"", pixel + pixel, bytes.fromhex("fde7dcff"), bytes.fromhex("ffe7dcfe")):
+        require(not same_line([pixel], [changed]), "Changed glyph, opacity or geometry accepted")
+    require(not same_line([pixel * 5], [rounded * 5]), "Widespread text changes accepted")
     display = Screen()
     text = json.loads(display.update(b"test\b \bX\r\nabc\r1\x1b[K\n\x1b[31mplain\x1b[0m"))
     require(text == [["tesX", "1"], "plain", 5], "Terminal cursor and formatting")
@@ -70,27 +80,31 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 require(window["title"] == "Bash" and window["is_focused"], "Interactive Bash lacks focus")
                 locked(path)
                 press(session.seat, *(KEYS[c] for c in "echo 2"), 105, KEYS["4"], 106, 28)
-                first = wait("Readline cursor edit", lambda rows: len(rows) == 3)
-                value = first[1]
+                wait("Readline cursor edit", lambda rows: len(rows) == 3 and transcript.text[-1:] == ("42",))
                 press(session.seat, 103, 28)
-                wait("Readline history", lambda rows: len(rows) == 5 and rows[:2] == rows[2:4])
+                history = wait("Readline history", lambda rows: len(rows) == 5 and
+                               transcript.text[-4:] == ("linxnu> echo 42", "42") * 2 and
+                               same_line(rows[0], rows[2]) and same_line(rows[1], rows[3]))
+                value = history[1]
                 type_line(session.seat, "read -p Ask answer; echo $answer")
                 wait("read input mode", lambda rows: len(rows) >= 6 and transcript.prompt == "Ask"
                      and termios.tcgetattr(fd)[3] & termios.ICANON)
                 type_line(session.seat, "42")
-                wait("read result", lambda rows: len(rows) == 8 and rows[6] == value)
+                wait("read result", lambda rows: len(rows) == 8 and same_line(rows[6], value))
                 require(transcript.text[-2:] == ("Ask42", "42"), f"Unexpected read result {transcript.text!r}")
                 type_line(session.seat, "tee")
                 wait("foreground Linux command", lambda rows: os.tcgetpgrp(fd) != shell.pid)
                 foreground = os.tcgetpgrp(fd)
                 require(foreground > 0 and os.getsid(foreground) == shell.pid, "Foreign foreground group")
                 type_line(session.seat, "42")
-                wait("TTY echo and Linux tee output", lambda rows: len(rows) == 10 and rows[-2:] == [value, value])
+                wait("TTY echo and Linux tee output", lambda rows: len(rows) == 10 and
+                     transcript.text[-2:] == ("42", "42") and all(same_line(row, value) for row in rows[-2:]))
                 send_input(session.seat, ((1, 29, 1), (1, 46, 1), (1, 46, 0), (1, 29, 0)))
                 wait("Ctrl-C returned to Bash", lambda rows: len(rows) >= 11 and os.tcgetpgrp(fd) == shell.pid)
                 type_line(session.seat, "echo $?; echo 130; seq 42 42")
                 wait("status 130 and next command", lambda rows: len(rows) >= 15 and
-                     rows[-4] == rows[-3] != value and rows[-2] == value)
+                     transcript.text[-3:] == ("130", "130", "42") and same_line(rows[-4], rows[-3]) and
+                     not same_line(rows[-3], value) and same_line(rows[-2], value))
                 type_line(session.seat, "exit 0")
                 require(shell.wait(timeout=30) == 0, "Interactive shell failed to exit")
                 require(niri.poll() is None and qs.poll() is None, "Shell exit stopped the desktop")

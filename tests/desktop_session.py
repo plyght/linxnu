@@ -18,8 +18,8 @@ from session import desktop, root_image
 from launch import dismiss_overlay
 
 
-def captures(frames, process):
-    count = 0
+def captures(frames, process, *, fresh=False):
+    count = (os.fstat(frames.fileno()).st_size + SIZE - 1) // SIZE if fresh else 0
     while True:
         deadline = time.monotonic() + 25
         while os.fstat(frames.fileno()).st_size < (count + 1) * SIZE:

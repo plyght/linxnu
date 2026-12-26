@@ -16,19 +16,23 @@ def evidence_for(fullscreen):
                       rb"panel=(\d+) title=(\d+) body=(\d+) input=(\d+)\n")
 
 
-def check_window(state, errors, fullscreen):
+def wait_window(state, errors, fullscreen):
     evidence = evidence_for(fullscreen)
-    session, _, niri, panel, shell = state
+    session = state[0]
     limit = time.monotonic() + 55
     while running(*state):
         windows = session.request("Windows")["Windows"]
         if len(windows) == 1 and windows[0]["is_focused"] and windows[0]["title"] == "Bash":
             log = os.pread(errors.fileno(), 1 << 20, 0)
             if evidence.search(log):
-                break
+                return windows[0]
         require(time.monotonic() < limit, "Missing focused Bash window or Metal drawable pixels")
-    else:
-        raise RuntimeError("Session closed during startup")
+    raise RuntimeError("Session closed during startup")
+
+
+def check_window(state, errors, fullscreen):
+    wait_window(state, errors, fullscreen)
+    session, _, niri, panel, shell = state
     type_line(session.seat, "test -f /etc/xdg/niri/config.kdl && exit $((7*3)); exit 22")
     require(shell.wait(timeout=20) == 21 and not running(*state),
             "Linux Bash did not receive the expression")

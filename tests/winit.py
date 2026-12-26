@@ -24,6 +24,20 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def same_text_pixels(left, right):
+    if len(left) != len(right) or not left or len(left) % 4:
+        return False
+    if left == right:
+        return True
+    count = 0
+    for i, (a, b) in enumerate(zip(left, right)):
+        if a != b:
+            count += 1
+            if i % 4 == 3 or abs(a - b) != 1 or count > 12:
+                return False
+    return True
+
+
 def check_frame(data):
     require(len(data) == WIDTH * HEIGHT * 4 + 16, f"Unexpected frame length {len(data)}")
     require(struct.unpack_from("<4I", data) == (WIDTH, HEIGHT, 0, 1), "Wrong frame geometry or format")

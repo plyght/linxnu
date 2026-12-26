@@ -674,6 +674,14 @@ mac-egl-commands: mac-workstation
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m build/desktop-root.s build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/desktop-egl
 	python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-egl build/dbus-daemon
 	python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img --foot-exec $(NOTIFICATION_APPS) build/desktop-egl build/dbus-daemon
+.PHONY: arm-combined-egl arm-egl-callbacks mac-metal-buffers
+arm-egl-callbacks: | build
+	$(filter-out -static,$(ARM_CC)) -DLINXNU_CLIENT_EGL -DWAYLAND_EGL -DPACKAGED_WAYLAND -ffunction-sections -fdata-sections -Wl,--gc-sections tests/egl_callbacks.c -l:libwayland-client.so.0 -ldl -o build/test-egl-callbacks
+	$(WINIT_RUN) $(abspath build/test-egl-callbacks)
+arm-combined-egl: arm-egl-callbacks arm-egl-commands arm-quickshell-egl-root
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/metal_desktop.py $(WINIT_RUN)
+mac-metal-buffers: mac-egl-commands mac-quickshell-egl-root
+	python3 -B tests/metal_desktop.py
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \
