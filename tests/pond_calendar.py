@@ -1,9 +1,9 @@
 from nested import send_input
 from quickshell import LAYER
-from winit import WIDTH, require
+from winit import HEIGHT, WIDTH, require
 
 
-def check_calendar(session, stream):
+def check_calendar(session, stream, *, other=(), on_open=None):
     center = WIDTH // 2
     left, top = center - 132, 42
     today = bytes.fromhex("f7a6cbff")
@@ -44,7 +44,11 @@ def check_calendar(session, stream):
 
     click(center, 16)
     title, grid = month(True)
-    require(session.request("Layers") == {"Layers": [LAYER, overlay]}, "Missing Pond calendar overlay")
+    layers = session.request("Layers")["Layers"]
+    require(len(layers) == 2 + len(other) and layers[0] == LAYER and
+            all(item in layers[1:] for item in (overlay, *other)), "Missing Pond calendar or concurrent overlay")
+    if on_open:
+        on_open(layers)
     click(left + 240, top + 25)
     next_title, next_grid = month(False)
     require(title != next_title and grid != next_grid, "Pond calendar did not advance")
@@ -53,7 +57,8 @@ def check_calendar(session, stream):
     send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
     for _ in range(24):
         frame = next(stream)
-        if today not in frame[32 * WIDTH * 4:] and session.request("Layers") == {"Layers": [LAYER]}:
+        if today not in frame[32 * WIDTH * 4:] and session.request("Layers") == {"Layers": [LAYER, *other]}:
+            send_input(session.seat, ((3, center, HEIGHT // 2),))
             print("PASS Pond calendar opened, changed month, returned to today and closed on Escape", flush=True)
             return
     raise ValueError("Pond calendar remained open after Escape")

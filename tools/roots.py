@@ -95,16 +95,21 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
         image.replace(path)
 
 
-def inline_elf(image, files):
+def inline_program(path, data):
+    return bool(data and len(data) < 16384 and (data.startswith(b"\x7fELF") or
+                (path.parent == PurePosixPath("usr/bin") and data.startswith(b"#!"))))
+
+
+def inline_programs(image, files):
     inline = []
     with image.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
         for path, (_, data) in files.items():
-            if not data or len(data) >= 16384 or not data.startswith(b"\x7fELF"):
+            if not inline_program(path, data):
                 continue
             pos = raw.find(data)
             if pos < 0 or not pos % BLOCK:
                 continue
-            require(raw.find(data, pos + 1) < 0, "ambiguous inline ELF")
+            require(raw.find(data, pos + 1) < 0, "ambiguous inline program")
             end = pos + len(data)
             prefix = raw[pos - pos % BLOCK:pos]
             suffix = raw[end:end + (-end % BLOCK)]
@@ -123,7 +128,7 @@ def chunks(files, inline=()):
         require(path in files and path not in seen, "unexpected inline file")
         seen.add(path)
         data = files[path][1]
-        require(data and data.startswith(b"\x7fELF") and len(data) < 16384, "invalid inline ELF")
+        require(inline_program(path, data), "invalid inline program")
         prefix, suffix = bytes.fromhex(before), bytes.fromhex(after)
         require(0 < len(prefix) < BLOCK and len(suffix) < BLOCK and b"\x7fELF" not in prefix + suffix,
                 "invalid inline metadata")
@@ -135,7 +140,7 @@ def chunks(files, inline=()):
 
 def describe(image, files, allow_inline=False, image_size=BYTES):
     require(image_size in (BYTES, 2 * BYTES, 4 * BYTES), "unexpected image size")
-    inline = inline_elf(image, files) if allow_inline else []
+    inline = inline_programs(image, files) if allow_inline else []
     dictionary = {data: index for index, data in enumerate(chunks(files, inline))}
     zero = bytes(BLOCK)
     blocks = []

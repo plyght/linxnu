@@ -290,6 +290,56 @@ static long executable(const char *path) {
     return index;
 }
 
+static long script_program(struct packet *packet, slot *out) {
+    enum { GETCWD = 17, FSTATFS = 44, OPENAT2 = 437, NONBLOCK = 04000, NO_XDEV = 1, NO_MAGICLINKS = 2, READONLY = 1 };
+    const char *name = (const char *)packet->bytes;
+    const char *path = !strncmp(name, "/usr/", 5) ? name + 4 : name;
+    const char *base = !strncmp(path, "/bin/", 5) ? path + 5 : !strncmp(path, "/sbin/", 6) ? path + 6 : NULL;
+    int relative = !strncmp(name, "./", 2);
+    if (relative || !strchr(name, '/')) {
+        char cwd[sizeof "/usr/bin"];
+        if (call(GETCWD, (long)cwd, sizeof cwd, 0, 0, 0) == sizeof cwd && !memcmp(cwd, "/usr/bin", sizeof cwd))
+            base = relative ? name + 2 : name;
+    }
+    if (!base || strchr(base, '/')) return executable(name);
+    for (slot i = 0; i < bundle_extra_count; ++i) {
+        const struct dependency *item = &bundle_extras[i];
+        if (item->program != BUNDLE_SCRIPT) continue;
+        const struct source *source = &item->file;
+        const unsigned char *hashes = source_hashes(source);
+        if (!hashes || strncmp(source->path, "/usr/bin/", 9)) return -8;
+        if (strcmp(source->path + 9, base)) continue;
+        struct script_command command;
+        if (packet->size > sizeof command.path) return -36;
+        slot how[] = {NONBLOCK, 0, NO_XDEV | NO_MAGICLINKS};
+        long fd = call(OPENAT2, CWD, (long)name, (long)how, sizeof how, 0);
+        if (fd < 0) return fd;
+        static struct packet sums;
+        slot bytes = 0, filesystem[16] = {0};
+        sums.arg[1] = source->size;
+        unsigned char header[256];
+        long n = (long)(source->size < sizeof header ? source->size : sizeof header);
+        int ok = !call(FSTATFS, fd, (long)filesystem, 0, 0, 0) && (filesystem[10] & READONLY) &&
+                 file_length((int)fd, 1) == (long)source->size && !file_digests((int)fd, &sums, &bytes) &&
+                 bytes && !memcmp(sums.bytes, hashes, bytes) && call(67, fd, (long)header, n, 0, 0) == n &&
+                 session_script_header(header, (size_t)n, &command);
+        close_linux(fd);
+        if (!ok) return -13;
+        long index = executable(command.interpreter);
+        if (index < 0) return -13;
+        if (!strcmp(command.interpreter, "/usr/bin/env")) {
+            const struct program *p = &bundle_programs[index];
+            if (strcmp(bundle_files[p->objects[0]].path, command.interpreter) ||
+                executable(!strcmp(command.argument, "bash") ? "/usr/bin/bash" : "/usr/bin/sh")) return -13;
+        } else if (index) return -13;
+        memcpy(command.path, name, packet->size);
+        memcpy(packet->bytes, &command, sizeof command);
+        *out = sizeof command;
+        return index;
+    }
+    return executable(name);
+}
+
 static int verify_root(void) {
     if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT ||
         bundle_extra_count > BUNDLE_LIMIT || executable("/bin/sh")) return -1;
@@ -389,7 +439,13 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             strlen(name) + 1 != p->size) return -22;
         long dir = (int)x == CWD || *name == '/' ? CWD : fd;
         if (dir == -1) return -9;
-        if (nr == 221) return executable(name);
+        if (nr == 221) {
+#ifdef BUNDLE
+            return script_program(p, out);
+#else
+            return executable(name);
+#endif
+        }
         if (nr == 49) return replace_directory(s, open_linux(dir, name, DIRECTORY, 0));
         if (nr == 437) {
             if ((long)x != CWD || *name != '/' || (y != 04000 && y != DIRECTORY) || z != 5) return -22;

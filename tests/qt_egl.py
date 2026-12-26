@@ -3,12 +3,16 @@ import re
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from desktop_commands import locked, output_rows, type_line
 from desktop_session import CLIENT_CONFIG, LAYER, WIDTH, captures, check_clock, check_switch, desktop, dismiss, require
+from notifications import TOAST, area, wait_for
 from pond_calendar import check_calendar
+from private_bus import session_bus
 from session import command_stream, root_image, shared_root
+from session_bus import call
 from volumes import digest
 
 
@@ -83,14 +87,49 @@ def exercise(cwd, frames, errors, compositor, panel):
         require(session.request("Layers") == {"Layers": []}, "Qt EGL layer survived exit")
 
 
-def commands(cwd, frames, errors, path, image, compositor, panel, bash):
-    with shared_root(bash, image, cwd, errors) as root, desktop(
+def overlays(bus, caller, cwd, errors, session, stream):
+    def notify(handle, message):
+        reply = call(bus, caller, cwd, errors, "Notifications", "Notify",
+                     "Linxnu", f"uint32 {handle}", "", "Pond", message, "@as []", "@a{sv} {}", "0")
+        match = re.fullmatch(rb"\(uint32 ([1-9][0-9]*),\)", reply)
+        require(match and handle in ("0", match[1].decode()), "Missing or replaced notification ID")
+        return match[1].decode()
+
+    def replace(layers):
+        notify(handle, "The calendar is open")
+        for _ in range(24):
+            region = area(next(stream))
+            if len(set(memoryview(region).cast("I"))) <= 50:
+                continue
+            if sum(a != b for a, b in zip(previous, region)) < 500:
+                continue
+            require(session.request("Layers")["Layers"] == layers, "Replacement changed the active layers")
+            print("PASS D-Bus notification redrew while the calendar stayed open", flush=True)
+            return
+        raise ValueError("Notification did not update under the calendar")
+
+    require(b"'body'" in call(bus, caller, cwd, errors, "Notifications", "GetCapabilities"),
+            "Missing notification server")
+    handle = notify("0", "Hello from Arch Linux")
+    original = wait_for(session, stream, True)
+    notify(handle, "Pond and Bash are open")
+    previous = wait_for(session, stream, True, original)
+    check_calendar(session, stream, other=(TOAST,), on_open=replace)
+    require(call(bus, caller, cwd, errors, "Notifications", "CloseNotification", f"uint32 {handle}") == b"()",
+            "Could not close D-Bus notification")
+    wait_for(session, stream, False)
+
+
+def commands(cwd, frames, errors, path, image, compositor, panel, bash, daemon=None, caller=None):
+    connection = session_bus(daemon, cwd, errors) if daemon else nullcontext()
+    with shared_root(bash, image, cwd, errors) as root, connection as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
-        with command_stream(bash, root, cwd, errors) as (client, shell), session.connection() as ipc:
+        terminal = command_stream(bash, root, cwd, errors, bus=bus, compositor=session if bus else None)
+        with terminal as (client, shell), session.connection() as ipc:
             channels = {"niri": ipc, "shell": client}
-            with session.application(panel, shell=True, channels=channels) as qs:
+            with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
                 client.close()
                 ipc.close()
                 deadline = time.monotonic() + 45
@@ -101,6 +140,12 @@ def commands(cwd, frames, errors, path, image, compositor, panel, bash):
                 require(session.request("Layers") == {"Layers": [LAYER]}, "Missing simultaneous Pond panel")
                 locked(path)
                 check_clock((frame[:32 * WIDTH * 4] for frame in stream), WIDTH)
+                if bus:
+                    overlays(bus, caller, cwd, errors, session, stream)
+                    restored, = session.request("Windows")["Windows"]
+                    require(restored["id"] == window["id"] and restored["is_focused"],
+                            "Closing Pond overlays did not restore Bash focus")
+                    print("PASS Pond calendar and notification rendered together over Bash and restored focus")
                 for count, line in enumerate(("echo 42", "echo $((6*7))"), 1):
                     type_line(session.seat, line)
                     deadline = time.monotonic() + 42
@@ -125,10 +170,11 @@ def commands(cwd, frames, errors, path, image, compositor, panel, bash):
 
 def run(mode, *args):
     root = args[:1] == ("--root",)
-    count = 3 if root else 2
-    require(mode in ("linux", "metal") and len(args) >= count + 2 * root,
-            "Expected renderer, [--root image], Niri, EGL Quickshell and optional Bash")
-    prefix = args[2 * root:-count]
+    bus = root and args[2:3] == ("--bus",)
+    count, offset = (5, 3) if bus else (3, 2) if root else (2, 0)
+    require(mode in ("linux", "metal") and len(args) >= count + offset,
+            "Expected renderer, [--root image [--bus]], Niri, EGL Quickshell, [Bash [dbus-daemon gdbus]]")
+    prefix = args[offset:-count]
     programs = [[*prefix, Path(binary).resolve()] for binary in args[-count:]]
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
@@ -150,6 +196,8 @@ def run(mode, *args):
                     len(re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)) == 1,
                     "Missing shared-root verification or clean unmount")
             print("PASS Pond panel and Bash shared one read-only root and rendered matching arithmetic")
+        if bus:
+            require(log.count(b"Wayland EGL shared buffers ") == 4, "Expected exactly four Qt EGL windows")
         check_report(log, mode)
         print("PASS hosted Pond panel rendered using OpenGL ES 3")
 

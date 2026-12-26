@@ -49,7 +49,7 @@ def invoke(work, image, record, fd=None, *, negotiate=False):
             require(output.write(record) == len(record), "Short claims test record")
         args = ["--request-fixture-release"] if negotiate else []
         result = subprocess.run([Path("build", binary).resolve(), *map(str, fds), *args], stdin=stream,
-                                cwd=work, pass_fds=fds, capture_output=True, timeout=20)
+                                cwd=work, pass_fds=fds, capture_output=True, timeout=40)
     require(not result.stdout and (result.returncode or not result.stderr), "Unexpected claims output")
     return result.returncode
 
@@ -104,7 +104,7 @@ def test(live):
                     status = invoke(work, image, record, fd)
                     if status == 77:
                         require(digest(path) == before, "Claimed fixture changed")
-                        print("Requesting voluntary release on the marked blank test partition", flush=True)
+                        print("Awaiting Disk Arbitration on the marked blank test partition", flush=True)
                         status = invoke(work, image, record, fd, negotiate=True)
                 require(status == 0, "Claims rehearsal failed at " + STAGES.get(status, "service"))
         else:

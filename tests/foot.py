@@ -38,7 +38,16 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                 require(time.monotonic() < deadline, "No terminal pixels below the panel")
             require(session.request("Layers") == {"Layers": [LAYER]}, "Desktop panel missing")
             print("PASS installed Foot window and Pond panel on the same root", flush=True)
-            type_line(session.seat, "niri msg -j version && weston-simple-shm")
+            previous = session.seat.gettimeout()
+            session.seat.settimeout(20)
+            try:
+                type_line(session.seat, "echo $((6*7)) >/tmp/answer")
+                type_line(session.seat, "niri msg -j version >/tmp/niri")
+                type_line(session.seat, "gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
+                          "--method org.freedesktop.DBus.GetId >/tmp/bus")
+                type_line(session.seat, 'test "$(cat /tmp/answer)" = 42 && test -s /tmp/niri && test -s /tmp/bus && weston-simple-shm')
+            finally:
+                session.seat.settimeout(previous)
             app = focused(session, qs, shell, "org.freedesktop.weston.simple-shm", 2)
             require(app["workspace_id"] == terminal["workspace_id"], "Client opened on the wrong workspace")
             deadline = time.monotonic() + 45
@@ -55,7 +64,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             type_line(session.seat, "exit 0")
             require(shell.wait(timeout=40) == 0, "Foot did not exit cleanly")
             require(niri.poll() is None and qs.poll() is None, "Terminal exit stopped the desktop")
-            print("PASS Foot ran interactive Bash, queried Niri, opened a Wayland window, regained focus and exited")
+            print("PASS Foot ran Bash, checked files, Niri and D-Bus, opened a Wayland window, regained focus and exited")
 
 
 def run(path, *args):

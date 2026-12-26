@@ -26,6 +26,8 @@ class Files:
     def __init__(self, sock):
         self.sock = sock
         self.images = {}
+        self.script_data = {}
+        self.scripts = {}
         self.paths = {}
         self.bytes = 0
         self.names = None
@@ -56,20 +58,26 @@ class Files:
         size, = struct.unpack("<q", receive(self.sock, 8))
         if size == -2:
             return None
-        require(64 <= size <= MAX_FILE, "unexpected file type, mode or size")
-        return receive(self.sock, size)
+        require(0 < size <= MAX_FILE, "unexpected file type, mode or size")
+        data = receive(self.sock, size)
+        require(size >= 64 or (path.parent == Path("usr/bin") and data.startswith(b"#!")), "short ELF image")
+        return data
 
     def __contains__(self, path):
         if path not in self.images:
             data = self.read(path)
             image = None
             if data is not None:
-                require(path.name not in self.paths, "ambiguous installed library")
-                require(len(self.paths) < MAX_IMAGES, "too many installed objects")
-                image = Elf(path.name, data)
                 self.bytes += len(data)
                 require(self.bytes <= MAX_PLAN, "installed objects too large")
-                self.paths[path.name] = path
+                if path.parent == Path("usr/bin") and data.startswith(b"#!"):
+                    require(b"\0" not in data and len(self.script_data) < MAX_IMAGES, "invalid installed script")
+                    self.script_data[path] = data
+                else:
+                    require(path.name not in self.paths, "ambiguous installed library")
+                    require(len(self.paths) < MAX_IMAGES, "too many installed objects")
+                    image = Elf(path.name, data)
+                    self.paths[path.name] = path
             self.images[path] = image
         return self.images[path] is not None
 
@@ -78,8 +86,17 @@ class Files:
                 "empty or duplicate program list")
         require(all(NAME.fullmatch(name) for name in names), "expected program basenames")
         graphs = []
+        scripts = {}
         for name in names:
-            graph = resolve(Path("usr/bin", name), self, self.images.__getitem__)
+            path = Path("usr/bin", name)
+            if path not in self:
+                require(graphs and path in self.script_data, "missing installed executable " + name)
+                data = self.script_data[path]
+                if data.split(b"\n", 1)[0][2:].lstrip().startswith(b"/usr/bin/env"):
+                    require("env" in names, "include env with installed env scripts")
+                scripts[path] = data
+                continue
+            graph = resolve(path, self, self.images.__getitem__)
             if not graphs:
                 require(self.read(Path("bin/sh")) == graph[0].data, "first program must match /bin/sh")
                 interp = Path(graph[0].interp[1:])
@@ -89,6 +106,7 @@ class Files:
                 require(graph[1] is graphs[0][1] and graph[0].interp == graphs[0][0].interp,
                         "incompatible installed interpreters")
             graphs.append(graph)
+        self.scripts = scripts
         return graphs
 
 
@@ -130,7 +148,7 @@ def prepare(files, graphs, path, linux):
                     sources.append(files.paths[elf.name])
             programs.append(program_record(graph, ids))
         target = Path(work) / "installed.s"
-        write_bundle(target, linux, objects, programs, sources)
+        write_bundle(target, linux, objects, programs, sources, scripts=files.scripts.items())
         target.replace(path)
 
 
@@ -141,7 +159,7 @@ def main():
     parser.add_argument("--reader", type=Path, default=Path("build/inspect"))
     parser.add_argument("--runner", default="")
     parser.add_argument("--linux", action="store_true")
-    parser.add_argument("--discover", action="store_true", help="Resolve all eligible ARM64 programs in /usr/bin")
+    parser.add_argument("--discover", action="store_true", help="Resolve eligible ARM64 programs and shell scripts in /usr/bin")
     parser.add_argument("--list", action="store_true", help="List candidate names without preparing any code")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true")
@@ -164,7 +182,8 @@ def main():
                 print(name)
             return
         graphs = files.discovered() if args.discover else files.programs(args.programs)
-    print(f"Resolved {len(graphs)} commands, {len(files.paths)} distinct objects and {files.bytes} bytes")
+    scripts = "1 script" if len(files.scripts) == 1 else f"{len(files.scripts)} scripts"
+    print(f"Resolved {len(graphs)} commands, {scripts}, {len(files.paths)} distinct ELF objects and {files.bytes} bytes")
     if args.prepare:
         output = Path("build/ref-installed.s" if args.linux else "build/installed.s")
         prepare(files, graphs, output, args.linux)

@@ -62,11 +62,12 @@ def inspect(reader, work, image, extra):
         names = files.inventory()
         require(names == files.inventory() and "sh" not in names and {"bash", "cat", *UTILITIES} <= set(names),
                 "Invalid executable inventory")
-        graphs = files.programs(("bash", "cat", *UTILITIES))
+        graphs = files.programs(("bash", "cat", *UTILITIES, "bashbug"))
+        require(set(files.scripts) == {Path("usr/bin/bashbug")}, "missing measured Bash script")
         require(len(graphs) == 26 and len(files.paths) == 30, "incorrect installed program closure")
         require(all(files.images[Path(name)].data == data for name, data in extra.items()),
                 "loaded programs differ from signed coreutils files")
-        for names in (("cat",), ("bash", "bash"), ("bash", "../cat"), ("bash", "unavailable")):
+        for names in (("cat",), ("bashbug",), ("bash", "bash"), ("bash", "../cat"), ("bash", "unavailable")):
             try:
                 files.programs(names)
             except ValueError:
@@ -101,6 +102,7 @@ def test(reader, command):
             session(command, work, path, SCRIPT, EXPECTED, 17, size)
             print(f"PASS {kind} 26 installed commands, identity, metadata, temporary files and pipelines", flush=True)
             session(command, work, path, b"test ! -e /tmp/note && /usr/bin/lua -v\n", b"", 126, size)
+            session(command, work, path, b"/usr/bin/bashbug --version\n", b"", 126, size)
             shutil.copyfile(path, disk)
             with disk.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
                 page = extra["usr/bin/sort"][:4096]

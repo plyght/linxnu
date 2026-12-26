@@ -526,6 +526,12 @@ mac-quickshell-egl-root: mac-quickshell-egl mac-winit-root mac-desktop-root
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) gpu/metal.m build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/root-qs-egl
 	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify python3 -B tests/qt_egl.py metal --root build/desktop-roots/ext4.img build/root-winit build/root-qs-egl build/desktop-root
 
+.PHONY: arm-quickshell-egl-overlays mac-quickshell-egl-overlays
+arm-quickshell-egl-overlays: arm-quickshell-egl-root arm-bus
+	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux --root build/desktop-roots/btrfs-16.img --bus $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root build/dbus-daemon build/gdbus
+mac-quickshell-egl-overlays: mac-quickshell-egl-root mac-bus
+	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify python3 -B tests/qt_egl.py metal --root build/desktop-roots/btrfs-16.img --bus build/root-winit build/root-qs-egl build/desktop-root build/dbus-daemon build/gdbus
+
 .PHONY: arm-winit-plan mac-winit-plan
 arm-winit-plan: build/desktop-index.json desktop-packages
 	python3 -B loader/winit.py --linux > build/winit.log

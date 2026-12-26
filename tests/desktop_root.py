@@ -1,15 +1,26 @@
+import mmap
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
+from btrfs import changed
 from niri_root import EXPECTED, FRESH, SCRIPT, change, session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from clients import applications
+from compose import shell_files
+from elf import require
 
 BASE = Path("build/desktop-roots")
 ADDITIONAL = rb"""set -eu
+bashbug --version
+for script in /bin/bashbug ./bashbug; do
+    if (cd /usr/bin && "$script" --invalid 2>/tmp/script-error); then exit 19; else status=$?; fi
+    test "$status" = 2
+    case "$(cat /tmp/script-error)" in *"Usage: $script "*) echo "$script status=$status";; *) exit 20;; esac
+done
+/usr/bin/sh -c 'echo "$0:$1"' alias 'two words'
 python3.14 -I -B -S -c '
 import posix as os
 for name, flags in (("x" * 250, 0), ("bad", 4)):
@@ -37,8 +48,10 @@ case "$output" in *shell.qml*ipc*|*ipc*shell.qml*) echo 'help ready';; *) exit 9
 if /usr/bin/quickshell --linxnu-invalid 2>/tmp/error; then exit 10; else code=$?; fi
 case "$(cat /tmp/error)" in *--linxnu-invalid*--help*) echo invalid=$code;; *) exit 11;; esac
 """
-VERSION = b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n"
+VERSION = (b"GNU bashbug, version 5.3.20-release\n/bin/bashbug status=2\n./bashbug status=2\nalias:two words\n"
+           b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n")
 DENIED = {
+    "bashbug": ("bin/bashbug",),
     "niri": ("bin/niri", "lib/libinput.so.10"),
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
     "wayland-info": ("bin/wayland-info",),
@@ -47,8 +60,24 @@ DENIED = {
 }
 
 
+def change_script(path, data):
+    with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
+        offset = image.find(data)
+        require(offset >= 0 and image.find(data, offset + 1) < 0, "Expected one installed script")
+        if not offset % 4096:
+            image[offset + 1023] ^= 1
+            return
+        start = offset - offset % 16384
+        leaf = image[start:start + 16384]
+        pos = offset - start + 1023
+        require(offset + len(data) <= start + len(leaf) and changed(leaf, pos, leaf[pos], 1) == leaf,
+                "Expected an inline script in a valid Btrfs leaf")
+        image[start:start + 16384] = changed(leaf, pos, leaf[pos] ^ 1, 1)
+
+
 def test(command):
     clients = applications(offline=True)
+    clients.update({name: data for name, (_, data) in shell_files(True).items() if data})
     with tempfile.TemporaryDirectory() as folder:
         cwd = Path(folder) / "work"
         cwd.mkdir()
@@ -60,12 +89,16 @@ def test(command):
             shell = session(command, cwd, image, b"test ! -e /tmp/error && " + FRESH, b"fresh\n", 0, size)
             if full < shell + 170000000:
                 raise SystemExit("Desktop dependencies were not read on demand")
-            print(f"PASS {kind} Bash, Python, memfd, Quickshell and Niri validation, {full} bytes read")
+            print(f"PASS {kind} Bash, installed shell script, Python, memfd, Quickshell and Niri validation, {full} bytes read")
             for program, files in DENIED.items():
                 script = b"echo ready\n/usr/bin/" + program.encode() + b" --version\n"
                 for name in files:
                     shutil.copyfile(image, disk)
-                    change(disk, name, clients.get(Path("usr", name)))
+                    data = clients.get(Path("usr", name))
+                    if program == "bashbug":
+                        change_script(disk, data)
+                    else:
+                        change(disk, name, data)
                     session(command, cwd, disk, script, b"ready\n", 126, size)
             print(f"PASS {kind} altered desktop programs and dependencies refused")
 

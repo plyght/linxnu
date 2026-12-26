@@ -74,7 +74,22 @@ def desktop_objects(profile):
     return graphs, objects
 
 
-def arch_files():
+def shell_files(scripts):
+    files = {}
+    raw = (CACHE / Path(SHELL).name).read_bytes()
+    checked(raw, PACKAGES[SHELL][0], SHELL)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as archive:
+        link = archive.getmember("usr/bin/sh")
+        require(link.issym() and link.linkname == "bash", "invalid Arch shell link")
+        files[Path(link.name)] = link, None
+        if scripts:
+            script = archive.getmember("usr/bin/bashbug")
+            require(script.isfile() and script.mode == 0o555 and 0 < script.size <= 65536, "invalid Arch Bash script")
+            files[Path(script.name)] = script, archive.extractfile(script).read()
+    return files
+
+
+def arch_files(scripts=False):
     files = {}
     raw = (CACHE / Path(FILESYSTEM).name).read_bytes()
     checked(raw, PACKAGES[FILESYSTEM][0], FILESYSTEM)
@@ -93,12 +108,7 @@ def arch_files():
     require({p.as_posix() for p in files} == names, "missing Arch base file")
     for path, digest in ELFS.items():
         include_elf(files, path, load(ROOT / path, digest).data)
-    raw = (CACHE / Path(SHELL).name).read_bytes()
-    checked(raw, PACKAGES[SHELL][0], SHELL)
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:xz") as archive:
-        link = archive.getmember("usr/bin/sh")
-        require(link.issym() and link.linkname == "bash", "invalid Arch shell link")
-        files[Path(link.name)] = link, None
+    files.update(shell_files(scripts))
     files.update(python_files())
     return files
 
@@ -107,7 +117,7 @@ def roots(create, profile="", source=None):
     BASE.mkdir(parents=True, exist_ok=True)
     folder = Path("build", profile + "-roots") if profile else FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    files = arch_files()
+    files = arch_files(scripts=profile == "desktop")
     _, extra = desktop_objects(profile)
     for path, elf in extra.items():
         include_elf(files, path, elf.data)
@@ -190,7 +200,8 @@ def generate(path, linux, profile="", installed=None):
         programs.append(program_record(graph, ids))
     modules = [(PROGRAM_ORDER.index("python3.14"), p, data) for p, (_, data) in python_files().items() if data]
     files = [sources[obj.elf.name][1] for obj in objects]
-    write_bundle(path, linux, objects, programs, files, modules, bool(profile))
+    scripts = installed[0].scripts.items() if installed else ()
+    write_bundle(path, linux, objects, programs, files, modules, bool(profile), scripts)
 
 
 def program_record(graph, ids):
@@ -203,8 +214,11 @@ def program_record(graph, ids):
             *([0] * (MAX_IMAGES - len(layout)))]
 
 
-def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False):
+def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False, scripts=()):
     require(len(files) == len(objects) and 0 < len(programs) <= MAX_IMAGES, "invalid program table")
+    modules = list(modules)
+    modules.extend((MAX_IMAGES, p, data) for p, data in scripts)
+    require(len(modules) <= MAX_IMAGES, "too many extra source files")
     with path.open("w") as target:
         emit(objects, linux, target, adjacent=adjacent)
         print(".p2align 3\n.globl _bundle_count\n_bundle_count:\n.quad", len(programs), file=target)

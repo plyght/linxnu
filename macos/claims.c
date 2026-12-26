@@ -158,7 +158,8 @@ static int request(struct party *party, DAReturn expected, int prior) {
     if (party->invalid || party->pending || party->held || !same_disk(party, party->disk)) return 0;
     if (refusal(party) != prior) return 0;
     party->pending = 1;
-    CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 4.0;
+    CFTimeInterval budget = prior == ALREADY_CLAIMED && expected == kDAReturnSuccess ? 18.0 : 4.0;
+    CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + budget;
     DADiskClaim(party->disk, kDADiskClaimOptionDefault, deny_release, party, claimed, party);
     while (party->pending && !party->invalid) {
         CFTimeInterval left = until - CFAbsoluteTimeGetCurrent();

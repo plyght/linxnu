@@ -133,16 +133,18 @@ static int pack(const char *s, int env) {
 }
 
 static int capture_vector(slot addr, int env) {
-    if (!addr) return 0;
+    if (!addr) return env ? 0 : -22;
+    int replace = !env && next.argc;
     for (unsigned i = 0; i <= SESSION_ARGS; ++i) {
         slot p, pos = addr + i * sizeof p;
         if (pos < addr || !valid(pos, sizeof p, 0)) return -14;
         memcpy(&p, (void *)pos, sizeof p);
-        if (!p) return 0;
+        if (!p) return !env && !i ? -22 : 0;
         unsigned index = next.argc + next.envc;
         if (index >= SESSION_ARGS) return -7;
         int n = capture_string(p, next.data + next.used, SESSION_BYTES - next.used);
         if (n < 0) return n == -36 ? -7 : n;
+        if (replace && !i) continue;
         next.offsets[index] = next.used;
         next.used += n;
         if (env) ++next.envc;
@@ -155,19 +157,28 @@ static long execute(const slot *r) {
     int len = capture_string(r[0], (char *)packet.bytes, SESSION_PATH);
     if (len < 0) return len;
     next.argc = next.envc = next.used = 0;
-    int error = capture_vector(r[1], 0);
-    if (error) return error;
-    if (!next.argc) return -22;
-    error = capture_vector(r[2], 1);
-    if (error) return error;
     long rc = rpc(221, CWD, 0, 0, len);
 #ifdef BUNDLE
     if (rc < 0) return rc;
     if ((slot)rc >= bundle_count) return -8;
+    if (packet.size) {
+        struct script_command command;
+        if (packet.size != sizeof command) return -8;
+        memcpy(&command, packet.bytes, sizeof command);
+        if (!memchr(command.interpreter, 0, sizeof command.interpreter) ||
+            !memchr(command.argument, 0, sizeof command.argument) ||
+            !memchr(command.path, 0, sizeof command.path)) return -8;
+        if (pack(command.interpreter, 0) || (command.argument[0] && pack(command.argument, 0)) ||
+            pack(command.path, 0)) return -7;
+    }
     next.program = (slot)rc;
 #else
     if (rc) return rc;
 #endif
+    int error = capture_vector(r[1], 0);
+    if (error) return error;
+    error = capture_vector(r[2], 1);
+    if (error) return error;
     for (int i = 0; i < SESSION_MAX; ++i)
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};

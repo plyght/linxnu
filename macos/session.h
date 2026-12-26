@@ -2,6 +2,7 @@
 
 #include "port.h"
 #include <stddef.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
@@ -23,8 +24,35 @@ struct packet {
     slot nr, arg[5], size;
     unsigned char bytes[SESSION_IO];
 };
+struct script_command {
+    char interpreter[16], argument[16], path[80];
+};
+static inline int session_script_header(const unsigned char *bytes, size_t size, struct script_command *command) {
+    if (size < 3 || bytes[0] != '#' || bytes[1] != '!') return 0;
+    if (size > 256) size = 256;
+    const unsigned char *end = memchr(bytes, '\n', size);
+    if (!end || memchr(bytes, 0, (size_t)(end - bytes))) return 0;
+    const unsigned char *name = bytes + 2;
+    while (name < end && (*name == ' ' || *name == '\t')) ++name;
+    while (end > name && (end[-1] == ' ' || end[-1] == '\t')) --end;
+    const unsigned char *option = name;
+    while (option < end && *option != ' ' && *option != '\t') ++option;
+    size_t length = (size_t)(option - name);
+    if (!length || length >= sizeof command->interpreter) return 0;
+    memset(command, 0, sizeof *command);
+    memcpy(command->interpreter, name, length);
+    while (option < end && (*option == ' ' || *option == '\t')) ++option;
+    size_t n = (size_t)(end - option);
+    if (n >= sizeof command->argument) return 0;
+    memcpy(command->argument, option, n);
+    const char *shell = command->interpreter, *arg = command->argument;
+    if (!strcmp(shell, "/usr/bin/env")) return !strcmp(arg, "bash") || !strcmp(arg, "sh");
+    if (strcmp(shell, "/bin/sh") && strcmp(shell, "/bin/bash") &&
+        strcmp(shell, "/usr/bin/sh") && strcmp(shell, "/usr/bin/bash")) return 0;
+    return !n || (arg[0] == '-' && strspn(arg + 1, "efuvx") == n - 1);
+}
 #ifdef BUNDLE
-enum { BUNDLE_LIMIT = 256 };
+enum { BUNDLE_LIMIT = 256, BUNDLE_SCRIPT = BUNDLE_LIMIT };
 struct program {
     slot count, entry, begin, end, objects[BUNDLE_LIMIT];
 };

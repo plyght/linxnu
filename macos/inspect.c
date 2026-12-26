@@ -1,4 +1,4 @@
-#include "port.h"
+#include "session.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,7 +35,7 @@ static int valid_path(const char *path) {
     return !*p;
 }
 
-static int64_t inspect_elf(syscall_fn invoke, long fd, uint64_t available, int program) {
+static int64_t inspect_file(syscall_fn invoke, long fd, uint64_t available, int program) {
     uint8_t info[256] = {0};
     int64_t size = fd;
     if (fd >= 0) {
@@ -44,12 +44,16 @@ static int64_t inspect_elf(syscall_fn invoke, long fd, uint64_t available, int p
         uint16_t mode;
         memcpy(&mode, info + 28, sizeof mode);
         memcpy(&size, info + 40, sizeof size);
-        if ((mode & 0170000) != 0100000 || (mode & 06000) || (program && !(mode & 0111)) || size < 64 ||
+        if ((mode & 0170000) != 0100000 || (mode & 06000) || (program && !(mode & 0111)) || size < 1 ||
             size > MAX_FILE || (uint64_t)size > available) size = -13;
         if (size > 0) {
-            uint8_t header[20];
-            long args[6] = {fd, (long)header, sizeof header};
-            if (invoke(PREAD, args) != sizeof header || memcmp(header, "\177ELF\2\1\1", 7) ||
+            uint8_t header[256];
+            long count = size < (long)sizeof header ? size : (long)sizeof header;
+            long args[6] = {fd, (long)header, count};
+            if (invoke(PREAD, args) != count) return -8;
+            struct script_command command;
+            if (program && session_script_header(header, (size_t)count, &command)) return size;
+            if (size < 64 || memcmp(header, "\177ELF\2\1\1", 7) ||
                 memcmp(header + 16, "\3\0\267\0", 4)) size = -8;
         }
     }
@@ -57,7 +61,7 @@ static int64_t inspect_elf(syscall_fn invoke, long fd, uint64_t available, int p
 }
 
 static int reply(syscall_fn invoke, long fd, uint64_t *available, int program) {
-    int64_t size = inspect_elf(invoke, fd, *available, program);
+    int64_t size = inspect_file(invoke, fd, *available, program);
     if (fwrite(&size, 1, sizeof size, stdout) != sizeof size) return -1;
     static uint8_t data[65536];
     for (long pos = 0; pos < size;) {
@@ -99,10 +103,10 @@ static int inventory(syscall_fn invoke, long dir) {
             long fd = invoke(OPENAT2, open);
             if (fd == -40 || fd == -13) continue;
             if (fd < 0) return -1;
-            int64_t length = inspect_elf(invoke, fd, MAX_FILE, 1);
+            int64_t length = inspect_file(invoke, fd, MAX_FILE, 1);
             long close_args[6] = {fd};
             if (invoke(CLOSE, close_args) || length == -1) return -1;
-            if (length < 64) continue;
+            if (length <= 0) continue;
             if (len + 1 > sizeof names - (size_t)used) return -1;
             memcpy(names + used, name, len + 1);
             used += (int64_t)len + 1;

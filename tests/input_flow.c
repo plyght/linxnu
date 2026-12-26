@@ -1,0 +1,107 @@
+#include "../wayland/server.c"
+#include <assert.h>
+
+static int keys, client;
+static struct session seat;
+
+static void ping(void) {
+    uint32_t packet[3];
+    assert(recv(client, packet, sizeof packet, MSG_WAITALL) == sizeof packet);
+    assert(packet[0] == seat.wm && packet[1] == (12u << 16) && packet[2] == seat.input_ping);
+}
+
+static void press(uint32_t ms, uint16_t code, int pressed) {
+    struct lx_key_event event = {ms / 1000, ms % 1000 * 1000, LX_KEY, code, pressed};
+    assert(send(keys, &event, sizeof event, 0) == sizeof event && input_event(&seat));
+    uint32_t packet[7];
+    assert(recv(client, packet, 24, MSG_WAITALL) == 24);
+    assert(packet[0] == seat.keyboard && packet[1] == ((24u << 16) | 3));
+    assert(packet[3] == ms && packet[4] == code && packet[5] == (uint32_t)pressed);
+    if (code == LX_LSHIFT) {
+        assert(recv(client, packet, 28, MSG_WAITALL) == 28);
+        assert(packet[0] == seat.keyboard && packet[1] == ((28u << 16) | 4));
+        assert(packet[3] == (pressed ? LX_SHIFT : 0));
+    }
+    if (seat.input_rounds) ping();
+    assert(recv(client, packet, 1, MSG_DONTWAIT) == -1 && (errno == EWOULDBLOCK || errno == EAGAIN));
+}
+
+#ifdef LINXNU_WINIT
+static void acknowledge(void) {
+    uint32_t serial = seat.input_ping, stale = serial - 1;
+    assert(seat.input_rounds == 2);
+    assert(!request(&seat, seat.wm, 3, &serial, 0));
+    assert(!request(&seat, seat.wm, 3, &stale, 1));
+    assert(request(&seat, seat.wm, 3, &serial, 1));
+    assert(!request(&seat, seat.wm, 3, &serial, 1));
+    assert(seat.input_rounds == 1);
+    ping();
+    serial = seat.input_ping;
+    assert(request(&seat, seat.wm, 3, &serial, 1));
+    assert(!seat.input_rounds && !request(&seat, seat.wm, 3, &serial, 1));
+}
+
+static void stalled_reply(void) {
+    uint32_t start, end;
+    char data[8];
+    seat.input_rounds = 2;
+    assert(send(client, "X", 1, 0) == 1 && monotonic_ms(&start));
+    seat.input_started = start - INPUT_TIMEOUT_MS + 25;
+    assert(receive(&seat, data, sizeof data) == -1);
+    assert(monotonic_ms(&end) && end - start >= 20);
+}
+#endif
+
+int main(void) {
+    alarm(10);
+    int keyboard[2], display[2];
+    assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, keyboard));
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, display));
+    struct lx_output output = {.events = keyboard[1]};
+    keys = keyboard[0];
+    client = display[1];
+    seat.output = &output;
+    seat.socket = display[0];
+    seat.keyboard = 4;
+    seat.wm = 5;
+    seat.focused = seat.mapped = 1;
+    assert(create(&seat, seat.keyboard, KEYBOARD, 1) && create(&seat, seat.wm, WM, 1));
+    for (unsigned i = 0; i < 1000; ++i) {
+        press(i * 80, LX_LSHIFT, 1);
+        press(i * 80 + 5, 30, 1);
+        press(i * 80 + 20, 30, 0);
+        press(i * 80 + 25, LX_LSHIFT, 0);
+        assert(!seat.input_rounds);
+    }
+    for (unsigned i = 1; i <= 1000; ++i) {
+        press(81000, 30, 1);
+        assert(!seat.input_rounds);
+        press(81000, 30, 0);
+#ifdef LINXNU_WINIT
+        if (i % 32 == 0) acknowledge();
+#endif
+        assert(!seat.input_rounds);
+    }
+    press(82000, LX_LSHIFT, 1);
+    for (int i = 0; i < 80; ++i) {
+        press(82000, 30, 1);
+        press(82000, 30, 0);
+        assert(!seat.input_rounds);
+    }
+    seat.serial = UINT32_MAX - 2;
+    press(82000, LX_LSHIFT, 0);
+#ifdef LINXNU_WINIT
+    assert(seat.input_ping == 0);
+    acknowledge();
+    stalled_reply();
+    puts("PASS keyboard burst acknowledgments, held Shift, serial wrap and stalled reply deadline");
+#else
+    assert(!seat.input_rounds);
+    puts("PASS standalone keyboard events without Winit pacing");
+#endif
+    close(display[0]);
+    close(display[1]);
+    close(keyboard[0]);
+    close(keyboard[1]);
+    return 0;
+}

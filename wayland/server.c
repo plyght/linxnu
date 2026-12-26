@@ -18,7 +18,8 @@
 
 enum {
     MAX_OBJECTS = 512, MAX_FDS = 16, MAX_CALLBACKS = 32, MAX_EDGE = 8192,
-    MAX_POOL = 128 << 20, MAX_REQUEST = 4096, MAX_EVENT = 64
+    MAX_POOL = 128 << 20, MAX_REQUEST = 4096, MAX_EVENT = 64,
+    KEY_BURST_BYTES = 1536, KEY_WINDOW_MS = 250, INPUT_TIMEOUT_MS = 15000
 };
 
 enum kind {
@@ -67,6 +68,8 @@ struct session {
     struct pool pools[MAX_FDS];
     uint32_t wm, surface, role, top, serial, configure, scale;
     uint32_t callbacks[MAX_CALLBACKS], count;
+    uint32_t key_bytes, key_window, input_ping, input_started;
+    unsigned input_rounds;
     uint32_t attached, cursor, keyboard, keymap, mods, locked;
     uint32_t pointer, entered, width, height, buttons, cursor_buffer;
     int leaving;
@@ -100,6 +103,26 @@ static int accept_fds(struct session *s, struct msghdr *msg) {
     return !bad;
 }
 
+static int monotonic_ms(uint32_t *ms) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    *ms = (uint32_t)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000);
+    return 1;
+}
+
+static int input_reply_ready(const struct session *s) {
+    struct pollfd fd = {s->socket,POLLIN,0};
+    for (;;) {
+        uint32_t now;
+        if (!monotonic_ms(&now)) return 0;
+        uint32_t elapsed = now-s->input_started;
+        if (elapsed >= INPUT_TIMEOUT_MS) return 0;
+        int rc = poll(&fd,1,(int)(INPUT_TIMEOUT_MS-elapsed));
+        if (rc < 0 && errno == EINTR) continue;
+        return rc == 1 && (fd.revents & (POLLIN|POLLHUP));
+    }
+}
+
 static int receive(struct session *s, void *data, size_t size) {
     size_t pos = 0;
     while (pos < size) {
@@ -116,6 +139,7 @@ static int receive(struct session *s, void *data, size_t size) {
 #ifdef MSG_CMSG_CLOEXEC
         flags = MSG_CMSG_CLOEXEC;
 #endif
+        if (s->input_rounds && !input_reply_ready(s)) return -1;
         ssize_t n = recvmsg(s->socket, &msg, flags);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && s->closing && (errno == ECONNRESET || errno == ENOTCONN) && !pos) return 0;
@@ -426,6 +450,11 @@ static int scroll(struct session *s, uint32_t ms, uint32_t code, int32_t pixels)
     return emit(s,s->pointer,4,axis,3);
 }
 
+static int input_sync(struct session *s) {
+    s->input_ping = ++s->serial;
+    return value(s,s->wm,0,s->input_ping);
+}
+
 static int input_event(struct session *s) {
     struct lx_key_event key;
     struct iovec io = {&key,sizeof key};
@@ -462,22 +491,38 @@ static int input_event(struct session *s) {
     if (down[LX_LMETA] || down[LX_RMETA]) depressed |= LX_META;
     if (key.value && key.code == LX_CAPSLOCK) locked ^= LX_CAPS;
     if (key.value && key.code == LX_NUMLOCK) locked ^= LX_NUM;
-    if (depressed == s->mods && locked == s->locked) return 1;
-    s->mods = depressed;
-    s->locked = locked;
-    uint32_t modifiers[] = {++s->serial,depressed,0,locked,0};
-    return emit(s,s->keyboard,4,modifiers,5);
+    int changed = depressed != s->mods || locked != s->locked;
+    if (changed) {
+        s->mods = depressed;
+        s->locked = locked;
+        uint32_t modifiers[] = {++s->serial,depressed,0,locked,0};
+        if (!emit(s,s->keyboard,4,modifiers,5)) return 0;
+    }
+#ifdef LINXNU_WINIT
+    if (!s->key_bytes || ms-s->key_window >= KEY_WINDOW_MS) {
+        s->key_window = ms;
+        s->key_bytes = 0;
+    }
+    if (s->key_bytes < KEY_BURST_BYTES) s->key_bytes += changed ? 52 : 24;
+    if (!key.value && s->key_bytes >= KEY_BURST_BYTES && !memchr(down,1,sizeof s->down)) {
+        if (!monotonic_ms(&s->input_started)) return 0;
+        s->key_bytes = 0;
+        s->input_rounds = 2;
+        return input_sync(s);
+    }
+#endif
+    return 1;
 }
 
 static int wait_ready(struct session *s) {
-    if (!s->mapped || (!s->focused && !s->pointer) || s->closing || s->output->events < 0) return 1;
+    if (s->input_rounds || !s->mapped || (!s->focused && !s->pointer) || s->closing || s->output->events < 0) return 1;
     struct pollfd fds[] = {{s->socket,POLLIN,0},{s->output->events,POLLIN,0}};
     for (;;) {
         int n = poll(fds,2,-1);
         if (n < 0 && errno == EINTR) continue;
         if (n < 1 || fds[1].revents & (POLLERR|POLLNVAL)) return 0;
         if ((fds[1].revents & POLLIN) && !input_event(s)) return 0;
-        if (fds[0].revents || s->closing) return 1;
+        if (fds[0].revents || s->input_rounds || s->closing) return 1;
         if (fds[1].revents & POLLHUP) return 0;
     }
 }
@@ -499,7 +544,7 @@ static int commit(struct session *s) {
                 if (!emit(s,s->keyboard,2,leave,2)) return 0;
                 s->focused = 0;
                 memset(s->down,0,sizeof s->down);
-                s->mods = s->locked = 0;
+                s->key_bytes = s->mods = s->locked = 0;
             }
             s->configured = s->mapped = 0;
             return 1;
@@ -528,11 +573,7 @@ static int commit(struct session *s) {
     if (s->mapped) {
         uint32_t ms;
         if (s->output->timestamp) ms = s->output->timestamp(s->output->context);
-        else {
-            struct timespec t;
-            if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
-            ms = (uint32_t)((uint64_t)t.tv_sec*1000+t.tv_nsec/1000000);
-        }
+        else if (!monotonic_ms(&ms)) return 0;
         if (!s->closing && !s->configure &&
             (s->offered_size != requested(s) || s->offered_fullscreen != s->fullscreen) &&
             !configure(s)) return 0;
@@ -583,6 +624,10 @@ static int surface_request(struct session *s, unsigned op, uint32_t *p, unsigned
 
 static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p, unsigned n) {
     if (is(s,id,WM)) {
+        if (id == s->wm && op == 3 && n == 1 && s->input_rounds && p[0] == s->input_ping) {
+            --s->input_rounds;
+            return !s->input_rounds || input_sync(s);
+        }
         if (!op && !n && s->wm != id) return destroy(s,id);
         if (op == 2 && n == 2 && !s->role && s->surface && s->pointer && !s->count && !s->dirty &&
             !s->cursor_buffer && is(s,p[1],CURSOR)) {
@@ -599,7 +644,7 @@ static int xdg_request(struct session *s, uint32_t id, unsigned op, uint32_t *p,
         }
     } else if (is(s,id,ROLE)) {
         if (!op && !n && !s->top) {
-            s->wm = s->role = 0;
+            s->input_rounds = s->key_bytes = s->wm = s->role = 0;
             return destroy(s,id);
         }
         if (op == 1 && n == 1 && !s->top && create(s,p[0],TOP,1)) {

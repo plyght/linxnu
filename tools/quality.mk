@@ -1,6 +1,16 @@
-.PHONY: format-check lint typecheck quality blood-quality check-pool
+.PHONY: format-check lint typecheck quality blood-quality check-pool check-scripts check-input-flow
 
-check: check-pool
+check: check-pool check-scripts check-input-flow
+check-input-flow: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/input_flow.c -o build/test-input-flow
+	./build/test-input-flow
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_WINIT tests/input_flow.c -o build/test-winit-flow
+	./build/test-winit-flow
+
+check-scripts: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/scripts.c -o build/test-scripts
+	./build/test-scripts
+
 check-pool: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -pthread tests/wayland_pool.c -o build/test-pool
 	./build/test-pool
