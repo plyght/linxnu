@@ -6,6 +6,10 @@ from elf import require
 from fetch import KEYRING, checked, members, verify
 
 CLIENTS = {
+    "mg": ("extra/mg-20260719-1-aarch64.pkg.tar.xz", 108172,
+           "2811856ee43f54dec228265e82271506a6ab54a9588fb8c3713f8eb0315186cf",
+           "68783321e203077d91d7a055b3ce57432a728bd5d3c03b1cbfef4dc88ae4a753",
+           "1a0ccecb8fe99a5df7d107c956b87dd269bdbd142fcda81706d132b58b7493af"),
     "wayland-info": ("extra/wayland-utils-1.3.0-1-aarch64.pkg.tar.xz", 21432,
                      "a68b948c4e049c724da6054ff875d5f91ba58e583c8f6c64ec68abec41b2cc63",
                      "f6d8ed1a65a235df97d209e5f40928fd543e0d25c94fcb45f2af1030961dc7ba",
@@ -24,6 +28,14 @@ CLIENTS = {
              "ee927a89ce928a1c8445db4febbf91c056e8dd340617afe5752071eff661bf3b"),
 }
 LIBRARIES = {
+    "libbsd.so.0": ("libbsd.so.0.12.2", "extra/libbsd-0.12.2-2-aarch64.pkg.tar.xz", 164028,
+                    "3d47f2e64ab9c2dfbdc5791ad7db237ed3c9708ad80718c26f4b850cf2b69238",
+                    "d8c7a9b873c5de41fd7fc61c84ab40d41448ba0c8ef5eca68583d87fc7e09c29",
+                    "e577ab269edb0c9bc994e8a81082ff4d32bf3a0a94b9984479a84ed7a24c137b"),
+    "libmd.so.0": ("libmd.so.0.3.0", "extra/libmd-1.3.0-1-aarch64.pkg.tar.xz", 54364,
+                   "e2f1090d6e3401da5655ac553398bd47338c4c6e39ac0ed684a9b4f33707354b",
+                   "1b1e7ce5e354206584d7c972077c4bae1d36b6c56cf05deb10c52db4dca1ca28",
+                   "da656f52c7c332ab45eb42bfef1d253d909deb11a1027789b42c69ae7ac7e74f"),
     "libGLESv2.so.2": ("libGLESv2.so.2.1.0", "extra/libglvnd-1.7.1-1-aarch64.pkg.tar.xz", 318100,
                        "15c792ef5fa3c937693f8a581f8ced9d9b60710a4fa61bdaa5e5a16b434bee6b",
                        "ac25990791f9f08b92587e65434287299f5f15634b82004816532f9b2b487bef",

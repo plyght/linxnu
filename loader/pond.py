@@ -160,6 +160,8 @@ def components(root):
 
 def resources(work, root, offline):
     files = components(root)
+    files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
+                                                     5513, "b50631a061ba3e1d932402fe43889c964381020017b3eb92f616af54b97317db")
     files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
                                                         3065, "9778b3c6682fbf83a745b9a69de0bc2580d52f2f93b73e37251594ca4ab17944")
     files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),

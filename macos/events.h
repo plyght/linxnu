@@ -21,7 +21,7 @@ int desktop_terminal_session(void);
 int desktop_terminal_slave(const char *, unsigned long);
 #endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
-enum desktop_stream { STREAM_NIRI, STREAM_SHELL, STREAM_BUS, STREAM_ACTIONS, STREAM_COUNT };
+enum desktop_stream { STREAM_NIRI, STREAM_SHELL, STREAM_BUS, STREAM_ACTIONS, STREAM_APPS, STREAM_COUNT };
 int desktop_import(enum desktop_stream, int);
 int desktop_bus_import(int, int);
 #endif

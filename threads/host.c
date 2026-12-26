@@ -63,7 +63,8 @@ int main(int argc, char **argv) {
         --argc;
         ++argv;
     }
-    if ((argc != 1 && (argc != 2 || strcmp(argv[1], "group"))) || !glibc_init(argc, argv)) return 64;
+    if (argc != 1 && (argc != 2 || (strcmp(argv[1], "group") && strcmp(argv[1], "timers")))) return 64;
+    if (!glibc_init(argc, argv)) return 64;
     size_t length = STACK + 3 * PAGE;
     void *map = mmap(NULL, length, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (map == MAP_FAILED) return 125;

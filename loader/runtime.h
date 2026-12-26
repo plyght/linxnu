@@ -125,6 +125,7 @@ static word *glibc_stack(unsigned char *top) {
         "LC_CTYPE=C.utf8",
         qt_streams[STREAM_NIRI] >= 0 ? "NIRI_SOCKET=/tmp/linxnu-niri" : NULL,
         qt_streams[STREAM_ACTIONS] >= 0 ? "LINXNU_NIRI_ACTIONS=/tmp/linxnu-actions" : NULL,
+        qt_streams[STREAM_APPS] >= 0 ? "LINXNU_APPS=/tmp/linxnu-apps" : NULL,
         qt_streams[STREAM_SHELL] >= 0 ? "LINXNU_SHELL=/tmp/linxnu-shell" : NULL,
         qt_terminal ? "LINXNU_TERMINAL=1" : NULL,
 #ifdef LINXNU_POND

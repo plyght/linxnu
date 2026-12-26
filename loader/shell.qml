@@ -35,6 +35,15 @@ ShellRoot {
         color: "#152337"
 
         Loader {
+            id: apps
+            active: format.active && !!Quickshell.env("LINXNU_APPS")
+            Component.onCompleted: {
+                if (active)
+                    setSource("AppMenu.qml", { bar: panel })
+            }
+        }
+
+        Loader {
             id: workspaces
             active: format.active && !!Quickshell.env("NIRI_SOCKET")
             source: "Workspaces.qml"
@@ -86,6 +95,7 @@ ShellRoot {
         Text {
             x: 36
             anchors.verticalCenter: parent.verticalCenter
+            visible: !apps.item?.ready
             color: "#e9f1ff"
             font.family: "DejaVu Sans"
             font.pixelSize: format.active && panel.width < 320 ? 11 : 13

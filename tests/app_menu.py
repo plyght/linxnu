@@ -1,0 +1,53 @@
+from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
+
+
+MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
+
+
+def click(session, x, y):
+    send_input(session.seat, ((3, x, y), (1, 272, 1), (1, 272, 0), (3, WIDTH - 3, HEIGHT // 2)))
+
+
+def open_menu(session, stream, count):
+    click(session, 48, 16)
+    for _ in range(32):
+        frame = next(stream)
+        rows = [b"".join(frame[4 * (y * WIDTH + 24):4 * (y * WIDTH + 240)]
+                         for y in range(top + 6, top + 30)) for top in range(50, 50 + 36 * count, 36)]
+        if rows[0].count(bytes.fromhex("f7a6cbff")) < 3500:
+            continue
+        if all(len(set(memoryview(row).cast("I"))) > 20 for row in rows) and (
+                session.request("Layers") == {"Layers": [LAYER, MENU]}):
+            return
+    raise ValueError("Application list or selected row did not render")
+
+
+def choose(session, index):
+    click(session, 96, 68 + 36 * index)
+
+
+def closed(session, stream):
+    for _ in range(24):
+        frame = next(stream)
+        start = 4 * (WIDTH * 68 + 24)
+        if frame[start:start + 864].count(bytes.fromhex("f7a6cbff")) < 50 and (
+                session.request("Layers") == {"Layers": [LAYER]}):
+            return
+    raise ValueError("Applications overlay stayed open")
+
+
+def exercise(session, stream, client):
+    client.settimeout(45)
+    with client.makefile("rb") as requests:
+        open_menu(session, stream, 4)
+        send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
+        closed(session, stream)
+        open_menu(session, stream, 4)
+        choose(session, 3)
+        require(requests.readline(128) == b"weston-simple-egl\n", "Unexpected application request by mouse")
+        closed(session, stream)
+        open_menu(session, stream, 4)
+        send_input(session.seat, ((1, 108, 1), (1, 108, 0), (1, 28, 1), (1, 28, 0)))
+        require(requests.readline(128) == b"mg\n", "Unexpected application request by keyboard")
+        closed(session, stream)
+    print("PASS Pond app menu dismissed on Escape and selected two apps by mouse and keyboard", flush=True)

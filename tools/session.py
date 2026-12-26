@@ -318,7 +318,7 @@ class Desktop:
     def application(self, command, shell=False, channels=None, *, bus=None):
         if bus is not None and not shell:
             raise ValueError("Expected a Quickshell session bus client")
-        if channels and (not shell or set(channels) - {"niri", "shell", "terminal"} or
+        if channels and (not shell or set(channels) - {"niri", "shell", "terminal", "apps"} or
                          {"shell", "terminal"} <= set(channels)):
             raise ValueError("Expected private Quickshell channels")
         display, allocator = self.wayland()

@@ -112,7 +112,7 @@ static long command_peer(struct object *o, const char *path, int service) {
 #endif
 
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
-static int streams[STREAM_COUNT] = {-1, -1, -1, -1};
+static int streams[STREAM_COUNT] = {-1, -1, -1, -1, -1};
 static int daemon_pid;
 
 int desktop_import(enum desktop_stream stream, int fd) {
@@ -516,6 +516,7 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
 #ifdef LINXNU_QT
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-niri")) return imported_peer(o, STREAM_NIRI, name.path);
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-actions")) return imported_peer(o, STREAM_ACTIONS, name.path);
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-apps")) return imported_peer(o, STREAM_APPS, name.path);
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-shell")) return imported_peer(o, STREAM_SHELL, name.path);
 #endif
     enum desktop_endpoint endpoint = classify(name.path, &lock_file);

@@ -88,6 +88,21 @@ def start_tee(terminal, shell):
     return group
 
 
+def editor(terminal, shell, *, persistent=False):
+    fd = terminal.fileno()
+    path = b"/root/editor-note" if persistent else b"/tmp/note"
+    output = exchange(terminal, b"TERM=xterm-256color mg -n " + path + b"\r", b"(New file)")
+    require(b"\x1b[?1049h" in output and b"Mg:" in output and os.tcgetpgrp(fd) != shell.pid,
+            "Mg did not open the alternate screen in the foreground")
+    exchange(terminal, b"aurora\rdesktop\x01linux \x05\r\x18\x13", b"Wrote " + path)
+    output = exchange(terminal, b"\x18\x03")
+    require(b"\x1b[?1049l" in output and os.tcgetpgrp(fd) == shell.pid,
+            "Mg did not restore Bash and the original screen")
+    output = exchange(terminal, b"echo editor=$?; cat " + path + b"\r")
+    require(b"\neditor=0\r\naurora\r\nlinux desktop\r\n" in output, "Saved document did not match the edit")
+    print(f"PASS installed Mg opened the alternate screen, edited two lines, saved {path.decode()} and restored Bash")
+
+
 def exercise(command, cwd, errors, image):
     with shared_root(command, image, cwd, errors) as root, command_terminal(
             command, root, cwd, errors) as (terminal, shell):
@@ -116,6 +131,7 @@ def exercise(command, cwd, errors, image):
         output = exchange(terminal, b"seq 42 42 & wait $!; echo done=$?\r")
         require(b"\n42\r\n" in output and b"\ndone=0\r\n" in output and
                 os.tcgetpgrp(fd) == shell.pid, "Background command or wait failed")
+        editor(terminal, shell)
         exit_shell(terminal, shell)
         print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130, pipeline and wait")
     with shared_root(command, image, cwd, errors) as root, command_terminal(

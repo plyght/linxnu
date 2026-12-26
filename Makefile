@@ -405,12 +405,15 @@ arm-large: arm-root
 	python3 -B tests/large.py $(ARM_RUN) build/ref-root
 
 THREADS_HOST = -pthread threads/host.c threads/runtime.c threads/entry.S macos/address.c
-.PHONY: thread-fixture arm-threads mac-threads
+.PHONY: thread-fixture arm-threads mac-threads native-timers
 GUEST_CC = $(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fstack-protector-strong -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none
 thread-fixture: arch-packages
 	$(GUEST_CC) threads/guest.c -o build/thread-guest.elf
 	python3 -B threads/emit.py --prepare
 	python3 -B tests/threads.py --reference $(ARM_RUN)
+native-timers: | build
+	$(GUEST_CC) threads/guest.c -o build/native-timers
+	./build/native-timers timers
 arm-threads: build/arch-index.json arch-packages
 	python3 -B threads/emit.py build/ref-thread-app.s --linux > build/thread-plan.log
 	$(ARM_CC) $(THREADS_HOST) build/ref-thread-app.s $$(tail -1 build/thread-plan.log) -o build/threads
@@ -666,8 +669,8 @@ mac-foot: mac-workstation
 	python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 .PHONY: arm-egl-commands mac-egl-commands
 EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/events.c macos/client_egl.c wayland/egl.c
-SELECTED_COMMANDS ?= cat seq sort wc weston-simple-egl
-SELECTED_LIMIT ?= 12
+SELECTED_COMMANDS ?= cat mg seq sort wc weston-simple-egl weston-simple-shm
+SELECTED_LIMIT ?= 14
 SELECTED_FLAGS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c
 .PHONY: arm-selected-desktop mac-selected-desktop arm-selected-check mac-selected-check
 arm-selected-desktop: arm-inspect arm-winit-root arm-quickshell-root arm-bus
@@ -687,9 +690,9 @@ mac-selected-desktop: mac-inspect mac-winit-root mac-quickshell-root mac-bus
 		$(MAC_CC) $(SELECTED_FLAGS) build/selected-desktop.s build/root.s -o build/selected-desktop; \
 	fi
 arm-selected-check: arm-selected-desktop
-	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/selected_desktop.py $(WINIT_RUN)
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/selected_desktop.py $(POND_TEST) $(WINIT_RUN)
 mac-selected-check: mac-selected-desktop
-	python3 -B tests/selected_desktop.py
+	python3 -B tests/selected_desktop.py $(POND_TEST)
 arm-egl-commands: arm-workstation
 	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -ldl -o build/ref-desktop-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon

@@ -1,9 +1,11 @@
 import os
+import socket
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+import app_menu
 from desktop_session import captures
 from nested import send_input
 from quickshell import LAYER
@@ -43,7 +45,11 @@ def exercise(cwd, frames, errors, compositor, panel, weston):
     with desktop(compositor, cwd, CLIENT_CONFIG, frames, errors) as (session, niri):
         stream = captures(frames, niri)
         next(stream)
-        with session.connection() as channel, session.application(panel, shell=True, channels={"niri": channel}) as qs:
+        client, peer = socket.socketpair()
+        with client, peer, session.connection() as channel, session.application(
+                panel, shell=True, channels={"niri": channel, "apps": peer}) as qs:
+            peer.close()
+            client.sendall(b'["foot","mg","weston-simple-shm","weston-simple-egl"]\n')
             indicator(stream, 1)
             send_input(session.seat, ((1, 29, 1), (1, 87, 1), (1, 87, 0), (1, 29, 0)))
             indicator(stream, 2)
@@ -59,6 +65,7 @@ def exercise(cwd, frames, errors, compositor, panel, weston):
             session.request({"Action": {"FocusWorkspace": {"reference": {"Index": 1}}}})
             indicator(stream, 1)
             switch_by_click(session, stream, False)
+            app_menu.exercise(session, stream, client)
             require(qs.poll() is None and session.request("Layers") == {"Layers": [LAYER]},
                     "Pond lost its layer")
         require(session.request("Layers") == {"Layers": []}, "Pond survived exit")

@@ -62,6 +62,16 @@ def utilities():
     return members(raw, ["usr/bin/" + name for name in UTILITIES])
 
 
+def terminal_files():
+    package, = (name for name in PACKAGES if name.startswith("core/ncurses-"))
+    raw = checked((CACHE / Path(package).name).read_bytes(), PACKAGES[package][0], package)
+    path = Path("usr/share/terminfo/x/xterm-256color")
+    data = members(raw, [path.as_posix()])[path.as_posix()]
+    member = tarfile.TarInfo(path.as_posix())
+    member.mode = 0o644
+    return {path: (member, data)}
+
+
 def desktop_objects(profile):
     if not profile:
         return {}, {}
@@ -125,6 +135,7 @@ def root_files(profile, source, offline=False):
         from clients import applications
         from root_ui import include
         include(files, BASE, offline=offline, source=source)
+        files.update(terminal_files())
         for name, data in utilities().items():
             include_elf(files, Path(name), data)
         for name in BUS_CLIENTS:

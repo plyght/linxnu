@@ -72,7 +72,7 @@ static int assets(void) {
         entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
         entries(dir, "IconButton.qml") || entries(dir, "PanelBackground.qml") || entries(dir, "HoverAnimation.qml") ||
         entries(calendar, "Card.qml") || entries(calendar, "Window.qml") || entries(calendar, "Dates.js") ||
-        entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") ||
+        entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") || entries(dir, "AppMenu.qml") ||
         entries(notifications, "Card.qml") || entries(notifications, "CloseButton.qml") ||
         entries(notifications, "State.qml") || entries(notifications, "Style.qml") ||
         entries("/usr/lib/qt6/qml/QtCore", "qmldir") ||
@@ -82,6 +82,7 @@ static int assets(void) {
         request(56, -100, name("/etc/xdg/quickshell/calendar/Dates.js"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/notifications/Card.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Notifications.qml"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/AppMenu.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Toggle.qml"), 01001, 0, 0) != -13) return __LINE__;
 #endif
     if (request(49, name(dir), 0, 0, 0, 0) ||

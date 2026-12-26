@@ -372,7 +372,7 @@ jobs:
       - name: Repeat the hosted tests on ARM Linux and check the filesystems offline
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch arm-threads arm-modules ARM_RUN= CC=gcc
+          make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch native-timers arm-threads arm-modules ARM_RUN= CC=gcc
   desktop-index:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop]')
     runs-on: ubuntu-24.04

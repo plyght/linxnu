@@ -4,6 +4,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from desktop_apps import run as run_menu
 from desktop_commands import type_line
 from egl_commands import run as run_graphics
 from launch import BUILD, running, workstation
@@ -30,10 +31,13 @@ def fullscreen(path):
 
 
 def run(args, build=BUILD):
+    pond = args[:1] == ["--pond"]
+    args = args[int(pond):]
     runner = build / ("selected-desktop" if sys.platform == "darwin" else "ref-selected-desktop")
     log = runner.with_suffix(".log").read_text().splitlines()
     commands = [line.split()[1] for line in log if line.startswith("Selected ") and len(line.split()) == 2]
-    require(commands == "bash cat dbus-send env foot gdbus niri seq sort wayland-info wc weston-simple-egl".split()
+    expected_commands = "bash cat dbus-send env foot gdbus mg niri seq sort wayland-info wc weston-simple-egl weston-simple-shm"
+    require(commands == expected_commands.split()
             and "Selected graphics EGL" in log and "Excluded lua (command limit reached)" in log
             and "Excluded python3.14 (command limit reached)" in log, "Unexpected desktop command selection")
     linked = subprocess.check_output([*args, runner, "--list-commands"], text=True, timeout=20)
@@ -50,7 +54,10 @@ def run(args, build=BUILD):
             print(f"PASS selected desktop on {kind}, Bash pipeline, Niri version and excluded Lua refused")
     if sys.platform == "darwin":
         fullscreen(path)
-    run_graphics(path, *args, build / "root-winit", build / "root-qs", runner, build / "dbus-daemon")
+    programs = [*args, build / "root-winit", build / "root-qs", runner, build / "dbus-daemon"]
+    if pond:
+        run_menu(build / "desktop-roots" / "ext4.img", *programs)
+    run_graphics(path, *programs)
 
 
 if __name__ == "__main__":

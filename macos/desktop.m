@@ -222,11 +222,12 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     dispatch_semaphore_t _released;
     struct lx_output _output;
     struct lx_frame _pending;
+    struct lx_delivery _delivery;
     CGSize _requested, _first;
     unsigned _completed, _resized;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
     BOOL _verifyDrawable, _verified, _entered;
-    BOOL _pacing;
+    BOOL _pacing, _eager, _matched, _cancelledTick;
     double _handoff;
     char _reportedScale;
     int _reply, _argc, _notice;
@@ -235,6 +236,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
 @property (nonatomic, readonly) int status;
 - (instancetype)initWithArguments:(int)argc values:(char **)argv;
 - (int)submit:(const struct lx_frame *)frame;
+- (void)encodeOnHandoff:(BOOL)early;
 @end
 
 static int present(void *context, const struct lx_frame *frame) {
@@ -250,6 +252,8 @@ static int present(void *context, const struct lx_frame *frame) {
     _status = 1;
     const char *pacing = getenv("LINXNU_PACING");
     _pacing = pacing && !strcmp(pacing,"1");
+    const char *eager = getenv("LINXNU_EAGER_PRESENT");
+    _eager = eager && !strcmp(eager,"1");
     _fullscreen = !strcmp(argv[1],"--fullscreen");
     _check = !strcmp(argv[1],"--window-check");
     _verifyDrawable = argc >= 3 && !strcmp(argv[2],"--verify-drawable");
@@ -272,6 +276,8 @@ static int present(void *context, const struct lx_frame *frame) {
 }
 - (void)finish:(int)status {
     [_link invalidate];
+    if (_eager) fprintf(stderr,"Metal handoff commits %llu, retried on link %llu, closing without link %d\n",
+                        _delivery.eager,_delivery.retries,_cancelledTick);
     [_view disconnect];
     if (_notice >= 0) { close(_notice); _notice = -1; }
     _status = status;
@@ -335,6 +341,7 @@ static int present(void *context, const struct lx_frame *frame) {
         self->_pending = frame;
         self->_handoff = handoff;
         if (self->_link.paused) self->_link.paused = NO;
+        if (self->_eager) [self encodeOnHandoff:YES];
     });
     dispatch_semaphore_wait(_released,DISPATCH_TIME_FOREVER);
     return _reply;
@@ -392,37 +399,54 @@ static int present(void *context, const struct lx_frame *frame) {
     }];
     return YES;
 }
+- (void)complete:(unsigned)event {
+    if (!lx_delivery_finish(&_delivery,event)) return;
+    if (_check && !_closing) [self checkCompletedSize:_view.viewport matched:_matched];
+    else [self releaseImage:_closing];
+}
 - (void)tick:(CADisplayLink *)link {
     if (_pacing) [_metrics displayLink:link.timestamp];
+    if (_delivery.waiting & LX_WAIT_LINK) {
+        if (!_pacing) link.paused = YES;
+        [self complete:LX_WAIT_LINK];
+        return;
+    }
     if (!_pending.image) {
         if (_pacing) [_metrics idle];
         else link.paused = YES;
         return;
     }
+    [self encodeOnHandoff:NO];
+}
+- (void)encodeOnHandoff:(BOOL)early {
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
-    if (!drawable) { [_metrics timeout]; return; }
-    if (!_pacing) link.paused = YES;
+    if (!lx_delivery_start(&_delivery,early,drawable != nil)) {
+        if (!early) [_metrics timeout];
+        return;
+    }
+    if (!_pacing && !early) _link.paused = YES;
     struct lx_frame frame = _pending;
     _pending.image = 0;
     id<MTLCommandBuffer> command = [_projector draw:frame.image to:drawable.texture];
-    if (!command) { [self releaseImage:-1]; return; }
+    if (!command) { _delivery.waiting = 0; [self releaseImage:-1]; return; }
     if (_verifyDrawable && ![self verify:drawable.texture command:command]) {
         fputs("Cannot read the Metal drawable for verification\n",stderr);
+        _delivery.waiting = 0;
         [self releaseImage:-1];
         return;
     }
     [_metrics watch:drawable handoff:_handoff command:command];
     CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
     _view.viewport = size;
-    BOOL matched = _check && size.width == drawable.texture.width && size.height == drawable.texture.height;
+    _matched = _check && size.width == drawable.texture.width && size.height == drawable.texture.height;
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         BOOL ok = finished.status == MTLCommandBufferStatusCompleted;
         dispatch_async(dispatch_get_main_queue(),^{
             if (!ok) {
                 fprintf(stderr,"Metal desktop command failed\n");
+                self->_delivery.waiting = 0;
                 [self releaseImage:-1];
-            } else if (self->_check && !self->_closing) [self checkCompletedSize:size matched:matched];
-            else [self releaseImage:self->_closing];
+            } else [self complete:LX_WAIT_METAL];
         });
     }];
     [command presentDrawable:drawable];
@@ -435,6 +459,9 @@ static int present(void *context, const struct lx_frame *frame) {
     if (_pending.image) {
         _pending.image = 0;
         [self releaseImage:1];
+    } else if (_delivery.waiting) {
+        _cancelledTick = !!(_delivery.waiting & LX_WAIT_LINK);
+        [self complete:LX_WAIT_LINK];
     } else {
         [_view send:LX_CLOSE code:0 value:0];
     }

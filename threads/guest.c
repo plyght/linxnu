@@ -118,6 +118,12 @@ int main(int argc, char **argv) {
     cookie = 0xdeadbeef;
     pthread_t threads[N];
     void *result;
+    if (argc == 2 && argv[1][0] == 't') {
+        if (syscall(SYS_nanosleep, NULL, NULL) != -1 || errno != EFAULT) return 40;
+        if (syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, NULL, NULL) != -1 || errno != EFAULT) return 41;
+        if (syscall(SYS_clock_getres, CLOCK_MONOTONIC, NULL)) return 42;
+        return 0;
+    }
     if (argc == 2 && argv[1][0] == 'g') {
         if (pthread_create(threads, NULL, park, &value)) return 11;
         if (!requeue()) return 34;
@@ -151,9 +157,10 @@ int main(int argc, char **argv) {
     if (syscall(SYS_nanosleep, &delay, NULL) ||
         syscall(SYS_clock_nanosleep, CLOCK_REALTIME, TIMER_ABSTIME, &past, NULL) ||
         syscall(SYS_clock_nanosleep, CLOCK_REALTIME, 0, &delay, NULL)) return 38;
+    struct timespec resolution = {0};
     if (syscall(SYS_nanosleep, &invalid, NULL) != -1 || errno != EINVAL ||
-        syscall(SYS_nanosleep, NULL, NULL) != -1 || errno != EFAULT ||
-        syscall(SYS_clock_getres, CLOCK_MONOTONIC, NULL)) return 39;
+        syscall(SYS_clock_getres, CLOCK_MONOTONIC, &resolution) ||
+        resolution.tv_sec || resolution.tv_nsec <= 0 || resolution.tv_nsec >= 1000000000) return 39;
     if (syscall(SYS_futex, &value, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0) != -1 || errno != EAGAIN) return 24;
     if (syscall(SYS_futex, &value, FUTEX_WAIT_PRIVATE, 0, &delay, NULL, 0) != -1 || errno != ETIMEDOUT) return 25;
     struct timespec until;

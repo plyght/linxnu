@@ -26,6 +26,14 @@ def test(command, legacy, group):
     print(run.stderr.decode().strip())
 
 
+def timers(command):
+    run = subprocess.run([*command, "timers"], capture_output=True, timeout=10)
+    result = re.fullmatch(STATS, run.stderr)
+    if run.returncode or run.stdout or not result or int(result[1]):
+        raise SystemExit(f"Timer pointer checks failed {run!r}")
+    print("PASS hosted sleep faults and optional clock resolution output")
+
+
 def reference(runner):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
     from elf import ROOT, ELFS, load
@@ -52,6 +60,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--reference":
         reference(sys.argv[2:])
         raise SystemExit(0)
+    timers(sys.argv[1:])
     for legacy in (False, True):
         for group in (False, True):
             test(sys.argv[1:], legacy, group)

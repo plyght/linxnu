@@ -10,8 +10,10 @@ import tempfile
 from pathlib import Path
 
 from durability import check_filesystem, digest
+from interactive import editor, exchange, exit_shell
+from applications import fork_connection
 from shared_root import CWD, call, read
-from session import command_stream, root_env, shared_root
+from session import command_stream, command_terminal, root_env, shared_root
 
 PAYLOAD = b"saved by Arch Bash\n"
 NAME = b"/root/desktop-document\0"
@@ -24,6 +26,7 @@ echo saved
 VERIFY = b"""set -eu
 test ! -e /tmp/desktop-note
 cat /root/desktop-document
+cat /root/editor-note
 if echo changed 2>/tmp/error > /root/desktop-document; then exit 20; fi
 echo verified
 exit 0
@@ -79,6 +82,12 @@ def session(service, bash, work, image, writing):
             with shared_root(service, image, work, errors) as root:
                 root.panel.settimeout(30)
                 root.compositor.settimeout(30)
+                if writing:
+                    with fork_connection(root.shell) as link, command_terminal(
+                            bash, root._replace(shell=link), work, errors) as (pty, process):
+                        exchange(pty, b"")
+                        editor(pty, process, persistent=True)
+                        exit_shell(pty, process)
                 with command_stream(bash, root, work, errors) as (terminal, shell):
                     terminal.settimeout(45)
                     terminal.sendall(WRITE if writing else VERIFY)
@@ -95,7 +104,7 @@ def session(service, bash, work, image, writing):
                         call(root.panel, 82)
                         call(root.panel, 57)
                         terminal.sendall(b"cat /root/desktop-document\nexit 0\n")
-                    expected = PAYLOAD + b"appended\n" + (b"" if writing else b"verified\n")
+                    expected = PAYLOAD + b"appended\n" + (b"" if writing else b"aurora\nlinux desktop\nverified\n")
                     output = read(terminal, len(expected))
                     if output != expected or shell.wait(timeout=45) or terminal.recv(1):
                         raise ValueError(f"Unexpected command output {output!r}")
@@ -130,7 +139,7 @@ def test(kind, writer, reader):
             session(reader, reader, work, check, False)
             if digest(check.fileno()) != changed or os.listdir(work) or digest(original.fileno()) != initial:
                 raise ValueError("Unexpected change to the fixture, host directory or read-only volume")
-        print(f"PASS {kind} shared writes and fresh read-only session", flush=True)
+        print(f"PASS {kind} editor save and shared writes verified in a fresh read-only session", flush=True)
 
 
 if __name__ == "__main__":

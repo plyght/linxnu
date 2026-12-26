@@ -39,7 +39,7 @@ def pacing_report(log, submitted, shown, idle, timeouts):
             require(values == sorted(values), "Pacing percentiles out of order")
 
 
-def metal_report(log):
+def metal_report(log, eager, timing):
     def fields(pattern):
         rows = re.findall(pattern, log, re.MULTILINE)
         require(len(rows) == 1, f"Expected a single Metal report matching {pattern!r}")
@@ -59,7 +59,16 @@ def metal_report(log):
     require((shown, dropped, pending) == (sum(map(bool, stamps)), sum(row[2] == b"dropped" for row in rows),
                                           sum(row[2] == b"unreported" for row in rows)),
             "Drawable counts disagree with presentation timestamps")
-    pacing_report(log, submitted, shown, idle, timeouts)
+    if eager:
+        commits, retries, cancelled = fields(
+            rb"^Metal handoff commits (\d+), retried on link (\d+), closing without link (\d+)$")
+        require(commits and commits + retries == submitted and not cancelled, "Missing eager Metal submissions")
+    else:
+        require(b"Metal handoff commits " not in log, "Unexpected eager Metal submissions")
+    if timing:
+        pacing_report(log, submitted, shown, idle, timeouts)
+    else:
+        require(b"Pacing display links" not in log, "Unexpected display link sampling")
     gaps = sorted(b-a for a, b in zip(stamps[resized-1:], stamps[resized:]) if 0 < a < b)
     skipped = b"SKIP Metal presentation timing" in log
     if not gaps:
@@ -71,16 +80,16 @@ def metal_report(log):
             "Metal presentation statistics disagree with drawable timestamps")
 
 
-def appkit(executable):
+def appkit(executable, eager, timing):
     command = [executable, "--window-check", "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
+    env = dict(os.environ, LINXNU_PACING=str(int(timing)), LINXNU_EAGER_PRESENT=str(int(eager)))
     with tempfile.TemporaryDirectory() as work:
-        result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70,
-                                env=dict(os.environ, LINXNU_PACING="1"))
+        result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70, env=env)
     sys.stderr.buffer.write(result.stderr[:16384])
     require(result.returncode == 0 and not result.stdout, f"AppKit window failed with status {result.returncode}")
     require(b"ANGLE Metal Renderer" in result.stderr, "Missing ANGLE Metal renderer")
-    metal_report(result.stderr)
-    print("PASS AppKit completed Metal rendering at two window sizes without exporting framebuffer data")
+    metal_report(result.stderr, eager, timing)
+    print(f"PASS AppKit rendered two sizes without exporting frames, eager={eager}, timing={timing}", flush=True)
 
 
 def frame(frames, niri, offset, expected):
@@ -177,4 +186,6 @@ if __name__ == "__main__":
     resize(command, 60000)
     resize([*command, "--refresh-hz", "120"], 120000)
     if sys.argv[1] == "metal":
-        appkit(binary)
+        appkit(binary, False, True)
+        appkit(binary, True, True)
+        appkit(binary, True, False)

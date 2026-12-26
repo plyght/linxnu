@@ -4,7 +4,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from desktop_commands import WIDTH, captures, dismiss, locked, require, type_line
+from desktop_commands import KEYS, WIDTH, captures, dismiss, locked, require, send_input, type_line
 from launch import desktop_clients
 from private_bus import session_bus
 from quickshell import LAYER
@@ -26,6 +26,23 @@ def focused(session, panel, shell, app, count):
     raise ValueError(f"No focused {app} window")
 
 
+def editor(seat, stream):
+    def screen(opened):
+        deadline = time.monotonic() + 65
+        for frame in stream:
+            require(time.monotonic() < deadline, "Missing Mg screen transition")
+            white = frame.count(bytes.fromhex("ffffffff"), 96 * WIDTH * 4)
+            if frame.count(bytes.fromhex("242424ff")) > 240000 and (white > 3000 if opened else white < 1000):
+                return
+
+    type_line(seat, "mg -n /tmp/note")
+    screen(True)
+    type_line(seat, "aurora desktop")
+    send_input(seat, [(1, 29, 1), *((1, KEYS[c], value) for c in "xsxc" for value in (1, 0)), (1, 29, 0)])
+    screen(False)
+    type_line(seat, 'test $? -eq 0 && test "$(cat /tmp/note)" = "aurora desktop" && echo $((6*7)) >/tmp/answer')
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
     with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
@@ -43,7 +60,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             previous = session.seat.gettimeout()
             session.seat.settimeout(20)
             try:
-                type_line(session.seat, "echo $((6*7)) >/tmp/answer")
+                editor(session.seat, stream)
                 type_line(session.seat, "niri msg -j version >/tmp/niri")
                 type_line(session.seat, "gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
                           "--method org.freedesktop.DBus.GetId >/tmp/bus")
@@ -66,7 +83,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             type_line(session.seat, "exit 0")
             require(shell.wait(timeout=40) == 0, "Foot did not exit cleanly")
             require(niri.poll() is None and qs.poll() is None, "Terminal exit stopped the desktop")
-            print("PASS Foot ran Bash, checked files, Niri and D-Bus, opened a Wayland window, regained focus and exited")
+            print("PASS Foot saved text in Mg, checked files, Niri and D-Bus, opened a Wayland window, regained focus and exited")
 
 
 def run(path, *args):

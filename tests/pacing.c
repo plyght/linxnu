@@ -1,4 +1,6 @@
 #include "../gpu/pacing.c"
+#define LINXNU_WINDOW 1
+#include "../macos/winit.h"
 #include <assert.h>
 #include <math.h>
 #include <string.h>
@@ -84,12 +86,43 @@ static void wrap(void) {
     }
 }
 
+static void delivery(void) {
+    struct lx_delivery state = {0};
+    unsigned long long eager = 0;
+    for (unsigned hz = 60; hz <= 120; hz += 60) {
+        unsigned period = (unsigned)lx_microseconds(1.0/hz);
+        for (unsigned gpu = 0; gpu <= period*2; ++gpu) {
+            assert(lx_delivery_start(&state,1,1));
+            ++eager;
+            unsigned first = gpu <= period ? LX_WAIT_METAL : LX_WAIT_LINK;
+            unsigned last = first == LX_WAIT_METAL ? LX_WAIT_LINK : LX_WAIT_METAL;
+            assert(!lx_delivery_finish(&state,first));
+            assert(!lx_delivery_finish(&state,first));
+            assert(!lx_delivery_start(&state,1,1));
+            assert(lx_delivery_finish(&state,last));
+            assert(!lx_delivery_finish(&state,last) && !state.waiting);
+        }
+    }
+    assert(eager == state.eager && !state.retries);
+    assert(!lx_delivery_start(&state,1,0) && !state.waiting);
+    assert(!lx_delivery_start(&state,0,0) && !state.waiting);
+    assert(lx_delivery_start(&state,0,1));
+    assert(state.eager == eager && state.retries == 1);
+    assert(!lx_delivery_finish(&state,LX_WAIT_LINK));
+    assert(lx_delivery_finish(&state,LX_WAIT_METAL));
+    assert(lx_delivery_start(&state,1,1));
+    assert(!lx_delivery_finish(&state,LX_WAIT_LINK) && state.waiting == LX_WAIT_METAL);
+    assert(lx_delivery_finish(&state,LX_WAIT_METAL));
+}
+
 int main(void) {
     assert(!lx_microseconds(NAN) && !lx_microseconds(INFINITY) && !lx_microseconds(-1));
     assert(!lx_microseconds(1e20) && lx_microseconds(1.0/120) == 8333);
     cadence();
     missing();
     wrap();
+    delivery();
+    puts("PASS one frame in flight across display ticks, Metal completions and drawable retries");
     puts("PASS display links, Linux handoffs, Metal latency, repeated frames and missing timestamps");
     return 0;
 }

@@ -10,14 +10,12 @@ import tempfile
 import time
 from pathlib import Path
 
+from applications import FOOT, available, menu
 from private_bus import session_bus
 from pty_bridge import terminal_stream
 from session import client_env, command_stream, desktop, root_image, shared_root
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
-FOOT = (b"LANG=C LC_CTYPE=C.UTF-8 HISTFILE=/dev/null foot --config=/dev/null --override=workers=0 "
-        b"--override=tweak.max-shm-pool-size-mb=0 --term=xterm-256color '--font=DejaVu Sans Mono:size=9' "
-        b"--log-no-syslog /usr/bin/bash --noprofile --norc -i")
 
 
 class MetalUnavailable(RuntimeError):
@@ -108,22 +106,27 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
     with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
             [service], image, cwd, errors) as root, mounted_workstation(
                 root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl,
-                foot=foot, app_egl=app_egl, selected=selected) as state:
+                foot=foot, app_egl=app_egl, selected=selected, show_apps=True) as state:
         yield state
 
 
 @contextlib.contextmanager
-def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=False, foot=False):
+def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=False, foot=False, applications=()):
     if terminal and foot:
         raise ValueError("Choose one terminal")
     connection = terminal_stream if terminal else command_stream
-    with connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \
+    with menu(applications, bash, root, cwd, errors, bus, session) as apps, \
+            connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \
             session.connection() as events:
         channels = {"niri": events}
+        if apps is not None:
+            channels["apps"] = apps
         if not foot:
             channels["terminal" if terminal else "shell"] = client
         with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
             events.close()
+            if apps is not None:
+                apps.close()
             if foot:
                 client.sendall(FOOT + b"\nexit $?\n")
                 client.shutdown(socket.SHUT_WR)
@@ -147,7 +150,7 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
-                        foot=False, app_egl=False, selected=False):
+                        foot=False, app_egl=False, selected=False, show_apps=False):
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-drawable")
@@ -162,8 +165,11 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         dismiss_overlay(session.seat)
         client_name = "root-qs-egl" if egl else "root-qs"
         runner = "selected-desktop" if selected else "desktop-egl" if app_egl else "desktop-root"
+        names = available([BUILD / runner]) if show_apps else ()
+        if show_apps and foot and "foot" not in names:
+            raise ValueError("The selected desktop needs to include foot for --foot.")
         with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], [BUILD / client_name],
-                             terminal=terminal, foot=foot) as (panel, shell):
+                             terminal=terminal, foot=foot, applications=names) as (panel, shell):
             yield session, parent, niri, panel, shell
 
 
@@ -199,7 +205,7 @@ def main():
                 args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl or args.metal_buffers,
                 foot=args.foot, app_egl=args.app_egl or args.metal_buffers, selected=args.selected) as state:
             run_window(state)
-    except (FileNotFoundError, MetalUnavailable) as error:
+    except (FileNotFoundError, MetalUnavailable, ValueError) as error:
         parser.error(str(error))
 
 
