@@ -287,6 +287,9 @@ extern const unsigned char qt_platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char qt_shell[] __asm__("_lx_qt_shell");
 extern const unsigned char qt_shell_end[] __asm__("_lx_qt_shell_end");
 #ifdef LINXNU_QT_EGL
+extern const unsigned char qt_assets[] __asm__("_lx_assets");
+extern const unsigned char qt_assets_end[] __asm__("_lx_assets_end");
+extern const word qt_offsets[] __asm__("_lx_qt_offsets");
 extern const unsigned char qt_egl[] __asm__("_lx_qt_egl");
 extern const unsigned char qt_egl_end[] __asm__("_lx_qt_egl_end");
 #endif
@@ -314,6 +317,12 @@ static long plugin_metadata(const struct mapped_image *m, const word *r) {
     } else if (!strcmp(m->spec->name, "libqt-plugin-wayland-egl.so")) {
         data = qt_egl;
         end = qt_egl_end;
+    } else if (qt_offsets[m - images]) {
+        word start = qt_offsets[m - images];
+        word bytes = (word)qt_assets_end - (word)qt_assets;
+        if (start >= bytes || m->spec->size > bytes - start) return -5;
+        data = qt_assets + start;
+        end = data + m->spec->size;
 #endif
 #ifdef LINXNU_POND
     } else if (!strcmp(m->spec->name, "libqtqmlcoreplugin.so")) {

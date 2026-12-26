@@ -419,7 +419,7 @@ class Desktop:
             yield process
             if shell and process.poll() is None:
                 ipc.sendall(b"\x01")
-            if process.wait(timeout=15):
+            if process.wait(timeout=45 if shell else 15):
                 raise RuntimeError(f"{command[-1]} failed with status {process.returncode}")
 
 

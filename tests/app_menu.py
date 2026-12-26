@@ -22,6 +22,29 @@ def open_menu(session, stream, count):
     raise ValueError("Application list or selected row did not render")
 
 
+def search_rows(session, stream, count, selected):
+    for _ in range(36):
+        frame = next(stream)
+        for index in range(count):
+            top = 120 + 40 * index
+            start = 4 * (top * WIDTH + 218)
+            background = 42 if index == selected else 29
+            if not all(abs(value - background) <= 2 for value in frame[start:start + 3]):
+                break
+            text = b"".join(frame[4 * (y * WIDTH + 24):4 * (y * WIDTH + 210)]
+                            for y in range(top - 10, top + 10))
+            if len(set(memoryview(text).cast("I"))) < 15:
+                break
+        else:
+            if count == 1:
+                start = 4 * (160 * WIDTH + 218)
+                if all(abs(value - 29) <= 2 for value in frame[start:start + 3]):
+                    continue
+            if session.request("Layers") == {"Layers": [LAYER, MENU]}:
+                return
+    raise ValueError("Pond search results or keyboard selection did not render")
+
+
 def choose(session, index):
     click(session, 96, 68 + 36 * index)
 

@@ -30,6 +30,9 @@ static int scope(const char *path) {
     if (!strcmp(path, "/run") || !strcmp(path, "/run/user")) return PARENT;
 #endif
 #ifdef LINXNU_POND
+#ifdef LINXNU_QT_EGL
+    if (within(path, "/usr/lib/qt6/qml/QtQuick")) return READ_ONLY;
+#endif
     if (!strcmp(path, "/usr/lib/qt6/qml") || within(path, "/usr/lib/qt6/qml/QtCore") ||
         !strcmp(path, "/usr/lib/libQt6QmlCore.so.6")) return READ_ONLY;
 #endif

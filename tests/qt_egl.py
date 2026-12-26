@@ -25,6 +25,8 @@ def check_report(log, mode):
             "Expected Qt Quick and Niri on the selected GLES renderer")
     require(b"Exiting due to IPC request" in log and b"GLES validation " not in log and
             b"Failed to copy" not in log, "Unclean Qt EGL exit")
+    require(b"ClockSwitch.qml" not in log and b"Failed to load configuration" not in log,
+            "Qt Quick Controls failed to load")
     check_buffers(log, mode, len(displays) - 1, "Qt")
 
 
@@ -94,6 +96,7 @@ def commands(cwd, frames, errors, path, image, compositor, panel, bash, daemon=N
                 require(session.request("Layers") == {"Layers": [LAYER]}, "Missing simultaneous Pond panel")
                 locked(path)
                 check_clock((frame[:32 * WIDTH * 4] for frame in stream), WIDTH)
+                check_switch(session, stream)
                 if bus:
                     overlays(bus, caller, cwd, errors, session, stream)
                     restored, = session.request("Windows")["Windows"]
@@ -152,7 +155,7 @@ def run(mode, *args):
             sys.stderr.buffer.write(log[:16384])
         require(not os.listdir(cwd), "An app wrote to its host working directory")
         if root:
-            require(b"Verified 97 Niri files" in log and b"Verified 170 Quickshell files" in log and
+            require(b"Verified 97 Niri files" in log and b"Verified 201 Quickshell files" in log and
                     len(re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)) == 1,
                     "Missing shared-root verification or clean unmount")
             print("PASS Pond panel and Bash shared one read-only root and rendered matching arithmetic")

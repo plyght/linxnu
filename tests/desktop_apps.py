@@ -4,7 +4,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from app_menu import choose, closed, open_menu
+from app_menu import choose, click, closed, open_menu, search_rows
 from applications import available, requests
 from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
 from foot import focused
@@ -30,9 +30,43 @@ def check_requests():
     print("PASS partial and combined app requests, refused arguments and unavailable programs")
 
 
-def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
+def search_menu(session, stream, panel, shell, original, count):
+    def keys(*codes):
+        send_input(session.seat, [(1, code, state) for code in codes for state in (1, 0)])
+
+    click(session, 48, 16)
+    search_rows(session, stream, count, 0)
+    keys(108)
+    search_rows(session, stream, count, 1)
+    keys(103)
+    search_rows(session, stream, count, 0)
+    type_line(session.seat, "zz")
+    search_rows(session, stream, 1, None)
+    keys(1)
+    closed(session, stream)
+    require(len(session.request("Windows")["Windows"]) == 1, "An unmatched query opened a window")
+    click(session, 48, 16)
+    search_rows(session, stream, count, 0)
+    keys(*(KEYS[c] for c in "shm way"))
+    search_rows(session, stream, 1, 0)
+    click(session, 96, 120)
+    closed(session, stream)
+    demo = focused(session, panel, shell, "org.freedesktop.weston.simple-shm", 2)
+    session.request({"Action": {"CloseWindow": {"id": demo["id"]}}})
+    restored = focused(session, panel, shell, "org.quickshell", 1)
+    require(restored["id"] == original["id"], "Closing a search result lost the original window")
+    click(session, 48, 16)
+    search_rows(session, stream, count, 0)
+    type_line(session.seat, "edit mg")
+    print("PASS Pond app search navigated, rejected empty results and opened the filtered Wayland demo")
+
+
+def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, search):
     names = available(bash)
-    require(names == ("foot", "mg", "weston-simple-shm", "weston-simple-egl"), "Incomplete application menu")
+    expected = ("foot", "mg", "weston-simple-shm")
+    if not search:
+        expected += ("weston-simple-egl",)
+    require(names == expected, "Incomplete application menu")
     with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
             daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
@@ -41,8 +75,11 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
         with desktop_clients(session, root, bus, cwd, errors, bash, panel, applications=names) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
             bash_prompt(stream, shell, qs)
-            open_menu(session, stream, len(names))
-            choose(session, names.index("mg"))
+            if search:
+                search_menu(session, stream, qs, shell, original, len(names))
+            else:
+                open_menu(session, stream, len(names))
+                choose(session, names.index("mg"))
             closed(session, stream)
             editor = focused(session, qs, shell, "foot", 2)
             require(editor["workspace_id"] == original["workspace_id"], "Mg opened on the wrong workspace")
@@ -65,7 +102,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             print("PASS original non-root Bash owned and read the exact saved document on the same mount", flush=True)
 
 
-def run(path, *args):
+def run(path, *args, search=False):
     check_requests()
     require(len(args) >= 4, "Expected Niri, Quickshell, Linux root and dbus-daemon")
     commands = [[*args[:-4], Path(binary).resolve()] for binary in args[-4:]]
@@ -73,7 +110,7 @@ def run(path, *args):
         with root_image(path) as image:
             before = digest(path)
             try:
-                exercise(cwd, image, frames, errors, *commands)
+                exercise(cwd, image, frames, errors, *commands, search=search)
             except Exception:
                 sys.stderr.buffer.write(os.pread(errors.fileno(), 16384, 0))
                 raise
@@ -82,8 +119,11 @@ def run(path, *args):
         require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log, "Unclean menu shutdown")
         require(b"/run/user/1100/quickshell/by-id/" in log and b"ERROR quickshell.paths" not in log,
                 "The panel could not use the private Linux runtime directory")
+        require(b"WARN scene" not in log, "QML error in the application menu")
         require(not os.listdir(cwd) and before == digest(path), "Host directory or Linux root changed")
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), *sys.argv[2:])
+    search = sys.argv[1:2] == ["--search"]
+    args = sys.argv[2:] if search else sys.argv[1:]
+    run(Path(args[0]), *args[1:], search=search)

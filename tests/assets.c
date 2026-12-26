@@ -127,7 +127,7 @@ static int exercise(linux_uname_fn identity, service_fn service, syscall_fn call
     }
 #ifdef LINXNU_QT
 #ifdef LINXNU_POND
-    if (directories != 37 || count != 73 || (uintptr_t)qt_core_end - (uintptr_t)qt_core != 67936 ||
+    if (directories != 37 || count != 78 || (uintptr_t)qt_core_end - (uintptr_t)qt_core != 67936 ||
         check_file(call, "/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so", qt_core, 67936)) return 1;
 #else
     if (directories != 30 || count != 42) return 1;
@@ -162,7 +162,7 @@ int main(void) {
     free(arena);
     if (rc <= 0) return 1;
 #ifdef LINXNU_POND
-    puts("PASS 37 directories and 73 files in Linux RAM, Pond controls and QtCore plugin verified");
+    puts("PASS 37 directories and 78 files in Linux RAM, Pond controls and QtCore plugin verified");
 #elif defined(LINXNU_QT)
     puts("PASS 30 directories and 42 files in Linux RAM, UTF-8, Quickshell QML and Qt plugins verified");
 #else

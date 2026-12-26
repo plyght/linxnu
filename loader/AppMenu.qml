@@ -93,6 +93,7 @@ Item {
 
     PanelWindow {
         id: menu
+        readonly property bool controls: Quickshell.env("QSG_RHI_BACKEND") === "opengl"
         screen: button.bar.screen
         visible: button.ready && button.bar.popup === "apps"
         color: "transparent"
@@ -102,7 +103,7 @@ Item {
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
         WlrLayershell.exclusionMode: ExclusionMode.Ignore
         onVisibleChanged: {
-            if (visible) {
+            if (visible && !controls) {
                 list.currentIndex = 0
                 list.forceActiveFocus()
             }
@@ -114,7 +115,23 @@ Item {
             onClicked: button.dismiss()
         }
 
+        Loader {
+            x: Theme.sidebarOuterMargin
+            y: button.bar.height + Theme.sidebarOuterMargin
+            width: Math.min(PanelStyle.fieldWidth, menu.width - 2 * x)
+            height: menu.height - y - Theme.sidebarOuterMargin
+            active: menu.controls && menu.visible
+            source: "AppSearch.qml"
+            onLoaded: {
+                item.options = button.commands.map(value => ({ value, label: button.title(value) }))
+                item.selected.connect(value => button.launch(button.commands.indexOf(value)))
+                item.dismissed.connect(button.dismiss)
+                item.focusQuery()
+            }
+        }
+
         Card {
+            visible: !menu.controls
             x: Theme.sidebarOuterMargin
             y: button.bar.height + Theme.sidebarOuterMargin
             width: Math.min(244, menu.width - 2 * x)

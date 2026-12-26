@@ -73,7 +73,9 @@ static int assets(void) {
         entries(dir, "IconButton.qml") || entries(dir, "PanelBackground.qml") || entries(dir, "HoverAnimation.qml") ||
         entries(calendar, "Card.qml") || entries(calendar, "Window.qml") || entries(calendar, "Dates.js") ||
         entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") || entries(dir, "AppMenu.qml") ||
-        entries(dir, "WindowPicker.qml") || entries(dir, "ScrollWheel.qml") ||
+        entries(dir, "WindowPicker.qml") || entries(dir, "ScrollWheel.qml") || entries(dir, "ClockSwitch.qml") ||
+        entries(dir, "AppSearch.qml") || entries(dir, "Field.qml") || entries(dir, "Shadow.qml") ||
+        entries("/etc/xdg/quickshell/settings", "Dropdown.qml") ||
         entries("/etc/xdg/quickshell/settings", "Switcher.qml") ||
         entries(notifications, "Card.qml") || entries(notifications, "CloseButton.qml") ||
         entries(notifications, "State.qml") || entries(notifications, "Style.qml") ||
@@ -86,7 +88,20 @@ static int assets(void) {
         request(56, -100, name("/etc/xdg/quickshell/Notifications.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/AppMenu.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/WindowPicker.qml"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/ClockSwitch.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Toggle.qml"), 01001, 0, 0) != -13) return __LINE__;
+#ifdef LINXNU_QT_EGL
+    if (entries("/usr/lib/qt6/qml/QtQuick/Controls", "libqtquickcontrols2plugin.so") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Controls/Basic", "qmldir") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Controls/Fusion/impl", "qmldir") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Controls/impl", "qmldir") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Templates", "qmldir") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Effects", "qmldir") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Shapes", "qmldir") ||
+        entries("/usr/lib/qt6/qml/QtQuick/Window", "qmldir") ||
+        request(56, -100, name("/usr/lib/qt6/qml/QtQuick/Controls/qmldir"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/usr/lib/qt6/qml/QtQuick/../QtCore/qmldir"), 0, 0, 0) != -13) return __LINE__;
+#endif
 #endif
     if (request(49, name(dir), 0, 0, 0, 0) ||
         request(17, (word)guest.data, sizeof guest.data, 0, 0, 0) != (long)strlen(dir) + 1 ||

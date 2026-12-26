@@ -16,8 +16,22 @@ QT_PLUGINS = {
     "libqtqmlcoreplugin.so": Path("usr/lib/qt6/qml/QtCore"),
     "libqwayland.so": Path("usr/lib/qt6/plugins/platforms"),
     "libxdg-shell.so": Path("usr/lib/qt6/plugins/wayland-shell-integration"),
+    "libeffectsplugin.so": Path("usr/lib/qt6/qml/QtQuick/Effects"),
+    "libqmlshapesplugin.so": Path("usr/lib/qt6/qml/QtQuick/Shapes"),
+    "libqtquickcontrols2basicstyleplugin.so": Path("usr/lib/qt6/qml/QtQuick/Controls/Basic"),
+    "libqtquickcontrols2fusionstyleimplplugin.so": Path("usr/lib/qt6/qml/QtQuick/Controls/Fusion/impl"),
+    "libqtquickcontrols2fusionstyleplugin.so": Path("usr/lib/qt6/qml/QtQuick/Controls/Fusion"),
+    "libqtquickcontrols2implplugin.so": Path("usr/lib/qt6/qml/QtQuick/Controls/impl"),
+    "libqtquickcontrols2plugin.so": Path("usr/lib/qt6/qml/QtQuick/Controls"),
+    "libqtquicktemplates2plugin.so": Path("usr/lib/qt6/qml/QtQuick/Templates"),
+    "libquickwindowplugin.so": Path("usr/lib/qt6/qml/QtQuick/Window"),
 }
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
+
+
+def qt_runpath(name, directory):
+    base = QT_PLUGINS.get(name)
+    return base is not None and directory == "$ORIGIN/" + "../" * (len(base.parts) - 2)
 
 
 def file_digests(data):
@@ -204,7 +218,7 @@ class Elf:
         runpath, = tags.get(29, [None])
         self.runpath = self.string(strings, runpath).split(":") if runpath is not None else []
         require(all(item in ("$ORIGIN", "$ORIGIN/../lib", "/usr/lib/libproxy")
-                    or (item == "$ORIGIN/../../../" and self.name in QT_PLUGINS)
+                    or qt_runpath(self.name, item)
                     for item in self.runpath), "unsupported library search directory")
         self.needed = [self.string(strings, n) for n in tags.get(1, [])]
         soname, = tags.get(14, [None])
@@ -222,7 +236,7 @@ def dependency(elf, parent, name, catalog):
         elif directory == "$ORIGIN/../lib":
             require(parent in (Path("usr/bin"), Path("usr/lib")), "unsupported origin")
             locations.append(Path("usr/lib"))
-        elif directory == "$ORIGIN/../../../":
+        elif qt_runpath(elf.name, directory):
             require(QT_PLUGINS.get(elf.name) == parent, "unsupported Qt plugin origin")
             locations.append(Path("usr/lib"))
         elif directory == "/usr/lib/libproxy":

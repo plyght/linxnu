@@ -71,10 +71,11 @@ ShellRoot {
             id: format
             visible: !workspaces.active || panel.width >= 480
             active: Quickshell.env("LINXNU_POND") === "1"
-            source: "Toggle.qml"
+            readonly property bool controls: Quickshell.env("QSG_RHI_BACKEND") === "opengl"
+            source: controls ? "ClockSwitch.qml" : "Toggle.qml"
             anchors.verticalCenter: parent.verticalCenter
             x: panel.width >= 480 ? panel.width - 180 : (panel.width - width) / 2
-            onLoaded: item.toggled.connect(value => item.checked = value)
+            onLoaded: if (!controls) item.toggled.connect(value => item.checked = value)
         }
 
         Text {

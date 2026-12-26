@@ -539,18 +539,25 @@ mac-quickshell: mac-quickshell-plan
 	$(MAC_CC) tests/qt_files.c $(QT_FILES) build/kernel.s -o build/test-qt-files
 	build/test-qt-files
 	$(MAC_CC) $(QT_CLIENT) build/kernel.s -o build/qs-client
+QT_EGL_FILES = $(filter-out build/qt-assets.s,$(QT_FILES)) -DLINXNU_QT_EGL build/qt-egl-assets.s
 QT_EGL_CLIENT = $(filter-out build/qt.s build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_QT_EGL -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/client_egl.c wayland/egl.c build/qt-egl.o build/qt-egl-assets.s
 QT_EGL_ROOT = $(filter-out macos/assets.c build/qt-egl-assets.s,$(QT_EGL_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) $(ROOT_CLIENT) build/root-qt-egl.s
 .PHONY: arm-quickshell-egl mac-quickshell-egl
 arm-quickshell-egl: arm-winit
 	test -n "$$POND_SOURCE"
 	python3 -B loader/qt_egl.py --pond "$$POND_SOURCE" --linux > build/qt-egl-plan.log
+	python3 -B tests/qt_controls.py
+	$(ARM_CC) tests/qt_files.c $(QT_EGL_FILES) $(ARM_KERNEL) -o build/test-qt-egl-files
+	$(ARM_RUN) build/test-qt-egl-files
 	$(CC) $(A64FLAGS) -c build/qt-egl.s -o build/qt-egl.o
 	$(filter-out -static,$(ARM_CC)) -Wstrict-prototypes -Wformat=2 $(QT_EGL_CLIENT) $(ARM_KERNEL) $$(tail -1 build/qt-egl-plan.log) -ldl -o build/qs-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux $(WINIT_RUN) build/winit build/qs-egl
 mac-quickshell-egl: mac-winit
 	test -n "$$POND_SOURCE"
 	python3 -B loader/qt_egl.py --pond "$$POND_SOURCE"
+	python3 -B tests/qt_controls.py
+	$(MAC_CC) tests/qt_files.c $(QT_EGL_FILES) build/kernel.s -o build/test-qt-egl-files
+	build/test-qt-egl-files
 	$(MAC_CC) -c build/qt-egl.s -o build/qt-egl.o
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_CLIENT) gpu/metal.m build/kernel.s -framework Foundation -framework IOSurface -framework Metal -o build/qs-egl
 	python3 -B tests/qt_egl.py metal build/winit build/qs-egl
@@ -566,8 +573,10 @@ mac-quickshell-egl-root: mac-quickshell-egl mac-winit-root mac-desktop-root
 .PHONY: arm-quickshell-egl-overlays mac-quickshell-egl-overlays
 arm-quickshell-egl-overlays: arm-quickshell-egl-root arm-bus
 	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux --root build/desktop-roots/btrfs-16.img --bus $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root build/dbus-daemon build/gdbus
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_apps.py --search build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root build/dbus-daemon
 mac-quickshell-egl-overlays: mac-quickshell-egl-root mac-bus
 	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify python3 -B tests/qt_egl.py metal --root build/desktop-roots/btrfs-16.img --bus build/root-winit build/root-qs-egl build/desktop-root build/dbus-daemon build/gdbus
+	python3 -B tests/desktop_apps.py --search build/desktop-roots/ext4.img build/root-winit build/root-qs-egl build/desktop-root build/dbus-daemon
 
 .PHONY: arm-winit-plan mac-winit-plan
 arm-winit-plan: build/desktop-index.json desktop-packages

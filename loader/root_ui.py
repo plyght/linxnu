@@ -43,6 +43,7 @@ def include(files, work, offline=False, source=None):
         if source is not None:
             import qt_egl
             niri[qt_egl.PLUGIN] = qt_egl.plugin(scratch, offline)
+            niri.update(qt_egl.controls(scratch, offline))
         require(resources.keys().isdisjoint(niri), "duplicate desktop path")
         resources.update(niri)
     for path, data in resources.items():

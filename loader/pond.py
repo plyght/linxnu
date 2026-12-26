@@ -21,6 +21,7 @@ FILES = {
     "shell/Card.qml": (982, "9eeabd7fa77bbe8466688b560d04af7a1ffb75a403ca7777eb882d79cdac961e"),
     "shell/IconButton.qml": (1142, "5cd5b5bcfd8ab1609f9ba9f4d1992308fc3885e635b8b8eb4562ed5676ccbf16"),
     "shell/PanelBackground.qml": (661, "02eed120e5f17ba93a52dc6c7df4626d26f8a5083247e106dc0ddca5c3903942"),
+    "shell/Field.qml": (2727, "1de3bbe027362371caeca4a75b775fc28f467e5695210940742e1bb459469c54"),
     "shell/HoverAnimation.qml": (83, "f35b3ad2e965f4095c486eaf1892777a8e7952fc75153eafce5a6f8b6e6c5005"),
     "shell/calendar/Card.qml": (5754, "2ff05493acf43c91a1bb3ddfe2bef7f2ccef43be808dd3776449c8b5d02cd2ca"),
     "shell/calendar/Dates.js": (935, "a47e0b15ac11b0cdc0e9726442d0a408d6f63642fde6b044d2be1bbc3722acf7"),
@@ -32,6 +33,8 @@ FILES = {
     "shell/notifications/Style.qml": (978, "9cc9d31362617a1041b9fe631cc21884fb22dc503cb10c60ae9a49e93b90f366"),
     "shell/NiriMsg.qml": (18444, "66d82feffe3304eb667be868dcd0a8139f50b47aea742299cb2046e6222b550c"),
     "shell/ScrollWheel.qml": (1387, "0c0f42eb5b128b2dda8731009a438ca88d936d444d8363f3399facc8fccc2a65"),
+    "shell/Shadow.qml": (605, "f370b3e46e64d9b10f49c538ccecd410c0f0c5aee25f8a7aa724bc69a2f2b488"),
+    "shell/settings/Dropdown.qml": (3768, "d1eb745a91aa28cdd9ae0810d5646e79a37ea77a04b5da8ee1cd41055c7e885c"),
     "shell/settings/Switcher.qml": (1999, "ad2b411cdb00455309b026114a14b485b6ec093c0e68ccfbde3e445f88a6bd42"),
     "shell/Toggle.qml": (2567, "50a4357f330c54b1710292e56f38edb77a7d2d7d82218ba7eab0896a843658b8"),
     "shell/PanelStyle.qml": (3787, "8f367d757dd9a417688142a99f31e170b2db59ad81d6bb960465d7e86baf2586"),
@@ -141,10 +144,19 @@ def notification_close(data):
     return data[:data.index(b"  Image {")] + glyph.encode() + data[data.index(b"  MouseArea {"):]
 
 
+def search_field(data):
+    return data[:data.index(b"  IconButton {")] + b"}\n"
+
+
+def application_options(data):
+    return data.replace(b"source: Qt.resolvedUrl(", b'source: !visible ? "" : Qt.resolvedUrl(')
+
+
 def components(root):
     root = Path(root)
     require(".." not in root.parts, "ambiguous Pond path")
-    adapters = {"shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
+    adapters = {"shell/Field.qml": search_field, "shell/settings/Dropdown.qml": application_options,
+                "shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
                 "shell/notifications/Card.qml": notification_card,
                 "shell/notifications/CloseButton.qml": notification_close,
                 "shell/notifications/State.qml": notification_state,
@@ -164,8 +176,12 @@ def components(root):
 
 def resources(work, root, offline):
     files = components(root)
+    files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
+                                                         502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
-                                                     5513, "b50631a061ba3e1d932402fe43889c964381020017b3eb92f616af54b97317db")
+                                                     6320, "f955c46860f4f62664e09ee383ad3627de885530972a7e1d858d133d3ba2dded")
+    files["etc/xdg/quickshell/AppSearch.qml"] = regular(Path(__file__).with_name("AppSearch.qml"),
+                                                       1684, "a53c94b54e0427910e1cedbb739afe0a981a920ef0695f028ff3ec59692bc468")
     files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
                                                         3323, "5d9b382db52f369b4a94c1191120dcb93474d7f6f6d4c40725a674c9fc96a77f")
     files["etc/xdg/quickshell/WindowPicker.qml"] = regular(Path(__file__).with_name("WindowPicker.qml"),
