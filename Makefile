@@ -666,6 +666,30 @@ mac-foot: mac-workstation
 	python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 .PHONY: arm-egl-commands mac-egl-commands
 EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/events.c macos/client_egl.c wayland/egl.c
+SELECTED_COMMANDS ?= cat seq sort wc weston-simple-egl
+SELECTED_LIMIT ?= 12
+SELECTED_FLAGS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c
+.PHONY: arm-selected-desktop mac-selected-desktop arm-selected-check mac-selected-check
+arm-selected-desktop: arm-inspect arm-winit-root arm-quickshell-root arm-bus
+	python3 -B loader/installed.py --desktop --select "$(SELECTED_LIMIT)" --linux --runner "$(ARM_RUN)" --reader build/ref-inspect "$(INSTALLED_IMAGE)" $(SELECTED_COMMANDS) > build/ref-selected-desktop.log
+	@grep -E '^(Selected|Excluded|Resolved) ' build/ref-selected-desktop.log
+	@if grep -qx 'Selected graphics EGL' build/ref-selected-desktop.log; then \
+		$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-selected-desktop.s build/ref-root.o $$(tail -1 build/ref-selected-desktop.log) -ldl -o build/ref-selected-desktop; \
+	else \
+		$(ARM_CC) $(SELECTED_FLAGS) build/ref-selected-desktop.s build/ref-root.o $$(tail -1 build/ref-selected-desktop.log) -o build/ref-selected-desktop; \
+	fi
+mac-selected-desktop: mac-inspect mac-winit-root mac-quickshell-root mac-bus
+	python3 -B loader/installed.py --desktop --select "$(SELECTED_LIMIT)" "$(INSTALLED_IMAGE)" $(SELECTED_COMMANDS) > build/selected-desktop.log
+	@grep -E '^(Selected|Excluded|Resolved) ' build/selected-desktop.log
+	@if grep -qx 'Selected graphics EGL' build/selected-desktop.log; then \
+		$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m build/selected-desktop.s build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/selected-desktop; \
+	else \
+		$(MAC_CC) $(SELECTED_FLAGS) build/selected-desktop.s build/root.s -o build/selected-desktop; \
+	fi
+arm-selected-check: arm-selected-desktop
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/selected_desktop.py $(WINIT_RUN)
+mac-selected-check: mac-selected-desktop
+	python3 -B tests/selected_desktop.py
 arm-egl-commands: arm-workstation
 	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -ldl -o build/ref-desktop-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon

@@ -483,6 +483,9 @@ jobs:
       - name: Check simultaneous Qt and installed app transfers in Metal
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-quickshell-egl-root -o mac-egl-commands mac-metal-buffers POND_SOURCE=build/pond
+      - name: Select commands from the installed root and launch them in fullscreen
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-winit-root -o mac-quickshell-root -o mac-bus -o mac-inspect mac-selected-check POND_SOURCE=build/pond
       - name: Read a partition of a read-only hdiutil attachment
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-attached POND_SOURCE=build/pond
@@ -503,7 +506,7 @@ jobs:
         run: |
           test "$(uname -m)" = aarch64
           sudo apt-get update && sudo apt-get install -y gcc binutils llvm libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg e2fsprogs btrfs-progs
-          make --keep-going -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-wayland-commands arm-foot arm-egl-commands arm-egl-session arm-quickshell-egl-overlays arm-terminal-ui arm-persistence arm-installed arm-media-check arm-media-ready arm-scale arm-combined-egl CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          make --keep-going -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-wayland-commands arm-foot arm-egl-commands arm-egl-session arm-quickshell-egl-overlays arm-terminal-ui arm-persistence arm-installed arm-media-check arm-media-ready arm-scale arm-combined-egl arm-selected-check CC=gcc ARM_RUN= POND_SOURCE=build/pond
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/keymap.py build/winit build/qs-client
           python3 -B tests/llvm_annotations.py
           python3 -B tests/installed.py build/ref-inspect build/ref-installed

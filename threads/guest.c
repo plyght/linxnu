@@ -147,6 +147,13 @@ int main(int argc, char **argv) {
     }
     if (destroyed != N + REUSE || pthread_key_delete(key)) return 22;
     struct timespec delay = {0, 1000000};
+    struct timespec invalid = {0, 1000000000}, past = {0};
+    if (syscall(SYS_nanosleep, &delay, NULL) ||
+        syscall(SYS_clock_nanosleep, CLOCK_REALTIME, TIMER_ABSTIME, &past, NULL) ||
+        syscall(SYS_clock_nanosleep, CLOCK_REALTIME, 0, &delay, NULL)) return 38;
+    if (syscall(SYS_nanosleep, &invalid, NULL) != -1 || errno != EINVAL ||
+        syscall(SYS_nanosleep, NULL, NULL) != -1 || errno != EFAULT ||
+        syscall(SYS_clock_getres, CLOCK_MONOTONIC, NULL)) return 39;
     if (syscall(SYS_futex, &value, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0) != -1 || errno != EAGAIN) return 24;
     if (syscall(SYS_futex, &value, FUTEX_WAIT_PRIVATE, 0, &delay, NULL, 0) != -1 || errno != ETIMEDOUT) return 25;
     struct timespec until;

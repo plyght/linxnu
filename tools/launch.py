@@ -25,16 +25,18 @@ class MetalUnavailable(RuntimeError):
 
 
 @contextlib.contextmanager
-def metal_buffers(enabled):
+def metal_buffers(enabled, *, selected=False):
     if not enabled:
         yield
         return
     if sys.platform != "darwin" or os.environ.get("LINXNU_METAL_SHM") == "cpu":
         raise MetalUnavailable("Metal buffers require macOS with GPU transfers available.")
-    programs = [BUILD / name for name in ("root-winit", "root-qs-egl", "desktop-egl")]
+    runner = "selected-desktop" if selected else "desktop-egl"
+    programs = [BUILD / name for name in ("root-winit", "root-qs-egl", runner)]
     files = [*programs, *(BUILD / "angle" / name for name in ("libEGL.dylib", "libGLESv2.dylib"))]
     if any(not path.is_file() or not os.access(path, os.X_OK) for path in files):
-        raise MetalUnavailable("Build mac-workstation, mac-quickshell-egl-root and mac-egl-commands first.")
+        target = "mac-selected-desktop" if selected else "mac-egl-commands"
+        raise MetalUnavailable(f"Build mac-workstation, mac-quickshell-egl-root and {target} first.")
     mode = "LINXNU_METAL_UPLOAD"
     env = client_env()
     env[mode] = "required"
@@ -96,14 +98,17 @@ def running(session, notice, compositor, panel, shell):
 
 @contextlib.contextmanager
 def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False,
-                app_egl=False):
+                app_egl=False, selected=False):
     if filesystem not in ("ext4", "btrfs-16"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
+    service = BUILD / ("selected-desktop" if selected else "desktop-root")
+    if selected and (not service.is_file() or not os.access(service, os.X_OK)):
+        raise FileNotFoundError("Build mac-selected-desktop first.")
     with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
-            [BUILD / "desktop-root"], image, cwd, errors) as root, mounted_workstation(
+            [service], image, cwd, errors) as root, mounted_workstation(
                 root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl,
-                foot=foot, app_egl=app_egl) as state:
+                foot=foot, app_egl=app_egl, selected=selected) as state:
         yield state
 
 
@@ -142,7 +147,7 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
-                        foot=False, app_egl=False):
+                        foot=False, app_egl=False, selected=False):
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-drawable")
@@ -156,7 +161,7 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         parent.settimeout(None)
         dismiss_overlay(session.seat)
         client_name = "root-qs-egl" if egl else "root-qs"
-        runner = "desktop-egl" if app_egl else "desktop-root"
+        runner = "selected-desktop" if selected else "desktop-egl" if app_egl else "desktop-root"
         with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], [BUILD / client_name],
                              terminal=terminal, foot=foot) as (panel, shell):
             yield session, parent, niri, panel, shell
@@ -181,18 +186,20 @@ def main():
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash on a private PTY")
     shell.add_argument("--foot", action="store_true", help="Run the installed Foot terminal with interactive Bash")
     parser.add_argument("--qt-egl", action="store_true", help="Render Quickshell with the experimental GLES build")
-    parser.add_argument("--app-egl", action="store_true", help="Use the OpenGL ES build for installed commands")
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument("--app-egl", action="store_true", help="Use the OpenGL ES build for installed commands")
+    commands.add_argument("--selected", action="store_true", help="Use the commands built by mac-selected-desktop")
     parser.add_argument("--metal-buffers", action="store_true",
                         help="Require Metal transfers for both Quickshell and installed GLES apps")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("The AppKit session requires macOS")
     try:
-        with metal_buffers(args.metal_buffers), workstation(
+        with metal_buffers(args.metal_buffers, selected=args.selected), workstation(
                 args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl or args.metal_buffers,
-                foot=args.foot, app_egl=args.app_egl or args.metal_buffers) as state:
+                foot=args.foot, app_egl=args.app_egl or args.metal_buffers, selected=args.selected) as state:
             run_window(state)
-    except MetalUnavailable as error:
+    except (FileNotFoundError, MetalUnavailable) as error:
         parser.error(str(error))
 
 

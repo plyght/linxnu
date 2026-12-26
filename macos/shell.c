@@ -741,6 +741,20 @@ int desktop_linux_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
+#if defined(BUNDLE) && defined(LINXNU_DESKTOP_COMMANDS)
+    if (argc == 2 && !strcmp(argv[1], "--list-commands")) {
+        if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT) return 125;
+        for (slot i = 0; i < bundle_count; ++i) {
+#ifndef LINXNU_CLIENT_EGL
+            if (bundle_egl[i]) continue;
+#endif
+            slot app = bundle_programs[i].objects[0];
+            if (!bundle_programs[i].count || app >= glibc_count || puts(bundle_files[app].path) == EOF)
+                return 125;
+        }
+        return fflush(stdout) == EOF ? 125 : 0;
+    }
+#endif
 #if defined(__APPLE__) && defined(WAYLAND_EGL) && (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_WINIT))
     if (argc == 2 && !strcmp(argv[1], "--check-metal-buffers")) {
         if (!lx_metal_probe()) return 77;

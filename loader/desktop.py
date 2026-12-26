@@ -1,3 +1,4 @@
+import hashlib
 import json
 import struct
 import sys
@@ -53,6 +54,7 @@ class DesktopImage(ThreadImage):
     def __init__(self, elf, ordinal, linux, annotations, folder):
         super().__init__(elf, ordinal, linux, annotations)
         self.folder = folder
+        self.part = self.name
 
     def call(self, name):
         return "\n".join((self.page(30, name), f"add x30,x30,{self.low(name)}", "blr x30"))
@@ -71,7 +73,33 @@ class DesktopImage(ThreadImage):
                 self.stats["aligned_frames"] += 1
 
     def emit(self, data=False):
-        return super().emit(data, self.folder / (self.name + (".data" if data else ".text")))
+        return super().emit(data, self.folder / (self.part + (".data" if data else ".text")))
+
+
+class CommandImages:
+    def __init__(self):
+        self.verified = {}
+        for catalog, path, digest in ((plan.ELFS, plan.INDEX_PATH, plan.INDEX), (ELFS, INDEX_PATH, INDEX)):
+            if not path.is_file():
+                continue
+            encoded = path.read_bytes()
+            plan.distro.digest(encoded, digest, "command operand index")
+            index = json.loads(encoded)
+            for name, expected in catalog.items():
+                self.verified[name.name, expected] = index[name.name]
+
+    def prepare(self, elf, ordinal, linux):
+        position = self.verified.get((elf.name, hashlib.sha256(elf.data).hexdigest()))
+        if position is None:
+            position = plan.annotations(elf)
+        return DesktopImage(elf, ordinal, linux, position, None)
+
+    def backing(self, objects, path):
+        folder = path.with_suffix(".parts")
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for obj in objects:
+            obj.folder = folder
+            obj.part = hashlib.sha256(obj.image).hexdigest()
 
 
 def build(program, linux):

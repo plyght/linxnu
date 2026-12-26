@@ -1,6 +1,7 @@
 import mmap
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -11,10 +12,26 @@ SCRIPT = rb"""
 set -eu
 echo begin
 python3.14 -I -B -S -c '
+import time
+for name in ("time", "monotonic", "process_time", "thread_time"):
+    assert 0 < time.get_clock_info(name).resolution <= 1
+process = time.process_time_ns()
+thread = time.thread_time_ns()
+time.sleep(0)
+start = time.monotonic_ns()
+time.sleep(.025)
+assert time.monotonic_ns() - start >= 25000000
+assert time.thread_time_ns() >= thread >= 0 and time.process_time_ns() >= process >= 0
+print("clocks and sleep")
+'
+python3.14 -I -B -S -c '
 import _thread as t, posix as os
 affinity = os.sched_getaffinity(0)
 assert affinity and os.sched_getaffinity(os.getpid()) == affinity
 print("allowed", *sorted(affinity), flush=True)
+pages = os.sysconf("SC_PHYS_PAGES")
+assert os.sysconf("SC_PAGESIZE") == 16384 and 0 <= os.sysconf("SC_AVPHYS_PAGES") <= pages
+print("pages", pages, flush=True)
 try:
     os.sched_getaffinity(2147483647)
 except ProcessLookupError:
@@ -37,6 +54,7 @@ def job(i):
     local.id = i
     try:
         assert os.sched_getaffinity(t.get_native_id()) == affinity == os.sched_getaffinity(os.getpid())
+        assert os.sysconf("SC_PHYS_PAGES") == pages and 0 <= os.sysconf("SC_AVPHYS_PAGES") <= pages
         alias = os.dup(fd)
         data = os.read(alias, 5)
         assert os.pread(alias, 4, 0) == b"NAME"
@@ -109,22 +127,31 @@ os.execv("/usr/bin/lua", ["lua", "-e", "print(6*7)"])
 echo resumed
 cat /usr/lib/os-release | gawk -F= '$1 == "ID" {print $2}'
 if python3.14 -I -B -S -c '
-import _thread as t, posix as os
+import _thread as t, posix as os, time
 locked = t.allocate_lock()
 ready = t.allocate_lock()
+sleeping = t.allocate_lock()
 locked.acquire()
 ready.acquire()
+sleeping.acquire()
 def wait():
     ready.release()
     locked.acquire(timeout=5)
+def nap():
+    sleeping.release()
+    time.sleep(120)
 child = t.start_joinable_thread(wait)
-assert ready.acquire(timeout=5)
+sleeper = t.start_joinable_thread(nap)
+assert ready.acquire(timeout=5) and sleeping.acquire(timeout=5)
+time.sleep(.01)
 os._exit(23)
 '; then exit 42; else echo group=$?; fi
 echo joined
 """
 EXPECTED = b"""begin
+clocks and sleep
 allowed %s
+pages %d
 workers 4 shared 31 fork exec write 11 16 30
 concurrent 20
 child
@@ -138,7 +165,11 @@ joined
 
 def test(command):
     cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else range(os.cpu_count())
-    expected = EXPECTED % b" ".join(str(cpu).encode() for cpu in cpus)
+    if sys.platform == "darwin":
+        memory = int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"]))
+    else:
+        memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGESIZE")
+    expected = EXPECTED % (b" ".join(str(cpu).encode() for cpu in cpus), memory // 16384)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         cwd = root / "work"
@@ -146,7 +177,8 @@ def test(command):
         for kind in ("ext4", "btrfs-16"):
             used = session(command, cwd, BASE / (kind + ".img"), 0, SCRIPT, expected)
             print(f"PASS {kind} shared offsets, 20 concurrent workers, CPU mask {list(cpus)}, "
-                  f"fork and exec after join, {used} bytes")
+                  f"{memory // 16384} physical pages of 16 KiB, "
+                  f"clocks, sleep, group exit, fork and exec after join, {used} bytes")
         image = root / "mutated.img"
         denied = b'python3.14 -I -B -S -c "print(42)"\n'
         change(image, "lib/libpython3.14.so.1.0")

@@ -10,6 +10,13 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <stdlib.h>
+#include <sys/sysctl.h>
+#else
+#include <sys/sysinfo.h>
+#endif
 
 typedef unsigned long word;
 enum { PAGE = 16384, THREADS = 64, STACK_LIMIT = 32 << 20 };
@@ -63,6 +70,7 @@ struct waiter {
 _Thread_local struct thread *self __asm__("_thread_owner");
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t drained = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t sleepers = PTHREAD_COND_INITIALIZER;
 static struct thread children[THREADS];
 static struct waiter *waiters;
 static int active, legacy, exiting;
@@ -259,6 +267,33 @@ static int timed_wait(pthread_cond_t *cond, const struct timespec *until, int re
 #else
     return pthread_cond_clockwait(cond, &lock, CLOCK_MONOTONIC, until);
 #endif
+}
+
+static long sleep_until(const word *r) {
+    int clocked = r[8] == 115;
+    if (clocked && (r[0] > 1 || r[1] > 1)) return -22;
+    int absolute = clocked && r[1];
+    struct timespec until;
+    int rc = get_deadline(r[clocked ? 2 : 0], absolute, &until);
+    if (rc) return rc;
+    while (!exiting && !rc) rc = timed_wait(&sleepers, &until, absolute && !r[0]);
+    if (exiting) return -4;
+    return rc == ETIMEDOUT ? 0 : -22;
+}
+
+static long read_clock(const word *r) {
+    static const clockid_t clocks[] = {CLOCK_REALTIME, CLOCK_MONOTONIC,
+                                       CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+    if (r[0] >= sizeof clocks / sizeof *clocks) return -22;
+    int resolution = r[8] == 114;
+    if (resolution && !r[1]) return 0;
+    if (!valid(r[1], 16, 1)) return -14;
+    struct timespec ts;
+    clockid_t id = clocks[r[0]];
+    if (resolution ? clock_getres(id, &ts) : clock_gettime(id, &ts)) return -22;
+    int64_t values[] = {ts.tv_sec, ts.tv_nsec};
+    memcpy((void *)r[1], values, sizeof values);
+    return 0;
 }
 
 static long futex(const word *r) {
@@ -473,6 +508,66 @@ static long affinity(const word *r) {
     return (long)bytes;
 }
 
+#ifdef __APPLE__
+typedef struct {
+    long uptime;
+    word loads[3], totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+    uint16_t procs, padding[3];
+    word totalhigh, freehigh;
+    uint32_t mem_unit, reserved;
+} guest_sysinfo;
+
+static int host_sysinfo(guest_sysinfo *info) {
+    struct timespec now;
+    long page = sysconf(_SC_PAGESIZE);
+    size_t size = sizeof info->totalram;
+    if (page <= 0 || clock_gettime(CLOCK_MONOTONIC, &now) ||
+        sysctlbyname("hw.memsize", &info->totalram, &size, NULL, 0) ||
+        size != sizeof info->totalram || !info->totalram) return -1;
+    mach_port_t host = mach_host_self();
+    if (!MACH_PORT_VALID(host)) return -1;
+    vm_statistics64_data_t vm = {0};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    kern_return_t status = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (status != KERN_SUCCESS || !count || vm.free_count > info->totalram / (word)page) return -1;
+    info->uptime = now.tv_sec + (now.tv_nsec != 0);
+    info->freeram = (word)vm.free_count * page;
+    info->mem_unit = 1;
+    info->procs = (uint16_t)(active + 1);
+    struct xsw_usage swap;
+    size = sizeof swap;
+    if (!sysctlbyname("vm.swapusage", &swap, &size, NULL, 0) && size == sizeof swap) {
+        info->totalswap = swap.xsu_total;
+        info->freeswap = swap.xsu_avail;
+    }
+    double load[3];
+    int samples = getloadavg(load, 3);
+    for (int i = 0; i < samples; ++i) info->loads[i] = (word)(load[i] * 65536);
+    return 0;
+}
+#else
+typedef struct sysinfo guest_sysinfo;
+static int host_sysinfo(guest_sysinfo *info) {
+    return sysinfo(info);
+}
+#endif
+
+_Static_assert(sizeof(guest_sysinfo) == 112 && offsetof(guest_sysinfo, totalram) == 32 &&
+               offsetof(guest_sysinfo, freeram) == 40 && offsetof(guest_sysinfo, mem_unit) == 104,
+               "AArch64 Linux sysinfo ABI");
+
+static long resource_info(word address) {
+    guest_sysinfo info = {0};
+    if (!valid(address, sizeof info, 1)) return -14;
+    if (host_sysinfo(&info)) {
+        memset((void *)address, 0, sizeof info);
+        return -5;
+    }
+    memcpy((void *)address, &info, sizeof info);
+    return 0;
+}
+
 static long syscall_locked(const word *r, const struct frame *frame) {
     switch (r[8]) {
     case 93: return (long)(r[0] & 255);
@@ -482,6 +577,7 @@ static long syscall_locked(const word *r, const struct frame *frame) {
         thread_interrupt_io(-1);
 #endif
         group_status = (long)(r[0] & 255);
+        pthread_cond_broadcast(&sleepers);
         for (struct waiter *w = waiters; w; w = w->next) pthread_cond_signal(&w->cond);
         return group_status;
     case 96:
@@ -489,18 +585,13 @@ static long syscall_locked(const word *r, const struct frame *frame) {
         self->clear = r[0];
         return (long)self->tid;
     case 98: return futex(r);
-    case 113: {
-        struct timespec ts;
-        if (!valid(r[1], 16, 1)) return -14;
-        if (r[0] > 1 || clock_gettime(r[0] ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts)) return -22;
-        int64_t values[] = {ts.tv_sec, ts.tv_nsec};
-        memcpy((void *)r[1], values, 16);
-        return 0;
-    }
+    case 101: case 115: return sleep_until(r);
+    case 113: case 114: return read_clock(r);
     case 123: return affinity(r);
     case 135: return signal_mask(r);
     case 172: return getpid();
     case 178: return (long)self->tid;
+    case 179: return resource_info(r[0]);
     case 215: case 216: case 226: case 233: return change_memory(r);
     case 220: case 435: return clone_thread(r, frame);
     default: return forward_call(r);

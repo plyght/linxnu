@@ -17,7 +17,7 @@ check: check-client-exec check-desktop-imports
 check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import desktop_terminal; desktop_terminal.check_screen()'
 	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config, desktop_scale'
-	PYTHONPATH=tests python3 -B -c 'import partition_reader, launcher, session_config, metal_desktop'
+	PYTHONPATH=tests python3 -B -c 'import partition_reader, launcher, session_config, metal_desktop, selected_desktop'
 	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline
 ifeq ($(shell uname -s),Darwin)
 CLIENT_EXEC_LINK = -Wl,-dead_strip

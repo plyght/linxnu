@@ -1,3 +1,4 @@
+import copy
 import struct
 
 from elf import require
@@ -51,6 +52,19 @@ def bind(images, objects, libraries):
 def needs_egl(images):
     required = {"libEGL.so.1", "libGLESv2.so.2", "libwayland-client.so.0", "libwayland-egl.so.1"}
     return required <= {image.name for image in images}
+
+
+def check_programs(objects, records):
+    scratch = []
+    for obj in objects:
+        if obj.elf.name in ("libc.so.6", "libwayland-client.so.0", "libEGL.so.1", "libGLESv2.so.2"):
+            obj = copy.copy(obj)
+            obj.refs = obj.refs.copy()
+            obj.labels = {}
+            obj.adapt = []
+        scratch.append(obj)
+    require(any(obj.elf.name == "libc.so.6" for obj in objects), "missing EGL C runtime")
+    programs(scratch, records)
 
 
 def programs(objects, records):

@@ -18,13 +18,15 @@ from session import desktop, root_image
 from launch import dismiss_overlay
 
 
-def captures(frames, process, *, fresh=False):
+def captures(frames, process, *, fresh=False, latest=False):
     count = (os.fstat(frames.fileno()).st_size + SIZE - 1) // SIZE if fresh else 0
     while True:
         deadline = time.monotonic() + 25
         while os.fstat(frames.fileno()).st_size < (count + 1) * SIZE:
             require(time.monotonic() < deadline and process.poll() is None, "No new desktop frame")
             time.sleep(0.01)
+        if latest:
+            count = os.fstat(frames.fileno()).st_size // SIZE - 1
         data = os.pread(frames.fileno(), SIZE, count * SIZE)
         require(len(data) == SIZE and data[:16] == b"".join(
             n.to_bytes(4, "little") for n in (WIDTH, HEIGHT, 0, 1)), "Wrong frame dimensions")
@@ -88,30 +90,38 @@ def triangle(frame):
     return round(gx-rx)
 
 
-def check_egl(session, stream, window):
+def check_egl(session, frames, niri, window):
     initial = window["layout"]["window_size"]
     require(window["app_id"] == "org.freedesktop.weston.simple-egl" and initial[1] < HEIGHT,
             "Unexpected Weston EGL client or initial geometry")
     for index, size in enumerate((initial, [WIDTH, HEIGHT], initial)):
         if index:
             send_input(session.seat, ((1, 87, 1), (1, 87, 0)))
+        stream = captures(frames, niri, fresh=True, latest=True)
         background = bytes.fromhex("000000ff" if index == 1 else "372315ff")
         widths = set()
-        for _ in range(40):
+        matches = 0
+        deadline = time.monotonic() + 35
+        for _ in range(96):
             frame = next(stream)
+            if time.monotonic() >= deadline:
+                break
             if frame[:4] != background:
                 continue
+            matches += 1
             value = triangle(frame)
             if value is not None:
                 widths.add(value)
             if len(widths) >= (1 if index else 2):
                 break
-        else:
-            raise ValueError(f"Missing shaded Weston triangle at {size}")
         active, = session.request("Windows")["Windows"]
+        require(len(widths) >= (1 if index else 2),
+                f"Missing shaded Weston triangle at {size}, layout {active['layout']['window_size']}, "
+                f"{matches} backgrounds matched, widths {sorted(widths)}")
         require(active["id"] == window["id"] and active["layout"]["window_size"] == size,
                 "Window size and rendered triangle disagree")
         print(f"PASS Weston EGL triangle at {size[0]}x{size[1]}", flush=True)
+    return stream
 
 
 def exercise(cwd, frames, errors, compositor, panel, weston, image, pond, egl):
@@ -161,7 +171,7 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image, pond, egl):
                 else:
                     raise ValueError("No Weston window event")
                 if egl:
-                    check_egl(session, stream, item)
+                    stream = check_egl(session, frames, niri, item)
                 else:
                     for _ in range(12):
                         frame = next(stream)

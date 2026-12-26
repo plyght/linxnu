@@ -6,8 +6,8 @@ import struct
 import tempfile
 from pathlib import Path
 
-from compose import BUS_CLIENTS, ThreadImage, UTILITIES, generate, program_record, write_bundle
-from egl_client import needs_egl
+from compose import BUS_CLIENTS, ThreadImage, UTILITIES, generate, program_record, python_files, write_bundle
+from egl_client import check_programs, needs_egl
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, mapped_size, require, resolve
 from plan import annotations
 from session import launch, root_handles, root_image
@@ -137,7 +137,7 @@ class Files:
         self.scripts = scripts
         return graphs
 
-    def select(self, limit, required=(), linux=False):
+    def select(self, limit, required=(), linux=False, *, desktop=False):
         require(1 <= limit <= MAX_IMAGES, "invalid command limit")
         require(not self.images, "selection needs a fresh image reader")
         require(len(set(required)) == len(required), "duplicate required command")
@@ -147,19 +147,21 @@ class Files:
         for name in names:
             require(name in available, "required command missing from inventory " + name)
         graphs = self.programs(names)
-        bundle = Bundle(linux, adjacent=True)
+        bundle = Bundle(linux, adjacent=True, desktop=desktop)
 
         def include(graph):
-            require(not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
+            require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
             size = sum(mapped_size(obj.elf) for obj in bundle.objects)
             size += sum(mapped_size(elf) for elf in graph if elf.name not in bundle.ids)
             require(size <= MAX_PLAN, "combined ELF mapping limit reached")
-            bundle.add(graph)
+            bundle.add(graph, len(self.scripts))
 
         for graph in graphs:
             include(graph)
         excluded = {}
-        for name in sorted(set(available) - set(names), key=lambda item: (item != "env", item)):
+        priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS) if desktop else ("env",)
+        order = {name: i for i, name in enumerate(priority)}
+        for name in sorted(set(available) - set(names), key=lambda item: (order.get(item, len(order)), item)):
             if len(names) == limit:
                 excluded[name] = "command limit reached"
                 continue
@@ -171,6 +173,8 @@ class Files:
                 graph = self.command(name, names, graphs[0], self.scripts)
                 if graph:
                     include(graph)
+                else:
+                    require(len(self.scripts) + len(bundle.modules) <= MAX_IMAGES, "too many extra source files")
                 names.append(name)
             except ReaderError:
                 raise
@@ -214,33 +218,51 @@ def reader(command, handles, evidence=None, *, report=None):
 
 
 class Bundle:
-    def __init__(self, linux, *, adjacent=False):
+    def __init__(self, linux, *, adjacent=False, desktop=False):
         self.linux = linux
         self.adjacent = adjacent
         self.objects = []
         self.programs = []
         self.ids = {}
+        self.egl = False
+        self.modules = []
+        self.desktop = None
+        if desktop:
+            from desktop import CommandImages
+            self.desktop = CommandImages()
 
-    def add(self, graph):
+    def add(self, graph, script_count=0):
         ids = self.ids.copy()
         pending = []
         for elf in graph:
             if elf.name not in ids:
                 ids[elf.name] = len(ids)
                 try:
-                    pending.append(ThreadImage(elf, ids[elf.name], self.linux, annotations(elf)))
+                    if self.desktop:
+                        pending.append(self.desktop.prepare(elf, ids[elf.name], self.linux))
+                    else:
+                        pending.append(ThreadImage(elf, ids[elf.name], self.linux, annotations(elf)))
                 except ValueError as error:
                     raise ValueError(f"{elf.name} ({error})") from error
         record = program_record(graph, ids)
+        if self.desktop and graph[0].name == "python3.14":
+            modules = [(len(self.programs), path, data) for path, (_, data) in python_files().items() if data]
+            require(len(modules) + script_count <= MAX_IMAGES, "too many extra source files")
+            self.modules = modules
+        if self.desktop and needs_egl(graph):
+            check_programs(self.objects + pending, self.programs + [record])
+            self.egl = True
         self.ids = ids
         self.objects.extend(pending)
         self.programs.append(record)
 
     def write(self, files, path):
         sources = [files.paths[obj.elf.name] for obj in self.objects]
+        if self.desktop:
+            self.desktop.backing(self.objects, path)
         with tempfile.TemporaryDirectory(dir=path.parent) as work:
             target = Path(work) / "installed.s"
-            write_bundle(target, self.linux, self.objects, self.programs, sources,
+            write_bundle(target, self.linux, self.objects, self.programs, sources, self.modules,
                          adjacent=self.adjacent, scripts=files.scripts.items())
             target.replace(path)
 
@@ -266,8 +288,8 @@ def main():
     if args.discover and args.programs:
         parser.error("use --discover or supply program names")
     if args.select is not None:
-        if args.desktop or not 1 <= args.select <= MAX_IMAGES:
-            parser.error(f"--select accepts 1 to {MAX_IMAGES} standalone commands")
+        if not 1 <= args.select <= MAX_IMAGES:
+            parser.error(f"--select accepts 1 to {MAX_IMAGES} commands")
     elif not args.programs and not args.discover and not args.list:
         args.programs = ["bash", "cat", *UTILITIES]
         if args.desktop:
@@ -281,7 +303,7 @@ def main():
                 print(name)
             return
         if args.select is not None:
-            bundle, excluded = files.select(args.select, args.programs, args.linux)
+            bundle, excluded = files.select(args.select, args.programs, args.linux, desktop=args.desktop)
             count = len(bundle.programs)
         else:
             graphs = files.discovered() if args.discover else files.programs(args.programs)
@@ -291,7 +313,10 @@ def main():
             print(f"Excluded {name} ({excluded[name]})" if name in excluded else f"Selected {name}")
     scripts = "1 script" if len(files.scripts) == 1 else f"{len(files.scripts)} scripts"
     print(f"Resolved {count} commands, {scripts}, {len(files.paths)} distinct ELF objects and {files.bytes} bytes")
-    if args.prepare:
+    if args.desktop and args.select is not None:
+        print("Selected graphics", "EGL" if bundle.egl else "Wayland")
+        bundle.write(files, Path("build/ref-selected-desktop.s" if args.linux else "build/selected-desktop.s"))
+    elif args.prepare:
         output = Path("build/ref-installed.s" if args.linux else "build/installed.s")
         if args.select is None:
             bundle = Bundle(args.linux)
