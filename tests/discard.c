@@ -41,17 +41,26 @@ int main(void) {
     assert(!REQUEST(47, fd, PUNCH, 0, 1));
     unsigned char *actual = (void *)REQUEST(222, 0, CAPACITY, 3, 1, fd, 0);
     unsigned char *alias = (void *)REQUEST(222, 0, CAPACITY - UNIT, 1, 1, fd, UNIT);
-    unsigned char *copy = (void *)REQUEST(222, 0, UNIT, 3, 2, fd, 2 * UNIT);
-    assert((long)actual > 0 && (long)alias > 0 && (long)copy > 0);
+    unsigned char *early = (void *)REQUEST(222, 0, UNIT, 3, 2, fd, 2 * UNIT);
+    assert((long)actual > 0 && (long)alias > 0 && (long)early > 0);
     memset(actual, 0x53, CAPACITY);
-    copy[0] = 0x61;
+    early[0] = 0x61;
+    unsigned char adjacent = early[1];
+    printf("Private view created before shared write, adjacent byte %u\n", adjacent);
+    fflush(stdout);
     assert(!msync(actual, CAPACITY, MS_SYNC));
+    unsigned char *copy = (void *)REQUEST(222, 0, UNIT, 3, 2, fd, 2 * UNIT);
+    assert((long)copy > 0 && copy[0] == 0x53 && copy[1] == 0x53);
+    copy[0] = 0x62;
     long long before = blocks(handle);
+    assert(early[0] == 0x61 && early[1] == adjacent);
+    assert(copy[0] == 0x62 && copy[1] == 0x53);
     assert(!REQUEST(47, fd, PUNCH, 0, CAPACITY));
     long long after = blocks(handle);
     printf("Shared file allocation before and after discard %lld and %lld bytes\n", before * 512, after * 512);
     fflush(stdout);
-    assert(copy[0] == 0x61 && copy[1] == 0x53);
+    assert(early[0] == 0x61 && early[1] == adjacent);
+    assert(copy[0] == 0x62 && copy[1] == 0x53);
     for (unsigned i = 0; i < CAPACITY; ++i) assert(!actual[i]);
 #ifdef __linux__
     int native = memfd_create(object_name, MFD_ALLOW_SEALING | MFD_CLOEXEC);
@@ -78,12 +87,14 @@ int main(void) {
         assert(!REQUEST(47, fd, PUNCH, start, length));
         assert(!memcmp(actual, reference, CAPACITY));
         assert(!memcmp(alias, reference + UNIT, CAPACITY - UNIT));
-        assert(copy[0] == 0x61 && copy[1] == 0x53);
+        assert(early[0] == 0x61 && early[1] == adjacent);
+        assert(copy[0] == 0x62 && copy[1] == 0x53);
         assert(REQUEST(62, fd, 0, SEEK_END) == CAPACITY);
     }
     assert(!REQUEST(215, (word)actual, CAPACITY));
     assert(!REQUEST(215, (word)alias, CAPACITY - UNIT));
     assert(!REQUEST(215, (word)copy, UNIT));
+    assert(!REQUEST(215, (word)early, UNIT));
     assert(!REQUEST(57, fd) && !close(peer));
 #ifdef __linux__
     assert(!munmap(reference, CAPACITY) && !close(native));

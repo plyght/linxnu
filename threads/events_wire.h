@@ -99,11 +99,12 @@ static int check_punch(void) {
     if (alias < 0 || lseek(alias, 19, SEEK_SET) != 19 || fallocate(fd, PUNCH, 0, 1)) return 0;
     unsigned char *a = mmap(NULL, LENGTH, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     unsigned char *b = mmap(NULL, LENGTH - PAGE, PROT_READ, MAP_SHARED, alias, PAGE);
-    unsigned char *copy = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, alias, 2 * PAGE);
-    if (a == MAP_FAILED || b == MAP_FAILED || copy == MAP_FAILED) return 0;
+    if (a == MAP_FAILED || b == MAP_FAILED) return 0;
     memset(a, 0x53, LENGTH);
     if (fallocate(fd, PUNCH, 0, 1) || a[0] || a[1] != 0x53) return 0;
     a[0] = 0x53;
+    unsigned char *copy = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, alias, 2 * PAGE);
+    if (copy == MAP_FAILED || copy[0] != 0x53 || copy[1] != 0x53) return 0;
     copy[0] = 0x61;
     if (b[PAGE] != 0x53 || fallocate(alias, FALLOC_FL_PUNCH_HOLE, 0, PAGE) != -1 || errno != EOPNOTSUPP ||
         fallocate(alias, PUNCH | FALLOC_FL_ZERO_RANGE, 0, PAGE) != -1 || errno != EOPNOTSUPP ||

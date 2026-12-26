@@ -18,7 +18,7 @@ enum {
 
 struct mapped_file {
     struct object *owner;
-    word base, span, start, length;
+    word base, span, start, length, offset;
     int access, shared;
     unsigned char *pages;
 };
@@ -685,6 +685,16 @@ static long zero_fragment(int fd, word start, word end) {
     }
     return 0;
 }
+
+static long discard_pages(int fd, word first, word last) {
+    if (last <= first) return 0;
+    fpunchhole_t hole = {.fp_offset = (off_t)first, .fp_length = (off_t)(last - first)};
+    if (fcntl(fd, F_PUNCHHOLE, &hole) >= 0) return 0;
+    int error = errno;
+    if (error == EINVAL || error == EBUSY || punch_error(error) == -95)
+        return zero_fragment(fd, first, last);
+    return punch_error(error);
+}
 #endif
 
 static long backing_punch(struct object *o, word start, word length) {
@@ -705,14 +715,25 @@ static long backing_punch(struct object *o, word start, word length) {
     word first = (start + block - 1) / block * block;
     word last = end - end % block;
     if (first >= last) return zero_fragment(o->handle, start, end);
-    fpunchhole_t hole = {.fp_offset = (off_t)first, .fp_length = (off_t)(last - first)};
-    if (fcntl(o->handle, F_PUNCHHOLE, &hole) < 0) {
-        int error = errno;
-        if (error == EINVAL || error == EBUSY || punch_error(error) == -95)
-            return zero_fragment(o->handle, start, end);
-        return punch_error(error);
-    }
     long rc = zero_fragment(o->handle, start, first);
+    while (!rc && first < last) {
+        word limit = last, covered = first;
+        for (int i = 0; i < MAX_MAPS; ++i) {
+            const struct mapped_file *m = &maps[i];
+            if (m->owner != o || m->shared) continue;
+            word a = m->offset / block * block;
+            word b = (m->offset + m->length + block - 1) / block * block;
+            if (a > first && a < limit) limit = a;
+            if (a <= first && b > covered) covered = b < last ? b : last;
+        }
+        if (covered > first) {
+            rc = zero_fragment(o->handle, first, covered);
+            first = covered;
+        } else {
+            rc = discard_pages(o->handle, first, limit);
+            first = limit;
+        }
+    }
     return rc ? rc : zero_fragment(o->handle, last, end);
 #else
     if (start >= o->size) return 0;
@@ -802,7 +823,7 @@ static long backing_map(const word *r, struct object *o) {
         }
         memset(pages, (int)access, count);
     }
-    maps[i] = (struct mapped_file){o, base, span, start, length, (int)access, shared, pages};
+    maps[i] = (struct mapped_file){o, base, span, start, length, offset, (int)access, shared, pages};
 #ifdef LINXNU_WINIT
     word capacity = page_size(length);
 #ifndef __APPLE__
