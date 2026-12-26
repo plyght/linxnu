@@ -164,8 +164,8 @@ static word *glibc_stack(unsigned char *top) {
         bus_fd >= 0 ? "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus" : NULL,
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
-#ifdef LINXNU_WINIT_ROOT
-        SESSION_CURSOR_PATH,
+#ifdef LINXNU_WINIT
+        SESSION_ICON_SEARCH SESSION_NIRI_ICONS,
 #endif
 #ifdef LINXNU_UI_ROOT
         linux_owner[0] ? desktop_profile.runtime : "XDG_RUNTIME_DIR=/tmp",

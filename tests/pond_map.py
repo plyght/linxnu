@@ -38,6 +38,7 @@ def exercise(cwd, frames, errors, compositor, panel, weston):
             client.settimeout(65)
             client.sendall(b'["weston-simple-shm"]\n')
             indicator(stream, 1, timeout=65)
+            app_menu.check_cursor(session, stream)
             show(session, stream, 1, window=False)
             app_menu.click(session, 194, 72)
             app_menu.search_rows(session, stream, 1, 0)

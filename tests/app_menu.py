@@ -8,6 +8,20 @@ def click(session, x, y):
     send_input(session.seat, ((3, x, y), (1, 272, 1), (1, 272, 0), (3, WIDTH - 3, HEIGHT // 2)))
 
 
+def check_cursor(session, stream):
+    for x, y, left, minimum, maximum in ((48, 16, 8, 175, 210), (WIDTH // 2, HEIGHT // 2, 1, 100, 125)):
+        send_input(session.seat, ((3, x, y),))
+        for _ in range(32):
+            pixels = memoryview(next(stream)).cast("I")
+            area = [pixels[row * WIDTH + col] for row in range(y - 1, y + 23)
+                    for col in range(x - left, x - left + 24)]
+            if minimum <= area.count(0xff112137) <= maximum and area.count(0xfffaffff) >= 50:
+                break
+        else:
+            raise ValueError(f"Missing Niri cursor at {(x, y)}")
+    print("PASS Niri pointed a hand at Apps and restored the arrow on the desktop", flush=True)
+
+
 def open_menu(session, stream, count):
     click(session, 48, 16)
     for _ in range(32):
@@ -60,6 +74,7 @@ def closed(session, stream):
 
 
 def exercise(session, stream, client):
+    check_cursor(session, stream)
     client.settimeout(45)
     with client.makefile("rb") as requests:
         open_menu(session, stream, 5)

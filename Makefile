@@ -371,7 +371,7 @@ gpu-mac:
 	python3 -B tests/gpu.py metal build/draw.sha256 build/gles-metal
 
 THREADED_SH = -DLINXNU_THREADS -pthread macos/shell.c macos/address.c threads/runtime.c threads/entry.S
-BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c $(MAC_VOLUME)
+BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/terminal.c macos/vfs.c macos/cursors.c macos/exchange.c $(MAC_VOLUME)
 INSTALLED_IMAGE ?= build/desktop-roots/ext4.img
 INSTALLED_PROGRAMS ?=
 .PHONY: arm-installed mac-installed
@@ -465,7 +465,7 @@ mac-bus: build/desktop-index.json desktop-packages
 	done
 	python3 -B tests/session_bus.py $(BUS_BINARIES)
 MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
-WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DLINXNU_TRACE_FAULT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
+WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DLINXNU_TRACE_FAULT -DWAYLAND_EGL macos/winit.c macos/cursors.c macos/assets.c wayland/server.c wayland/egl.c
 QT_FILES = -DLINXNU_QT macos/qt_files.c macos/assets.c build/qt-assets.s
 ifneq ($(strip $(POND_SOURCE)),)
 export POND_SOURCE

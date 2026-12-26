@@ -8,6 +8,8 @@
 #endif
 #if defined(LINXNU_WINIT_ROOT) || defined(LINXNU_QT_ROOT)
 #define LINXNU_UI_ROOT
+#endif
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT_ROOT)
 #include "../core/host.h"
 #include "session.h"
 #endif
@@ -375,11 +377,13 @@ long ash_syscall(const word *r) {
 #ifdef GLIBC
     long result;
     if (glibc_call(r, &result)) return result;
-#ifdef LINXNU_WINIT_ROOT
-    if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~(word)02000000) &&
-        glibc_path(r[1], SESSION_POINTER)) {
-        word request[9] = {(word)SESSION_POINTER, r[2], [8] = STREAM_OPEN};
-        return dispatch(request, NULL, NULL, NULL);
+#ifdef LINXNU_WINIT
+    if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~(word)02000000)) {
+        const char *path = session_cursor_file(r[1], valid);
+        if (path) {
+            word request[9] = {(word)path, r[2], [8] = STREAM_OPEN};
+            return dispatch(request, NULL, NULL, NULL);
+        }
     }
 #endif
 #ifdef LINXNU_BUS
@@ -607,12 +611,19 @@ static int supply_file(syscall_fn call) {
 #ifdef LINXNU_BUS
     if (bus_files(call, requested_owner[0], requested_owner[1])) return -1;
 #endif
-    const char *dirs[] = {"/usr", "/usr/bin", "/usr/lib", "/tmp"};
+    const char *dirs[] = {"/usr", "/usr/bin", "/usr/lib", "/tmp",
+#ifdef LINXNU_WINIT
+                          "/run", "/run/icons",
+#endif
+    };
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
         long args[6] = {-100, (long)dirs[i], 0755};
         long rc = call(34, args);
         if (rc && rc != -17) return -1;
     }
+#ifdef LINXNU_WINIT
+    if (session_cursors(call)) return -1;
+#endif
     if (!ram_file) return 0;
     long open_args[6] = {-100, (long)ram_file, 0301, 0600};
 #ifdef LINXNU_BUS

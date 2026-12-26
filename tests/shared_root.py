@@ -46,6 +46,43 @@ def call(sock, nr, a=0, b=0, c=0, body=b"", expected=0):
     return receive(sock, expected)
 
 
+def check_cursors(peer):
+    def icon(path):
+        call(peer, 56, CWD, body=path)
+        size, = struct.unpack_from("<Q", call(peer, 80), 48)
+        flags, = struct.unpack_from("<Q", call(peer, 44), 80)
+        if not flags & 1 or not 40 < size <= 32768:
+            raise ValueError("Writable or oversized cursor file")
+        data = call(peer, 63, 0, size, expected=size)
+        call(peer, 57)
+        return data
+
+    prefix = b"/run/icons/niri/default/cursors/"
+    shapes = {}
+    for name in ("left_ptr", "pointer", "text", "vertical-text", "grab", "grabbing", "move", "crosshair",
+                 "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "not-allowed"):
+        path = prefix + name.encode("ascii") + b"\0"
+        data = icon(path)
+        if struct.unpack_from("<4I", data) != (0x72756358, 16, 0x10000, 2):
+            raise ValueError("Missing Xcursor header")
+        for i, size in enumerate((24, 48)):
+            kind, nominal, offset = struct.unpack_from("<3I", data, 16 + 12*i)
+            header = struct.unpack_from("<9I", data, offset)
+            if kind != 0xfffd0002 or nominal != size or header[:6] != (36, kind, size, 1, size, size):
+                raise ValueError("Wrong Xcursor image geometry")
+            if max(header[6:8]) >= size or header[8]:
+                raise ValueError("Wrong Xcursor hotspot or frame delay")
+            pixels = memoryview(data)[offset + 36:offset + 36 + size*size*4].cast("I")
+            if len(pixels) != size*size or set(pixels) != {0, 0xff112137, 0xfffaffff}:
+                raise ValueError("Missing cursor outline, body or transparency")
+        if data in shapes:
+            raise ValueError(f"{name} unexpectedly matches {shapes[data]}")
+        shapes[data] = name
+    if shapes.get(icon(b"/run/icons/default/cursors/left_ptr\0")) != "left_ptr":
+        raise ValueError("Missing fallback arrow for legacy Wayland clients")
+    print(f"PASS {len(shapes)} read-only cursor shapes at 24 and 48 pixels and legacy arrow")
+
+
 def check_digests(root):
     first, second, shell = root
     path = b"/usr/lib/ld-linux-aarch64.so.1\0"
@@ -174,6 +211,7 @@ def exercise(root):
     first, second, last = root
     for channel in root:
         channel.settimeout(20)
+    check_cursors(first)
     check_digests(root)
     notifications(root)
     check_clocks(first)

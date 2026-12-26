@@ -31,9 +31,10 @@ static inline slot session_hash_bytes(slot length) {
     if (!length || length > SESSION_FILE) return 0;
     return ((length + SESSION_PART - 1) / SESSION_PART) * SESSION_HASH;
 }
-#define SESSION_POINTER "/run/icons/default/cursors/left_ptr"
-#define SESSION_CURSOR_PATH "XCURSOR_PATH=~/.local/share/icons:~/.icons:/usr/local/share/icons:/usr/share/icons:" \
-                            "/usr/share/pixmaps:~/.cursors:/usr/share/cursors/xorg-x11:/run/icons"
+#define SESSION_NIRI_ICONS "/run/icons/niri"
+#define SESSION_ICON_SEARCH "XCURSOR_PATH=~/.local/share/icons:~/.icons:/usr/local/share/icons:/usr/share/icons:" \
+                            "/usr/share/pixmaps:~/.cursors:/usr/share/cursors/xorg-x11:"
+#define SESSION_CURSOR_PATH SESSION_ICON_SEARCH "/run/icons"
 enum session_io { SESSION_SCRIPT, SESSION_CONSOLE, SESSION_STREAM, SESSION_TERMINAL };
 enum { SESSION_BUS = 1, SESSION_NIRI = 2, SESSION_WAYLAND = 4, SESSION_PTY_CHILD = 8 };
 struct reply { long result; slot size; };
@@ -113,6 +114,8 @@ struct launch {
 };
 typedef int (*range_fn)(slot, slot, int);
 
+const char *session_cursor_file(slot, range_fn);
+int session_cursors(syscall_fn);
 int terminal_start(int);
 long terminal_control(int, slot, slot, range_fn, pid_t);
 long terminal_group(slot, slot, pid_t);

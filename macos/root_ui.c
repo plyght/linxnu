@@ -132,7 +132,22 @@ static int run_desktop(linux_uname_fn identity, service_fn service, syscall_fn c
     long mode[6] = {CWD, (long)"/tmp", 01777};
     long cache[6] = {CWD, (long)"/tmp/fontconfig", 0700};
     int result = -1;
-    if (!call(53, mode) && !call(34, cache)) result = execute(identity, service, call);
+    if (!call(53, mode) && !call(34, cache)) {
+#ifdef LINXNU_WINIT_ROOT
+        enum { READ_ONLY = 1, REMOUNT = 32, BIND = 4096 };
+        fd = open_guest(call, "/run", DIRECTORY);
+        mount[1] = (long)"/run";
+        if (fd >= 0 && !one(call, 57, fd) && !call(40, mount)) {
+            long icons[6] = {CWD, (long)"/run/icons", 0755};
+            long seal[6] = {0, mount[1], 0, mount[3] | BIND | REMOUNT | READ_ONLY};
+            if (!call(34, icons) && !session_cursors(call) && !call(40, seal))
+                result = execute(identity, service, call);
+            if (one(call, 39, mount[1])) result = -1;
+        }
+#else
+        result = execute(identity, service, call);
+#endif
+    }
     if (one(call, 49, (long)"/")) result = -1;
     return one(call, 39, (long)"/tmp") ? -1 : result;
 }
