@@ -17,17 +17,23 @@ TERMINAL = FOOT_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
 COMMANDS = {
     "foot": TERMINAL + INTERACTIVE,
     "mg": TERMINAL + b"/usr/bin/mg -n /tmp/note",
+    "nnn": (b"XDG_CONFIG_HOME=$XDG_RUNTIME_DIR EDITOR='/usr/bin/mg -n' NNN_OPENER='/usr/bin/mg -n' "
+            + TERMINAL + b"/usr/bin/nnn -Aco"),
     "weston-simple-shm": b"exec /usr/bin/weston-simple-shm",
     "weston-simple-egl": b"exec /usr/bin/weston-simple-egl",
 }
+REQUIRES = {"mg": ("foot",), "nnn": ("foot", "mg")}
+
+
+def supported(files):
+    return tuple(name for name in COMMANDS if "/usr/bin/" + name in files and
+                 all("/usr/bin/" + dependency in files for dependency in REQUIRES.get(name, ())))
 
 
 def available(command):
     linked = subprocess.check_output([*command, "--list-commands"], stdin=subprocess.DEVNULL,
                                      env=client_env(), text=True, timeout=20)
-    files = set(linked.splitlines())
-    return tuple(name for name in COMMANDS if "/usr/bin/" + name in files and
-                 (name != "mg" or "/usr/bin/foot" in files))
+    return supported(set(linked.splitlines()))
 
 
 def fork_connection(source):

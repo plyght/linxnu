@@ -18,6 +18,10 @@ DECORATIONS = {
     Path("usr/share/weston/sign_minimize.png"): (79, "5799be3d8b3db21f241f93215d017e8cba962af32c93ecf2b1c77113353e0027"),
 }
 CLIENTS = {
+    "nnn": ("extra/nnn-5.3-1-aarch64.pkg.tar.xz", 151772,
+            "4f02384dc3d624a90e1c52007f23c7e8c767f7da4e318d7d151573b5e36ad173",
+            "acb1d72a2727a4cee9d81967ae37bae4add0ee74d172f5daddc01266a1e96024",
+            "a13d58497582c79f501cd59aaf881c5a83ae4142764dd04b05e72fe1602ec21a"),
     "mg": ("extra/mg-20260719-1-aarch64.pkg.tar.xz", 108172,
            "2811856ee43f54dec228265e82271506a6ab54a9588fb8c3713f8eb0315186cf",
            "68783321e203077d91d7a055b3ce57432a728bd5d3c03b1cbfef4dc88ae4a753",
@@ -35,10 +39,10 @@ CLIENTS = {
              "ee927a89ce928a1c8445db4febbf91c056e8dd340617afe5752071eff661bf3b"),
 }
 LIBRARIES = {
-    "libjpeg.so.8": ("libjpeg.so.8.3.2", "extra/libjpeg-turbo-3.2.1-1-aarch64.pkg.tar.xz", 504328,
-                     "ad4440b30743a353b3fcac655259dae74a956d9ba97da6d02f7c78bbf6a7cf18",
-                     "36ccba866f3bca68e5dca5bd559a87f6af2638ea01b6eeec65a84e33e7b98cee",
-                     "2d500d82dd923ed8c91ab6029aa7b733f7bcda7e46160f7e53fd19e16dbbefab"),
+    "libjpeg.so.8": ("libjpeg.so.8.3.2", "extra/libjpeg-turbo-3.2.2-1-aarch64.pkg.tar.xz", 503904,
+                     "5afff24fcfb1ba6176158ecfc9262355b4ffc3db146885f366ab54a9802d76f6",
+                     "dcec21f8b551d432f236a1902bfaab251f2be9033b66bd4ec0b3c917a0d6c41b",
+                     "f76048f929d2a921adbe337f5ddd88a8ee14bb95ec0b4793a6121c112280bc76"),
     "libwebp.so.7": ("libwebp.so.7.2.0", *WEBP, "23aaebf9dc3199bf1a91334b76178facd5f8219e144ecb8bb1a2685b35236479"),
     "libsharpyuv.so.0": ("libsharpyuv.so.0.1.2", *WEBP, "ac50dbb03bd066cf669e0c5db14dbe61d5634c8491abb1ee877a0f9784995eec"),
     "libcap.so.2": ("libcap.so.2.78", "core/libcap-2.78-1-aarch64.pkg.tar.xz", 715424,

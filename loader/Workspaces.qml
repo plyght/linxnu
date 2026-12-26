@@ -68,7 +68,8 @@ Card {
                     id: switcher
                     anchors.fill: parent
                     enabled: !!Quickshell.env("LINXNU_NIRI_ACTIONS") &&
-                             (!chip.modelData.isFocused || root.spaces.some(space => space.hasWindows))
+                             (!chip.modelData.isFocused || root.spaces.some(space => space.hasWindows) ||
+                              Quickshell.env("QSG_RHI_BACKEND") === "opengl")
                     cursorShape: Qt.PointingHandCursor
                     onClicked: chip.activate()
                 }

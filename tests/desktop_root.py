@@ -68,6 +68,7 @@ os.close(other)
 assert os.read(fd, 3) == b"def"
 os.close(fd)
 print("memfd ready", flush=True)'
+nnn -V
 /usr/bin/quickshell --version
 output=$(/usr/bin/quickshell --help)
 case "$output" in *shell.qml*ipc*|*ipc*shell.qml*) echo 'help ready';; *) exit 9;; esac
@@ -77,13 +78,14 @@ case "$(cat /tmp/error)" in *--linxnu-invalid*--help*) echo invalid=$code;; *) e
 VERSION = (b"GNU bashbug, version 5.3.20-release\n/bin/bashbug status=2\n./bashbug status=2\nalias:two words\n"
            b"/usr\n.cpython-314-aarch64-linux-gnu.so\npydoc ready\n"
            b'{"norm2": 30.0, "mean": 2.5}\n'
-           b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n")
+           b"memfd ready\n5.3\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n")
 DENIED = {
     "bashbug": ("bin/bashbug",),
     "pydoc3.14": ("bin/pydoc3.14", "bin/python3.14", "lib/python3.14/pydoc.py"),
     "python3.14-config": ("bin/python3.14-config",),
     "python3.14": ("lib/python3.14/enum.py", *(str(p.relative_to("usr")) for p in PYTHON_EXTENSIONS)),
     "niri": ("bin/niri", "lib/libinput.so.10"),
+    "nnn": ("bin/nnn",),
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
     "wayland-info": ("bin/wayland-info",),
     "weston-simple-shm": ("bin/weston-simple-shm",),

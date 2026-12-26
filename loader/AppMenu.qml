@@ -30,6 +30,7 @@ Item {
         switch (name) {
         case "foot": return "Foot terminal"
         case "mg": return "Mg text editor"
+        case "nnn": return "Files (nnn)"
         case "weston-simple-shm": return "Wayland demo"
         case "weston-simple-egl": return "OpenGL ES demo"
         default: return name

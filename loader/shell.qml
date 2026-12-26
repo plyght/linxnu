@@ -26,6 +26,7 @@ ShellRoot {
     PanelWindow {
         id: panel
         property string popup: ""
+        readonly property bool launcherReady: apps.item?.ready ?? false
         anchors {
             top: true
             left: true
@@ -51,8 +52,23 @@ ShellRoot {
             x: panel.width >= 640 ? 164 : (panel.width - width) / 2
             onLoaded: {
                 item.capacity = Qt.binding(() => panel.width >= 760 ? 6 : 2)
-                item.windowsRequested.connect(() => windows.item?.toggle())
+                item.windowsRequested.connect(() => {
+                    if (!format.controls) {
+                        windows.item?.toggle()
+                        return
+                    }
+                    if (!overview.active) {
+                        overview.setSource("WorkspaceMap.qml", { bar: panel })
+                        overview.active = true
+                    }
+                    panel.popup = panel.popup === "map" ? "" : "map"
+                })
             }
+        }
+
+        Loader {
+            id: overview
+            active: false
         }
 
         Loader {

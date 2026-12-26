@@ -13,11 +13,11 @@ from session import desktop
 from winit import CLIENT_CONFIG, HEIGHT, WIDTH, require
 
 
-def indicator(stream, index, occupied=False, width=WIDTH):
+def indicator(stream, index, occupied=False, width=WIDTH, *, timeout=20):
     left = 166 if width >= 640 else width // 2 - 25
     focus = bytes.fromhex("f7a6cbff")
     mark = bytes.fromhex("1d1d1dff")
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         frame = next(stream)
         rows = [frame[i * width * 4:(i + 1) * width * 4] for i in range(32)]
@@ -89,7 +89,7 @@ def exercise(cwd, frames, errors, compositor, panel, weston):
         with client, peer, session.connection() as channel, session.application(
                 panel, shell=True, channels={"niri": channel, "apps": peer}) as qs:
             peer.close()
-            client.sendall(b'["foot","mg","weston-simple-shm","weston-simple-egl"]\n')
+            client.sendall(b'["foot","mg","nnn","weston-simple-shm","weston-simple-egl"]\n')
             indicator(stream, 1)
             send_input(session.seat, ((1, 29, 1), (1, 87, 1), (1, 87, 0), (1, 29, 0)))
             indicator(stream, 2)

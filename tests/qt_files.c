@@ -74,6 +74,9 @@ static int assets(void) {
         entries(calendar, "Card.qml") || entries(calendar, "Window.qml") || entries(calendar, "Dates.js") ||
         entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") || entries(dir, "AppMenu.qml") ||
         entries(dir, "WindowPicker.qml") || entries(dir, "ScrollWheel.qml") || entries(dir, "ClockSwitch.qml") ||
+        entries(dir, "WorkspaceMap.qml") || entries(dir, "Displays.qml") ||
+        entries("/etc/xdg/quickshell/minimap", "Map.qml") || entries("/etc/xdg/quickshell/minimap", "DragSession.qml") ||
+        entries("/etc/xdg/quickshell/minimap", "WindowIcon.qml") || entries("/etc/xdg/quickshell/minimap", "PlusButton.qml") ||
         entries(dir, "AppSearch.qml") || entries(dir, "Field.qml") || entries(dir, "Shadow.qml") ||
         entries("/etc/xdg/quickshell/settings", "Dropdown.qml") ||
         entries("/etc/xdg/quickshell/settings", "Switcher.qml") ||

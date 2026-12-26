@@ -5,8 +5,9 @@ import time
 from pathlib import Path
 
 from app_menu import choose, click, closed, open_menu, search_rows
-from applications import available, requests
+from applications import available, requests, supported
 from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
+from desktop_files import terminal as file_view
 from foot import focused
 from launch import desktop_clients
 from private_bus import session_bus
@@ -15,12 +16,22 @@ from volumes import digest
 
 
 def check_requests():
-    names = ("foot", "mg", "weston-simple-shm")
+    linked = {"/usr/bin/" + name for name in ("foot", "mg", "nnn", "weston-simple-shm")}
+    names = supported(linked)
+    require(names == ("foot", "mg", "nnn", "weston-simple-shm"), "Missing file manager")
+    for program in ("foot", "mg", "nnn"):
+        reduced = supported(linked - {"/usr/bin/" + program})
+        require("nnn" not in reduced and "weston-simple-shm" in reduced, "Wrong dependencies for nnn")
+        try:
+            requests(b"", b"nnn\n", reduced)
+        except ValueError:
+            continue
+        raise ValueError(f"Started nnn without {program}")
     tail, result = requests(b"", b"fo", names)
     require(tail == b"fo" and not result, "Partial application name escaped the buffer")
-    tail, result = requests(tail, b"ot\nmg\nwest", names)
-    require(tail == b"west" and result == ["foot", "mg"], "Merged requests were lost")
-    for invalid in (b"mg /tmp/a\n", b"mg;exit\n", b"\n", b"/usr/bin/foot\n", b"weston-simple-egl\n",
+    tail, result = requests(tail, b"ot\nmg\nnnn\nwest", names)
+    require(tail == b"west" and result == ["foot", "mg", "nnn"], "Merged requests were lost")
+    for invalid in (b"nnn /tmp\n", b"mg /tmp/a\n", b"mg;exit\n", b"\n", b"/usr/bin/foot\n", b"weston-simple-egl\n",
                     b"mg\0\n", b"\xff\n", b"x" * 64):
         try:
             requests(b"", invalid, names)
@@ -58,11 +69,32 @@ def search_menu(session, stream, panel, shell, original, count):
     print("PASS Pond app search navigated, rejected empty results and opened the filtered Wayland demo", flush=True)
 
 
+def files(session, stream, panel, shell, original):
+    type_line(session.seat, "files nnn")
+    closed(session, stream)
+    manager = focused(session, panel, shell, "foot", 2)
+    require(manager["workspace_id"] == original["workspace_id"], "Files opened on the wrong workspace")
+    file_view(stream, shell, picker=True)
+    for keys in ("hh/usr", "/lib", "/os-release"):
+        type_line(session.seat, keys)
+    deadline = time.monotonic() + 65
+    white = bytes.fromhex("ffffffff")
+    for frame in stream:
+        if frame.count(white, 96 * WIDTH * 4) > 3000 and frame.count(white, 96 * WIDTH * 4, 300 * WIDTH * 4) > 600:
+            break
+        require(time.monotonic() < deadline, "The file manager did not open the release file in Mg")
+    send_input(session.seat, [(1, 29, 1), *((1, KEYS[c], value) for c in "xc" for value in (1, 0)), (1, 29, 0)])
+    file_view(stream, shell, picker=True, entry=True)
+    send_input(session.seat, [(1, KEYS["q"], value) for value in (1, 0)])
+    restored = focused(session, panel, shell, "org.quickshell", 1)
+    require(restored["id"] == original["id"], "Closing Files lost the original window")
+    print("PASS Pond launched nnn, opened an installed file in Mg and returned to Bash", flush=True)
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, search):
     names = available(bash)
-    expected = ("foot", "mg", "weston-simple-shm")
-    if not search:
-        expected += ("weston-simple-egl",)
+    expected = ("foot", "mg", "nnn", "weston-simple-shm") if search else (
+        "foot", "mg", "weston-simple-shm", "weston-simple-egl")
     require(names == expected, "Incomplete application menu")
     with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
             daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
@@ -74,10 +106,16 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, sea
             bash_prompt(stream, shell, qs)
             if search:
                 search_menu(session, stream, qs, shell, original, len(names))
-                stream = captures(frames, niri, fresh=True, latest=True)
-                bash_prompt(stream, shell, qs, empty=background)
-                click(session, 48, 16)
-                search_rows(session, stream, len(names), 0)
+
+                def reopen():
+                    updated = captures(frames, niri, fresh=True, latest=True)
+                    bash_prompt(updated, shell, qs, empty=background)
+                    click(session, 48, 16)
+                    search_rows(session, updated, len(names), 0)
+                    return updated
+
+                files(session, reopen(), qs, shell, original)
+                stream = reopen()
                 type_line(session.seat, "edit mg")
             else:
                 open_menu(session, stream, len(names))

@@ -62,15 +62,16 @@ def closed(session, stream):
 def exercise(session, stream, client):
     client.settimeout(45)
     with client.makefile("rb") as requests:
-        open_menu(session, stream, 4)
+        open_menu(session, stream, 5)
         send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
         closed(session, stream)
-        open_menu(session, stream, 4)
-        choose(session, 3)
-        require(requests.readline(128) == b"weston-simple-egl\n", "Unexpected application request by mouse")
-        closed(session, stream)
-        open_menu(session, stream, 4)
+        for index, expected in ((4, b"weston-simple-egl\n"), (2, b"nnn\n")):
+            open_menu(session, stream, 5)
+            choose(session, index)
+            require(requests.readline(128) == expected, "Unexpected application request by mouse")
+            closed(session, stream)
+        open_menu(session, stream, 5)
         send_input(session.seat, ((1, 108, 1), (1, 108, 0), (1, 28, 1), (1, 28, 0)))
         require(requests.readline(128) == b"mg\n", "Unexpected application request by keyboard")
         closed(session, stream)
-    print("PASS Pond app menu dismissed on Escape and selected two apps by mouse and keyboard", flush=True)
+    print("PASS Pond app menu dismissed on Escape and selected three apps by mouse and keyboard", flush=True)

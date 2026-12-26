@@ -554,6 +554,7 @@ arm-quickshell-egl: arm-winit
 	$(CC) $(A64FLAGS) -c build/qt-egl.s -o build/qt-egl.o
 	$(filter-out -static,$(ARM_CC)) -Wstrict-prototypes -Wformat=2 $(QT_EGL_CLIENT) $(ARM_KERNEL) $$(tail -1 build/qt-egl-plan.log) -ldl -o build/qs-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux $(WINIT_RUN) build/winit build/qs-egl
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/pond_map.py $(WINIT_RUN) build/winit build/qs-egl build/weston-client
 mac-quickshell-egl: mac-winit
 	test -n "$$POND_SOURCE"
 	python3 -B loader/qt_egl.py --pond "$$POND_SOURCE"
@@ -563,6 +564,7 @@ mac-quickshell-egl: mac-winit
 	$(MAC_CC) -c build/qt-egl.s -o build/qt-egl.o
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_CLIENT) gpu/metal.m build/kernel.s -framework Foundation -framework IOSurface -framework Metal -o build/qs-egl
 	python3 -B tests/qt_egl.py metal build/winit build/qs-egl
+	python3 -B tests/pond_map.py build/winit build/qs-egl build/weston-client
 
 .PHONY: arm-quickshell-egl-root mac-quickshell-egl-root
 arm-quickshell-egl-root: arm-quickshell-egl arm-winit-root arm-desktop-root
@@ -682,8 +684,10 @@ mac-wayland-commands: mac-workstation
 	python3 -B tests/image_viewer.py build/desktop-roots/btrfs-split.img build/root-winit build/desktop-root build/dbus-daemon
 arm-foot: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_files.py build/desktop-roots/ext4.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
 mac-foot: mac-workstation
 	python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
+	python3 -B tests/desktop_files.py build/desktop-roots/ext4.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 .PHONY: arm-egl-commands mac-egl-commands
 EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/events.c macos/client_egl.c wayland/egl.c
 SELECTED_COMMANDS ?= cat mg seq sort wc weston-simple-egl weston-simple-shm
