@@ -43,6 +43,13 @@ static struct {
     long uid, gid;
 } account;
 
+#ifdef LINXNU_SESSION_RW
+static struct {
+    long uid, gid;
+    slot type, root_id, home_id, inode;
+} checked;
+#endif
+
 int session_user(const char *name) {
     if (!session_name(name) || !strcmp(name, "root")) return -1;
     account.name = name;
@@ -426,9 +433,25 @@ static long executable(const char *path) {
     return index;
 }
 
+static int protected_source(long fd) {
+    enum { FSTATFS = 44, READONLY = 1 };
+    slot filesystem[16] = {0};
+    if (call(FSTATFS, fd, (long)filesystem, 0, 0, 0)) return 0;
+#ifdef LINXNU_SESSION_RW
+    if (checked.uid) {
+        enum { FSTAT = 80, FACCESSAT2 = 439, EMPTY_PATH = 0x1000 };
+        unsigned info[32] = {0};
+        return filesystem[0] == checked.type && filesystem[7] == checked.root_id &&
+               !call(FSTAT, fd, (long)info, 0, 0, 0) && info[6] != checked.uid &&
+               call(FACCESSAT2, fd, (long)"", 2, EMPTY_PATH, 0) == -13;
+    }
+#endif
+    return filesystem[10] & READONLY;
+}
+
 static long measured_source(const struct source *source, const char *name, struct script_command *command) {
-    enum { FSTATFS = 44, OPENAT2 = 437, NONBLOCK = 04000, NOFOLLOW = 0400000,
-           NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, READONLY = 1 };
+    enum { OPENAT2 = 437, NONBLOCK = 04000, NOFOLLOW = 0400000,
+           NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4 };
     const unsigned char *hashes = source_hashes(source);
     if (!hashes) return -8;
     slot how[] = {NONBLOCK | NOFOLLOW, 0, NO_XDEV | NO_MAGICLINKS};
@@ -436,9 +459,9 @@ static long measured_source(const struct source *source, const char *name, struc
     long fd = call(OPENAT2, CWD, (long)name, (long)how, sizeof how, 0);
     if (fd < 0) return fd;
     static struct packet sums;
-    slot bytes = 0, filesystem[16] = {0};
+    slot bytes = 0;
     sums.arg[1] = source->size;
-    int ok = !call(FSTATFS, fd, (long)filesystem, 0, 0, 0) && (filesystem[10] & READONLY) &&
+    int ok = protected_source(fd) &&
              file_length((int)fd, command != NULL) == (long)source->size && !file_digests((int)fd, &sums, &bytes) &&
              bytes == session_hash_bytes(source->size) && !memcmp(sums.bytes, hashes, bytes);
     if (ok && command) {
@@ -979,7 +1002,7 @@ static int read_only(const char *path, long flags) {
     return call(MOUNT, 0, (long)path, 0, BIND | REMOUNT | READ_ONLY | flags, 0) != 0;
 }
 
-#if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_PERSISTENCE)
+#if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_TEST_HOME)
 static int directory_mounts(void) {
     enum { LIMIT = 65536 };
     long source = open_linux(CWD, "/run/proc/self/mountinfo", 0, 0);
@@ -1031,7 +1054,7 @@ static int proc_files(struct runtime *fs) {
         call(MOUNT, (long)"proc", (long)source, (long)"proc", SAFE | NO_DEV | READ_ONLY, 0))
         return -1;
     int status = 0;
-#if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_PERSISTENCE)
+#if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_TEST_HOME)
     status = directory_mounts();
 #endif
     for (unsigned i = 0; i < sizeof paths / sizeof *paths; i++) {
@@ -1144,7 +1167,7 @@ static long open_home(slot flags, int *split) {
     return -1;
 }
 
-#ifdef LINXNU_PERSISTENCE
+#ifdef LINXNU_TEST_HOME
 static int prepare_test_home(struct runtime *fs) {
     if (strcmp(account.name, "linxnu") || account.uid != 1100 || account.gid != 1101) return -1;
     int split;
@@ -1164,6 +1187,39 @@ static int prepare_test_home(struct runtime *fs) {
     return close_linux(fd) || rc || memcmp(stat, bound, 16) || (bound[4] & 07777) != 0700 ||
            bound[6] != account.uid || bound[7] != account.gid;
 }
+#elif defined(LINXNU_SESSION_RW)
+int session_approve_mount(void) {
+    if (!account.uid || !account.gid || checked.uid || !checked.type || watches ||
+        single(GETEUID, 0) || single(177, 0)) return -1;
+    checked.uid = account.uid;
+    checked.gid = account.gid;
+    account.uid = account.gid = 0;
+    memset(verified, 0, sizeof verified);
+    return 0;
+}
+
+static int check_account_mounts(long home) {
+    enum { STATFS = 43, FSTATFS = 44, FACCESSAT = 48, FSTAT = 80, CAPGET = 90 };
+    unsigned header[] = {0x20080522, 0}, capabilities[6] = {0}, info[32] = {0};
+    slot root[16] = {0}, personal[16] = {0}, inode;
+    slot mask = NO_SUID | NO_DEV | NO_EXEC | READ_ONLY;
+    slot required = checked.uid ? mask & ~(slot)READ_ONLY : mask;
+    if (call(CAPGET, (long)header, (long)capabilities, 0, 0, 0) || capabilities[0] || capabilities[3] ||
+        call(FSTAT, home, (long)info, 0, 0, 0) || info[6] != account.uid || (info[4] & 0700) != 0700 ||
+        call(FACCESSAT, home, (long)".", checked.uid ? 7 : 5, 0, 0) ||
+        call(STATFS, (long)"/", (long)root, 0, 0, 0) || call(FSTATFS, home, (long)personal, 0, 0, 0) ||
+        (root[0] != 0xef53 && root[0] != 0x9123683e) || personal[0] != root[0] ||
+        (root[10] & mask) != required || (personal[10] & mask) != required) return -1;
+    memcpy(&inode, info + 2, sizeof inode);
+    if (checked.uid)
+        return checked.uid != account.uid || checked.gid != account.gid || checked.type != root[0] ||
+               checked.root_id != root[7] || checked.home_id != personal[7] || checked.inode != inode;
+    checked.type = root[0];
+    checked.root_id = root[7];
+    checked.home_id = personal[7];
+    checked.inode = inode;
+    return 0;
+}
 #endif
 
 static int enter_account(void) {
@@ -1173,13 +1229,19 @@ static int enter_account(void) {
         call(SETRESUID, uid, uid, 0, 0, 0) || single(158, 0) ||
         single(174, 0) != uid || single(175, 0) != uid ||
         single(176, 0) != gid || single(177, 0) != gid) return -1;
-#ifdef LINXNU_PERSISTENCE
+#ifdef LINXNU_TEST_HOME
     long home = open_home(0, NULL);
 #else
     long home = open_home(NO_XDEV, NULL);
 #endif
     if (home < 0) return -1;
-#ifndef LINXNU_PERSISTENCE
+#ifdef LINXNU_SESSION_RW
+    if (check_account_mounts(home)) {
+        fputs("Linux account or mount verification failed\n", stderr);
+        close_linux(home);
+        return -1;
+    }
+#elif !defined(LINXNU_PERSISTENCE)
     enum { FSTATFS = 44, READONLY = 1 };
     slot filesystem[16] = {0};
     if (call(FSTATFS, home, (long)filesystem, 0, 0, 0) || !(filesystem[10] & READONLY)) {
@@ -1238,6 +1300,12 @@ static int session_config(struct runtime *fs) {
 #endif
 
 static int runtime_session(int (*child)(int), const int *channels) {
+#if defined(LINXNU_SESSION_USER) && defined(LINXNU_PERSISTENCE)
+    if (!channels || !account.name) return -1;
+#endif
+#ifndef LINXNU_SESSION_RW
+    if (verify_root()) return -1;
+#endif
     struct runtime fs = {0};
     int result = -1;
     long mask = single(UMASK, 0);
@@ -1251,11 +1319,14 @@ static int runtime_session(int (*child)(int), const int *channels) {
     if (!status && channels) status = session_config(&fs);
 #endif
 #ifdef LINXNU_SESSION_USER
-#ifdef LINXNU_PERSISTENCE
-    if (!status && (!channels || !account.name || prepare_test_home(&fs))) status = -1;
+#ifdef LINXNU_TEST_HOME
+    if (!status && prepare_test_home(&fs)) status = -1;
 #endif
     int enter = !status && channels && account.name;
     if (enter) status = enter_account();
+#endif
+#ifdef LINXNU_SESSION_RW
+    if (!status && verify_root()) status = -1;
 #endif
     if (single(UMASK, mask) >= 0 && !status) result = serve_processes(child, channels);
 #ifdef LINXNU_SESSION_USER
@@ -1283,7 +1354,7 @@ int session_server(syscall_fn service, int (*child)(int), const int *channels) {
     if (saved < 0) return -1;
     int result = -1;
     if (!single(51, (long)".")) {
-        if (!single(49, (long)"/") && !verify_root()) result = runtime_session(child, channels);
+        if (!single(49, (long)"/")) result = runtime_session(child, channels);
         if (single(50, saved) || single(51, (long)".") || single(49, (long)"/")) result = -1;
     }
     if (close_linux(saved)) result = -1;

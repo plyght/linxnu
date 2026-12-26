@@ -60,9 +60,7 @@ static int valid_primary(const unsigned char *primary, unsigned long bytes) {
     if ((sector != 4096 && sector != 16384) || bytes % sector ||
         le(primary + ROOT, 8) % sector || le(primary + CHUNK_ROOT, 8) % sector) return 0;
     optional |= DEFAULT_SUBVOL;
-#ifndef LINXNU_WRITE_TEST
     compat_ro &= ~(unsigned long)BLOCK_GROUP_TREE;
-#endif
 #else
     if (sector != 4096) return 0;
 #endif

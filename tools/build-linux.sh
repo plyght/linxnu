@@ -33,6 +33,7 @@ if [ "${4:-}" = storage ] || [ "${4:-}" = durability ] || [ "$geometry" = 16k ];
     fi
     scripts/config -e BLOCK -e BLK_DEV -d BLK_DEV_RAM -e EXT4_FS -d XFS_FS -e BTRFS_FS -d VFAT_FS \
         -d VIRTIO_BLK -d BLK_DEV_NVME
+    if [ "$geometry" = 16k ]; then scripts/config -e EXT4_FS_POSIX_ACL -e BTRFS_FS_POSIX_ACL; fi
 fi
 make olddefconfig
 make -j"${JOBS:-4}" "${driver[@]}" all

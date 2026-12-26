@@ -1,7 +1,9 @@
 import argparse
 import contextlib
+import hashlib
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -18,11 +20,12 @@ from storage import partition_id, snapshot
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 RELEASED = b"PASS selected child read-only, claim released\n"
+WRITABLE_RELEASED = b"PASS selected child read-write, flushed, closed and claim released\n"
+PREPARED = b"PASS Linux read-only preflight complete\n"
 TARGETS = ("bash", "niri", "quickshell", "foot")
 
 
-@contextlib.contextmanager
-def selected(uid, *, authorize=False):
+def select_child(uid):
     require(sys.platform == "darwin" and unprivileged(), "Expected an unprivileged macOS process")
     selection = snapshot(uid)
     selection_bytes(selection)
@@ -30,14 +33,38 @@ def selected(uid, *, authorize=False):
     path = Path("/dev", selection[2])
     node = path.lstat()
     require(stat.S_ISBLK(node.st_mode), "Missing partition device")
-    with open_partition(selection, node, authorize) as fd:
+    return selection, node
+
+
+def recheck(selection, node):
+    final = Path("/dev", selection[2]).lstat()
+    require(os.path.samestat(node, final) and node.st_rdev == final.st_rdev and
+            snapshot(selection[0]) == selection, "Partition changed during session")
+
+
+@contextlib.contextmanager
+def opened(selection, node, authorize, *, writable=False):
+    with open_partition(selection, node, authorize, writable=writable) as fd:
         current = os.fstat(fd)
         require(stat.S_ISBLK(current.st_mode) and os.path.samestat(node, current) and
-                node.st_rdev == current.st_rdev and snapshot(uid) == selection, "Partition changed on open")
+                node.st_rdev == current.st_rdev, "Partition changed on open")
+        recheck(selection, node)
+        yield fd
+
+
+@contextlib.contextmanager
+def selected(uid, *, authorize=False):
+    selection, node = select_child(uid)
+    with opened(selection, node, authorize) as fd:
         yield fd, selection
-        final = path.lstat()
-        require(os.path.samestat(node, final) and node.st_rdev == final.st_rdev and
-                snapshot(uid) == selection, "Partition changed during inspection")
+        recheck(selection, node)
+
+
+@contextlib.contextmanager
+def writable_handles(selection, node, *, authorize):
+    with opened(selection, node, authorize, writable=True) as fd, media_handles(
+            fd, selection, writable=True) as handles:
+        yield handles
 
 
 def summary(files):
@@ -79,6 +106,52 @@ def inspect(uid, *, authorize=False):
 
 class DesktopMismatch(ValueError):
     pass
+
+
+class MountError(RuntimeError):
+    pass
+
+
+class MountRecord:
+    def __init__(self, uid, directory):
+        self.path = directory / (hashlib.sha256(uid.bytes).hexdigest() + ".active")
+        self.original = None
+        if os.path.lexists(self.path):
+            raise MountError("A previous writable mount is active or did not close cleanly. "
+                             "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
+
+    def start(self):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = self.path.parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise MountError("Expected a private mount status directory.")
+        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        try:
+            self.original = os.fstat(fd)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def finish(self):
+        if not self.original or not os.path.samestat(self.path.lstat(), self.original):
+            raise MountError("The mount status changed. Check the filesystem offline.")
+        self.path.unlink()
+        self.original = None
+
+
+@contextlib.contextmanager
+def session_signals():
+    def interrupt(number, frame):
+        raise KeyboardInterrupt
+
+    previous = {}
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous[number] = signal.signal(number, interrupt)
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def check_commands(root):
@@ -129,7 +202,69 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
         yield root
 
 
+@contextlib.contextmanager
+def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=False, service=None,
+                  compositor=None, panel=None):
+    def verify(probe):
+        commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot)
+        report.update(commands)
+        record.start()
+
+    if service is None:
+        service = [BUILD / "media-rw"]
+    if compositor is None:
+        compositor = [BUILD / "root-winit"]
+    if panel is None:
+        panel = [BUILD / ("root-qs-egl" if egl else "root-qs")]
+    with root_service(service, source, cwd, errors, user=user, preflight=verify) as root:
+        yield root
+
+
+def completed_mount(errors):
+    log = os.pread(errors.fileno(), 1 << 20, 0)
+    return (log.count(PREPARED) == log.count(WRITABLE_RELEASED) == 1 and
+            log.index(PREPARED) < log.index(WRITABLE_RELEASED) and
+            re.search(rb"^PASS (ext4|btrfs) unmounted, \d+ writes, [1-9]\d* syncs$", log, re.MULTILINE))
+
+
+def run_desktop(root, args, cwd, report):
+    with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, foot=args.foot,
+                             egl=args.qt_egl, app_egl=args.app_egl, sidebar=args.pond_sidebar,
+                             show_apps=True, verified=report, identity=session_owner(root, args.user)) as state:
+        run_window(state)
+
+
+def writable_desktop(uid, args):
+    record = MountRecord(uid, Path.home() / "Library/Application Support/linxnu/mounts")
+    selection, node = select_child(uid)
+    report = {}
+    with session_signals(), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+        try:
+            handles = writable_handles(selection, node, authorize=True)
+            with writable_root(handles, cwd, errors, args.user, report, record,
+                               egl=args.qt_egl or args.pond_sidebar, foot=args.foot) as root:
+                print("Linux mounted read/write. Changes go to the selected partition.", file=sys.stderr)
+                run_desktop(root, args, cwd, report)
+        except (DesktopMismatch, MountError, PermissionError):
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            if not record.original:
+                raise MountError("The device, filesystem, Linux account or desktop check failed before "
+                                 "the writable mount. The partition was not written.") from error
+            raise
+        finally:
+            if record.original:
+                if not completed_mount(errors):
+                    raise MountError("Clean shutdown could not be confirmed. Changes may already be on disk. "
+                                     "Check the filesystem offline before reuse.")
+                recheck(selection, node)
+                record.finish()
+    return ["Linux unmounted. The partition was flushed, closed and released."]
+
+
 def desktop(uid, args):
+    if args.read_write:
+        return writable_desktop(uid, args)
     report = {}
     with selected(uid, authorize=args.authorize_read) as (fd, selection), tempfile.TemporaryDirectory() as cwd, \
             tempfile.TemporaryFile() as errors:
@@ -137,10 +272,7 @@ def desktop(uid, args):
             with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
                               foot=args.foot, report=report, user=args.user) as root:
                 if args.desktop:
-                    with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, foot=args.foot,
-                                             egl=args.qt_egl, app_egl=args.app_egl, sidebar=args.pond_sidebar,
-                                             show_apps=True, verified=report, identity=session_owner(root, args.user)) as state:
-                        run_window(state)
+                    run_desktop(root, args, cwd, report)
         except DesktopMismatch:
             raise
         except (OSError, RuntimeError, ValueError) as error:
@@ -170,7 +302,8 @@ def report_lines(report, *, account=False):
 
 def check_tools(args):
     programs = ["media-inspect"] if args.inspect else [
-        "media-root", "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
+        "media-rw" if args.read_write else "media-root",
+        "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
     if args.desktop:
         programs.extend(["dbus-daemon", "desktop-egl" if args.app_egl else "desktop-root"])
     for name in programs:
@@ -184,9 +317,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect", action="store_true", help="Resolve dependencies without starting programs")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
-    mode.add_argument("--desktop", action="store_true", help="Start a matching trusted read-only desktop")
-    parser.add_argument("--authorize-read", action="store_true",
+    mode.add_argument("--desktop", action="store_true", help="Start a matching trusted desktop, read-only by default")
+    access = parser.add_mutually_exclusive_group()
+    access.add_argument("--authorize-read", action="store_true",
                         help="Ask macOS for read-only access to the selected Linux partition")
+    access.add_argument("--read-write", action="store_true",
+                        help="Mount the partition read/write for this desktop. Requests macOS access if needed.")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--foot", action="store_true")
     parser.add_argument("--app-egl", action="store_true")
@@ -194,7 +330,7 @@ def main():
     parser.add_argument("--metal-buffers", action="store_true",
                         help="Require Metal transfers for Quickshell and installed GLES apps before opening the partition")
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
-    parser.add_argument("--user", help="Check or use the specified regular Linux account and its read-only home")
+    parser.add_argument("--user", help="Check or use the specified regular Linux account and home")
     args = parser.parse_args()
     if (not args.desktop and (args.window or args.app_egl or args.metal_buffers)) or (
             args.inspect and (args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
@@ -202,29 +338,40 @@ def main():
                      "Use account, panel and terminal options to check or start a desktop.")
     if args.user is not None and (args.user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", args.user)):
         parser.error("Expected a non-root Linux username")
+    if args.read_write and not (args.desktop and args.user):
+        parser.error("--read-write requires --desktop and --user NAME")
     if args.metal_buffers:
         if not unprivileged():
             parser.error("Metal preflight requires an unprivileged process.")
         args.qt_egl = args.app_egl = True
     try:
-        if args.authorize_read and not interactive():
-            parser.error("--authorize-read requires a foreground macOS terminal and a regular user account.")
+        if (args.authorize_read or args.read_write) and not interactive():
+            parser.error("Partition authorization requires a foreground macOS terminal and a regular user account.")
         with metal_buffers(args.metal_buffers):
             check_tools(args)
-            if args.authorize_read:
+            if args.read_write:
+                print("Experimental read/write mount. macOS may ask for access. Use only a backed-up partition "
+                      "after a full Linux shutdown, with no hibernation or other disk tools running. "
+                      "Enter the Linux PARTUUID to continue or press Ctrl+C to stop.", file=sys.stderr)
+            elif args.authorize_read:
                 print("Enter the Linux partition UUID. macOS may request approval for read-only access.", file=sys.stderr)
             uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
             result = inspect(uid, authorize=args.authorize_read) if args.inspect else desktop(uid, args)
-    except (DesktopMismatch, MetalUnavailable) as reason:
+    except (DesktopMismatch, MetalUnavailable, MountError) as reason:
         print(reason, file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("Partition session interrupted.", file=sys.stderr)
+        return 130
     except PermissionError:
-        print("Read access denied or unavailable. Operation stopped.", file=sys.stderr)
+        print("Partition access denied or unavailable. Operation stopped.", file=sys.stderr)
         return 1
     except Exception:
         print("Partition access, file verification or session failed. No results accepted.", file=sys.stderr)
         return 1
-    print(*result, "The read-only operation finished and the claim was released.", sep="\n")
+    if not args.read_write:
+        result.append("The read-only operation finished and the claim was released.")
+    print(*result, sep="\n")
     return 0
 
 

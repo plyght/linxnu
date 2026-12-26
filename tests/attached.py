@@ -33,7 +33,8 @@ def diagnostic(exc):
     while trace:
         code = trace.tb_frame.f_code
         if os.path.basename(code.co_filename) in ("attached.py", "claims.py", "session.py", "partition_reader.py",
-                                                 "shared_root.py", "volumes.py") and code.co_name.isidentifier():
+                                                 "shared_root.py", "volumes.py", "partition_mount.py",
+                                                 "access.py", "media.py") and code.co_name.isidentifier():
             function, line = code.co_name, trace.tb_lineno
         trace = trace.tb_next
     return f"type={name} errno={number} function={function} line={line}"
@@ -67,7 +68,7 @@ def attachment(report, path):
     return matches[0]
 
 
-def cleanup_parent(receipt, report, path):
+def cleanup_parent(receipt, report, path, *, writable=False):
     def whole(record):
         rows = record.get("system-entities")
         require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows),
@@ -78,15 +79,15 @@ def cleanup_parent(receipt, report, path):
         return parents[0]
     parent = whole(receipt)
     current = attachment(report, path)
-    require(verify(current, report, path)[0] == parent, "Attachment changed before detach")
+    require(verify(current, report, path, writable=writable)[0] == parent, "Attachment changed before detach")
     return parent
 
 
-def verify(receipt, report, path):
+def verify(receipt, report, path, *, writable=False):
     image = attachment(report, path)
     require(image.get("shadow-path", "") in ("", "<none>") and
-            all(image.get(k, False) is False for k in ("writeable", "writable")),
-            "Unexpected writable or shadow image")
+            all(image[k] is writable for k in ("writeable", "writable") if k in image),
+            "Unexpected attachment mode or shadow image")
     pair = entities(receipt)
     require(entities(image) == pair, "Image attachment changed")
     return pair
@@ -118,12 +119,12 @@ def block_node(name):
         os.close(fd)
 
 
-def detach_image(receipt, path, original):
+def detach_image(receipt, path, original, *, writable=False):
     for attempt, delay in enumerate((0, 0.25, 0.5, 1, 2, 4), 1):
         if delay:
             time.sleep(delay)
         require(os.path.samestat(original, path.lstat()), "Test image changed before detach")
-        parent = cleanup_parent(receipt, hdiutil("info", "-plist"), path)
+        parent = cleanup_parent(receipt, hdiutil("info", "-plist"), path, writable=writable)
         status = hdiutil("detach", parent)
         if not status:
             return
@@ -132,25 +133,37 @@ def detach_image(receipt, path, original):
 
 
 @contextlib.contextmanager
-def attached(path, *, direct=False):
+def device_pair(path, *, writable=False):
     original = path.lstat()
     require(stat.S_ISREG(original.st_mode), "Expected a regular test image")
-    receipt = hdiutil("attach", "-readonly", "-nomount", "-plist",
+    mode = "readwrite" if writable else "readonly"
+    if writable:
+        require(original.st_nlink == 1 and original.st_uid == os.geteuid() and
+                stat.S_IMODE(original.st_mode) == 0o600, "Expected a private, disposable GPT image")
+    receipt = hdiutil("attach", "-" + mode, "-nomount", "-plist",
                       "-imagekey", "diskimage-class=CRawDiskImage",
-                      "-drivekey", "linxnu-image-test=readonly", str(path))
+                      "-drivekey", "linxnu-image-test=" + mode, str(path))
     try:
-        parent, child = verify(receipt, hdiutil("info", "-plist"), path)
+        yield verify(receipt, hdiutil("info", "-plist"), path, writable=writable)
+    finally:
+        detach_image(receipt, path, original, writable=writable)
+
+
+@contextlib.contextmanager
+def attached(path, *, direct=False):
+    with device_pair(path) as (parent, child):
         with block_node(child) as fd, contextlib.ExitStack() as stack:
             nodes = Path(parent).name, Path(child).name, fd
             if direct:
                 whole = stack.enter_context(block_node(parent))
                 nodes += (stack.enter_context(os.fdopen(whole, "rb", buffering=0, closefd=False)),)
-            verify(receipt, hdiutil("info", "-plist"), path)
+            def check_pair():
+                report = hdiutil("info", "-plist")
+                require(verify(attachment(report, path), report, path) == (parent, child), "Test device changed")
+            check_pair()
             yield nodes
             if direct:
-                verify(receipt, hdiutil("info", "-plist"), path)
-    finally:
-        detach_image(receipt, path, original)
+                check_pair()
 
 
 @contextlib.contextmanager

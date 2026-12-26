@@ -119,7 +119,7 @@ def selection_record(image, selection, *, direct=False):
 def client_env():
     env = os.environ.copy()
     for key in ("LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT", "LINXNU_DURABILITY",
-                "LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"):
+                "LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION", "LINXNU_MEDIA_ACCESS"):
         env.pop(key, None)
     return env
 
@@ -184,13 +184,23 @@ def selection_channel(payload):
         os.close(reader)
 
 
+def media_descriptor(fd, writable):
+    if type(fd) is not int or fd < 3 or not stat.S_ISBLK(os.fstat(fd).st_mode):
+        return False
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    if writable:
+        return flags & (os.O_ACCMODE | os.O_APPEND | os.O_SYNC) == os.O_RDWR | os.O_SYNC
+    return flags & (os.O_ACCMODE | os.O_APPEND) == os.O_RDONLY
+
+
 @contextlib.contextmanager
-def media_handles(fd, selection):
-    if (type(fd) is not int or fd < 3 or not stat.S_ISBLK(os.fstat(fd).st_mode) or
-            fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_ACCMODE | os.O_APPEND) != os.O_RDONLY):
-        raise ValueError("Expected a read-only partition")
+def media_handles(fd, selection, *, writable=False):
+    if not media_descriptor(fd, writable):
+        raise ValueError("Unexpected partition access mode")
     with selection_channel(selection_bytes(selection)) as reader:
         env = dict(client_env(), LINXNU_MEDIA_FD=str(fd), LINXNU_MEDIA_SELECTION=str(reader))
+        if writable:
+            env["LINXNU_MEDIA_ACCESS"] = "read-write"
         yield [fd, reader], env
 
 
@@ -224,10 +234,10 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
     return root_service(command, handles, cwd, errors, user=user)
 
 
-def account_source(handles, env):
+def account_source(handles, env, *, writable=False):
     if len(handles) == 1:
         return (env.get("LINXNU_SAMPLE_FD") == str(handles[0]) and
-                {"LINXNU_SAMPLE_GPT", "LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(env) and
+                {"LINXNU_SAMPLE_GPT", "LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION", "LINXNU_MEDIA_ACCESS"}.isdisjoint(env) and
                 stat.S_ISREG(os.fstat(handles[0]).st_mode))
     if len(handles) != 2 or sys.platform != "darwin":
         return False
@@ -235,35 +245,64 @@ def account_source(handles, env):
     return (device >= 3 and selection >= 3 and device != selection and
             {"LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT", "LINXNU_DURABILITY"}.isdisjoint(env) and
             env.get("LINXNU_MEDIA_FD") == str(device) and env.get("LINXNU_MEDIA_SELECTION") == str(selection) and
-            stat.S_ISBLK(os.fstat(device).st_mode) and stat.S_ISFIFO(os.fstat(selection).st_mode) and
-            fcntl.fcntl(device, fcntl.F_GETFL) & (os.O_ACCMODE | os.O_APPEND) == os.O_RDONLY and
+            env.get("LINXNU_MEDIA_ACCESS") == ("read-write" if writable else None) and
+            media_descriptor(device, writable) and stat.S_ISFIFO(os.fstat(selection).st_mode) and
             fcntl.fcntl(selection, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY)
 
 
+def root_channels(clients, services):
+    channels, fds = [], []
+    for _ in SharedRoot._fields:
+        client, service = socket.socketpair()
+        channels.append(clients.enter_context(client))
+        fds.append(services.enter_context(service).fileno())
+    return SharedRoot(*channels), fds
+
+
 @contextlib.contextmanager
-def root_service(command, source, cwd, errors, *, user=None):
-    with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
-        channels = []
-        fds = []
-        for _ in SharedRoot._fields:
-            client, service = socket.socketpair()
-            channels.append(clients.enter_context(client))
-            fds.append(services.enter_context(service).fileno())
-        args = [*command, "--root-service", *map(str, fds)]
+def root_service(command, source, cwd, errors, *, user=None, preflight=None):
+    with contextlib.ExitStack() as clients, contextlib.ExitStack() as services, contextlib.ExitStack() as checks:
+        root, fds = root_channels(clients, services)
+        args = list(command)
+        if preflight is not None:
+            if not user or not callable(preflight):
+                raise ValueError("A writable mount requires an account and desktop check")
+            probe, probe_fds = root_channels(checks, services)
+            control, remote = socket.socketpair()
+            clients.enter_context(control)
+            probe_fds.append(services.enter_context(remote).fileno())
+            args.extend(("--preflight", *map(str, probe_fds)))
+        args.extend(("--root-service", *map(str, fds)))
+        if preflight is not None:
+            fds.extend(probe_fds)
         handles, env = services.enter_context(source)
         if user is not None:
             if (not isinstance(user, str) or user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", user) or
-                    not account_source(handles, env)):
-                raise ValueError("Expected a regular image or a read-only media selection and a non-root Linux username")
+                    not account_source(handles, env, writable=preflight is not None)):
+                raise ValueError("Expected a matching Linux filesystem and non-root account")
             args.extend(("--user", user))
-        with launch(args, cwd=cwd, pass_fds=[*handles, *fds], env=env,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
-            services.close()
+        elif "LINXNU_MEDIA_ACCESS" in env:
+            raise ValueError("Missing Linux account")
+        start = launch if preflight is None else subprocess.Popen
+        with start(args, cwd=cwd, pass_fds=[*handles, *fds], env=env, start_new_session=preflight is not None,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
             try:
-                yield SharedRoot(*channels)
+                services.close()
+                if preflight is not None:
+                    identity = session_owner(probe, user)
+                    preflight(probe)
+                    checks.close()
+                    control.sendall(b"W")
+                    control.shutdown(socket.SHUT_WR)
+                    control.close()
+                    if session_owner(root, user) != identity:
+                        raise ValueError("The Linux account changed while mounting")
+                yield root
             finally:
+                checks.close()
                 clients.close()
-                if process.wait(timeout=30):
+                if process.wait(timeout=30 if preflight is None else None) and (
+                        preflight is None or sys.exc_info()[0] is None):
                     if user is not None:
                         raise ValueError(f"Linux filesystem failed for the requested account ({process.returncode})")
                     raise RuntimeError(f"Linux filesystem exited with status {process.returncode}")

@@ -10,17 +10,26 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef LINXNU_MEDIA_WRITE
+#include <sys/disk.h>
+#include <sys/ioctl.h>
+#endif
 
 typedef unsigned long word;
 
-#if defined(LINXNU_ATTACHED_TEST) && (!defined(__APPLE__) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST))
+#if defined(LINXNU_ATTACHED_TEST) && (!defined(__APPLE__) || !defined(LINXNU_ROOT) || defined(LINXNU_BLOCK_WRITES))
 #error Incompatible attached image test mode
 #endif
 #if defined(LINXNU_DIRECT_TEST) && (!defined(LINXNU_ATTACHED_TEST) || !defined(LINXNU_NIRI_ROOT))
 #error Direct reads require the attached image root service
 #endif
-#if defined(LINXNU_MEDIA_READER) && (!defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST) || defined(LINXNU_ATTACHED_TEST))
-#error Selected partition inspection requires a separate read-only root build
+#if defined(LINXNU_MEDIA_WRITE) && (!defined(__APPLE__) || !defined(LINXNU_MEDIA_READER) || \
+    !defined(LINXNU_PERSISTENCE) || !defined(LINXNU_SESSION_CONFIG) || !defined(LINXNU_NIRI_ROOT))
+#error Writable media requires the macOS desktop filesystem service
+#endif
+#if defined(LINXNU_MEDIA_READER) && (!defined(LINXNU_ROOT) || defined(LINXNU_ATTACHED_TEST) || \
+    defined(LINXNU_BLOCK_WRITES) != defined(LINXNU_MEDIA_WRITE))
+#error Invalid partition access mode
 #endif
 
 extern long linxnu_volume(void *, word, void (*)(const char *, int), unsigned long long (*)(void),
@@ -46,14 +55,30 @@ struct file {
     word parent_serial;
 #endif
 #endif
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_BLOCK_WRITES
     const struct stat *original;
     word writes;
     word synced;
 #endif
 };
 
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_BLOCK_WRITES
+#ifdef LINXNU_MEDIA_WRITE
+static int writable_child(struct file *file) {
+    struct stat info;
+    int flags = fcntl(file->fd, F_GETFL);
+    return file->identity && !file->failed && !file->offset && file->size == file->target.length &&
+           flags >= 0 && (flags & (O_ACCMODE | O_SYNC | O_APPEND | O_EVTONLY)) == (O_RDWR | O_SYNC) &&
+           !fstat(file->fd, &info) && S_ISBLK(info.st_mode) &&
+           info.st_rdev == file->original->st_rdev && info.st_ino == file->original->st_ino &&
+           info.st_dev == file->original->st_dev && linxnu_lease_live();
+}
+
+static int current_child(struct file *file) {
+    return writable_child(file) && linxnu_media_identity(file->fd, &file->target, 0) == file->identity &&
+           linxnu_lease_live();
+}
+#else
 static int disposable(const struct file *file, int mode) {
     struct stat info;
     int flags = fcntl(file->fd, F_GETFL);
@@ -64,6 +89,7 @@ static int disposable(const struct file *file, int mode) {
            !file->offset && info.st_size == (off_t)file->size &&
            lseek(file->fd, 0, SEEK_CUR) >= 0;
 }
+#endif
 
 static int write_at(void *context, word pos, const void *src, word n) {
     struct file *file = context;
@@ -72,25 +98,59 @@ static int write_at(void *context, word pos, const void *src, word n) {
 #else
     const word limit = 4096;
 #endif
-    if (!n || n > limit || pos > file->size || n > file->size - pos ||
-        !disposable(file, O_RDWR)) return -1;
+    if (!n || n > limit || pos > file->size || n > file->size - pos) return -1;
+#ifdef LINXNU_MEDIA_WRITE
+    if (!file->target.sector || (pos | n) % file->target.sector ||
+        !(file->writes ? writable_child(file) : current_child(file))) {
+        file->failed = 1;
+        return -1;
+    }
+#else
+    if (!disposable(file, O_RDWR)) return -1;
+#endif
     ssize_t rc;
     do {
         rc = pwrite(file->fd, src, n, (off_t)pos);
     } while (rc < 0 && errno == EINTR);
+#ifdef LINXNU_MEDIA_WRITE
+    if (rc < 0 || (word)rc != n || !linxnu_lease_live()) {
+        file->failed = 1;
+        return -1;
+    }
+#else
     if (rc < 0 || (word)rc != n) return -1;
+#endif
     file->writes++;
     return 0;
 }
 
 static int sync_file(void *context) {
     struct file *file = context;
+#ifdef LINXNU_MEDIA_WRITE
+    if (!current_child(file)) {
+        file->failed = 1;
+        return -1;
+    }
+#else
     if (!disposable(file, O_RDWR)) return -1;
+#endif
     int rc;
     do {
         rc = fsync(file->fd);
     } while (rc && errno == EINTR);
+#ifdef LINXNU_MEDIA_WRITE
+    if (!rc && linxnu_lease_live()) {
+        do {
+            rc = ioctl(file->fd, DKIOCSYNCHRONIZECACHE, 0);
+        } while (rc && errno == EINTR);
+    } else rc = -1;
+    if (rc || !current_child(file)) {
+        file->failed = 1;
+        return -1;
+    }
+#else
     if (rc) return -1;
+#endif
     file->synced++;
     return 0;
 }
@@ -191,6 +251,9 @@ static enum volume_format detect(struct file *file) {
     if (!root_size_valid(file->size) || memcmp(primary, boot, sizeof boot)) return VOLUME_UNKNOWN;
 #endif
     int ext4 = ext4_clean(primary + 1024, file->size);
+#ifdef LINXNU_MEDIA_WRITE
+    if (ext4 && (1024ul << primary[1024 + 0x18]) < file->target.sector) return VOLUME_UNKNOWN;
+#endif
 #ifdef LINXNU_DURABILITY
     static const unsigned char uuid[] = {
         0x11,0x11,0x11,0x11,0x22,0x22,0x43,0x33,0x84,0x44,0x55,0x55,0x55,0x55,0x55,0x55
@@ -342,8 +405,15 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     errno = 0;
     long fd = strtol(source, NULL, 10);
     if (errno || fd < 3 || fd > INT_MAX) return -1;
+#ifdef LINXNU_MEDIA_WRITE
+    const char *access = getenv("LINXNU_MEDIA_ACCESS");
+    if (!access || strcmp(access, "read-write")) return -1;
+    int mode = O_RDWR;
+#else
+    if (getenv("LINXNU_MEDIA_ACCESS")) return -1;
     int mode = O_RDONLY;
-#ifdef LINXNU_WRITE_TEST
+#endif
+#if defined(LINXNU_BLOCK_WRITES) && !defined(LINXNU_MEDIA_WRITE)
     const char *action = getenv("LINXNU_DURABILITY");
     if (!action || getenv("LINXNU_SAMPLE_GPT")) return -1;
     if (!strcmp(action, "write")) mode = O_RDWR;
@@ -353,13 +423,17 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #if defined(LINXNU_DIRECT_TEST) || defined(LINXNU_MEDIA_READER)
     if (getenv("LINXNU_DURABILITY") || fstat((int)fd, &info) || !S_ISBLK(info.st_mode)) return -1;
     int flags = fcntl((int)fd, F_GETFL);
-    if (flags < 0 || (flags & (O_ACCMODE | O_APPEND)) != O_RDONLY) return -1;
+    if (flags < 0 || (flags & (O_ACCMODE | O_APPEND)) != mode) return -1;
     struct file file = {.fd = (int)fd};
+#ifdef LINXNU_MEDIA_WRITE
+    if (fcntl(file.fd, F_SETFD, FD_CLOEXEC)) return -1;
+    file.original = &info;
+#endif
 #else
     if (fstat((int)fd, &info) || !S_ISREG(info.st_mode) || info.st_size < (1 << 20) ||
         (fcntl((int)fd, F_GETFL) & O_ACCMODE) != mode) return -1;
     struct file file = {.fd = (int)fd, .size = (word)info.st_size};
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_BLOCK_WRITES
     file.original = &info;
     if (!disposable(&file, mode)) return -1;
 #ifdef LINXNU_PERSISTENCE
@@ -369,21 +443,32 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     if (flock(file.fd, LOCK_EX | LOCK_NB)) return -1;
 #endif
     enum volume_format format = select_volume(&file) ? detect(&file) : VOLUME_UNKNOWN;
+#ifdef LINXNU_MEDIA_WRITE
+    if (format != VOLUME_UNKNOWN && sync_file(&file)) {
+        fputs("Partition flush unavailable before mount\n", stderr);
+        format = VOLUME_UNKNOWN;
+    }
+#endif
 #ifdef LINXNU_DIRECT_TEST
     word initial = file.verified;
 #endif
     long result = -1;
     if (format != VOLUME_UNKNOWN && same_file(&info, file.fd)) {
         struct volume_source volume = {.read = read_at, .context = &file, .length = file.size};
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_BLOCK_WRITES
         if (mode == O_RDWR) {
             volume.write = write_at;
             volume.sync = sync_file;
+#if defined(LINXNU_PERSISTENCE) && defined(LINXNU_SESSION_CONFIG)
+            volume.preflight = 1;
+#endif
         }
 #endif
         result = linxnu_volume(arena, bytes, output, now, &volume, format, exercise);
     }
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_MEDIA_WRITE
+    if (result > 0 && (file.synced < 2 || sync_file(&file))) result = -1;
+#elif defined(LINXNU_BLOCK_WRITES)
     if (!disposable(&file, mode) || (mode == O_RDWR && (!file.writes || file.synced < 2)))
         result = -1;
 #endif
@@ -392,6 +477,10 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     if (file.identity) {
         if (file.failed || !file.count || !linxnu_lease_live() ||
             linxnu_media_identity(file.fd, &file.target, 0) != file.identity) result = -1;
+#ifdef LINXNU_MEDIA_WRITE
+        if (close(file.fd)) result = -1;
+        file.fd = -1;
+#endif
         if (!linxnu_lease_end()) result = -1;
     } else result = -1;
 #endif
@@ -407,16 +496,21 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #ifndef LINXNU_ROOT
     if (flock(file.fd, LOCK_UN)) result = -1;
 #endif
-    if (close(file.fd)) result = -1;
+    if (file.fd >= 0 && close(file.fd)) result = -1;
     if (result > 0) {
-#ifdef LINXNU_MEDIA_READER
+#ifdef LINXNU_MEDIA_WRITE
+        fputs("PASS selected child read-write, flushed, closed and claim released\n", stderr);
+#elif defined(LINXNU_MEDIA_READER)
         fputs("PASS selected child read-only, claim released\n", stderr);
 #elif defined(LINXNU_DIRECT_TEST)
         fprintf(stderr, "PASS read-only device, %lu direct partition reads\n", file.verified - initial);
 #elif defined(LINXNU_ATTACHED_TEST)
         fprintf(stderr, "PASS read-only attached image, %lu verified partition reads\n", file.verified);
 #endif
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_MEDIA_WRITE
+        fprintf(stderr, "PASS %s unmounted, %lu writes, %lu syncs\n",
+                format == VOLUME_EXT4 ? "ext4" : "btrfs", file.writes, file.synced);
+#elif defined(LINXNU_BLOCK_WRITES)
         fprintf(stderr, "PASS %s %s, %lu writes, %lu syncs\n",
                 format == VOLUME_EXT4 ? "ext4" : "btrfs", action, file.writes, file.synced);
 #else

@@ -57,7 +57,7 @@ a stable diskutil schema or confirm how the current OS reports Linux slices.
 The tests use only synthetic XML and binary plists. Missing required keys
 block discovery.
 
-The separate [reader](../loader/media.py) is experimental. For a trusted,
+The [partition launcher](../loader/media.py) defaults to read-only access. For a trusted,
 cleanly shut down Linux installation, `python3 -B loader/media.py --inspect`
 accepts one GPT partition UUID on standard input. It requires the
 `mac-media-inspect` build and an unprivileged macOS account. By default
@@ -205,8 +205,8 @@ For the optional Metal path, also build `make mac-metal-buffers POND_SOURCE=buil
 Add `--metal-buffers` to `--desktop` to select both GLES builds and require
 Metal transfers. Before reading the partition ID, the launcher verifies
 the local signatures and checks Metal support in Niri, Quickshell and the
-graphics command runner. A failed check stops the launch. The partition
-stays read-only and the same installed file checks apply. Programs run as
+graphics command runner. A failed check stops the launch. The same
+installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
 
 The two graphical clients see a private, read-only copy of the project's
@@ -217,3 +217,82 @@ write-back or partition import. The [configuration test](../tests/session_config
 uses `make arm-config-variants POND_SOURCE=build/pond` on a Linux development
 host with the cached packages, e2fsprogs and btrfs-progs 6.14. It checks a
 root missing the project settings and another with different installed settings.
+
+**Experimental read/write mount**
+
+Use only a disposable development installation with a verified backup.
+The internal SSD path, system authorization on that hardware, power loss,
+forced termination and sleep during writes remain unverified. Leave macOS
+boot policy and device permissions unchanged. Linux must have shut down
+fully. A hibernation image on another partition cannot be detected here.
+Do not run other disk tools or mount the filesystem elsewhere during use.
+
+Build the writable library with `make linux-persistence` followed by
+`make build/persistence.s` on Linux. Place that assembly alongside
+`build/root.s` and the matching desktop inputs on the Mac. Build
+`make mac-workstation mac-media-rw POND_SOURCE=build/pond`. In a foreground
+terminal as a regular Mac user, the experimental launch command is
+`python3 -B loader/media.py --desktop --user NAME --read-write`.
+Enter the partition UUID locally when prompted. The option sets the mount
+mode for the entire session. Apps create, edit, rename and remove files
+under the selected Linux account's normal access checks. Changes can
+reach the partition while programs run. There is no extra save step or
+rollback on exit. The session still uses memory for `/tmp`, `/run`,
+`/dev`, `/proc` and the graphical settings described above.
+
+The launcher opens only the selected partition with synchronous read/write
+access. If the user lacks permission, [authopen](https://keith.github.io/xcode-man-pages/authopen.1.html)
+can ask macOS for that specific handle. It uses numeric open flags without
+creation, truncation or append. The parent closes its copy immediately
+after starting the filesystem service. Other processes receive only their
+private file connections. The service checks the selection against IOKit,
+claims it through Disk Arbitration, rejects mount requests and tests the
+device cache flush before mounting. This coordinates normal clients.
+It cannot prevent an unrelated privileged process from writing directly
+to the disk.
+
+Linux begins with write requests disabled at the block device. The service
+requires a clean, supported ext4 volume with an internal journal or a
+single-device Btrfs filesystem with matching superblocks and no pending
+log. It checks the Linux root, installed libraries, programs, account and
+home while mounted read-only. A failed desktop check closes the session
+before write access. The writable path rejects swap entries in fstab,
+unrecognized mount layouts, read-only Btrfs subvolumes and pending balance
+or device replacement. Boot and EFI partitions stay unopened. A supported
+split Aurora installation uses the existing `root` and `home` subvolume IDs
+on that same device and Zstd level 1. Unsupported encryption, separate
+home devices and other storage stacks require more work.
+
+After preflight the service unmounts, switches the Linux block device to
+read/write and mounts the same filesystem. It checks the user, home inode
+and filesystem IDs again. It never initializes the account, changes home
+ownership or gives the desktop Linux root access. Supplementary groups
+are dropped. The supported app set still depends on this build.
+The block backend bounds requests to the child and checks the live claim.
+It uses synchronous writes and handles Linux flush and FUA requests with
+`fsync` and `DKIOCSYNCHRONIZECACHE`. On normal close Linux calls
+`syncfs`, unmounts home and root, and requests a final device flush.
+The service closes the device before releasing the claim.
+
+Wait for confirmation that Linux unmounted and the claim was released.
+An interrupted writable mount may have changed the filesystem. The launcher
+leaves an empty file named after the SHA-256 digest of the partition UUID's
+16 network-order bytes in `~/Library/Application Support/linxnu/mounts/`.
+This status file contains no disk contents. It blocks a second writable
+launch under that Mac account until the interrupted session is investigated.
+If the marker remains, confirm all clients and the service have exited,
+then check the unmounted partition offline from a separate Linux system
+using `e2fsck -fn` for ext4 or `btrfs check --readonly --check-data-csum`
+for Btrfs. Preserve a backup and resolve any reported errors first.
+Only remove the corresponding `.active` file after confirming the
+filesystem is clean. Never automate a repair or resume a hibernated system
+against a modified partition.
+
+`make mac-media-rw-check POND_SOURCE=build/pond` uses marked, disposable
+GPT attachments. It rejects the internal build on a virtual device, checks
+cancellation before writes, edits files in AppKit and reattaches the device
+read-only to verify contents and ownership. It compares every byte outside
+the target partition. `make arm-media-rw-check POND_SOURCE=build/pond`
+uses unlinked Linux filesystems so independent filesystem tools can inspect
+them after shutdown. Neither test needs an internal disk or an authorization
+dialog.

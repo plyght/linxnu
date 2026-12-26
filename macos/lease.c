@@ -1,6 +1,8 @@
 #include "../core/volume.h"
-#if !defined(__APPLE__) || !defined(LINXNU_ROOT) || !defined(LINXNU_MEDIA_READER) || defined(LINXNU_WRITE_TEST)
-#error The media lease requires the macOS read-only reader
+#if !defined(__APPLE__) || !defined(LINXNU_ROOT) || !defined(LINXNU_MEDIA_READER) || \
+    defined(LINXNU_BLOCK_WRITES) != defined(LINXNU_MEDIA_WRITE) || \
+    defined(LINXNU_MEDIA_WRITE) != defined(LINXNU_PERSISTENCE)
+#error The media lease requires the macOS selected partition service
 #endif
 #include <CoreFoundation/CoreFoundation.h>
 #include <DiskArbitration/DiskArbitration.h>
@@ -16,6 +18,7 @@ static struct {
     uint64_t serial;
     DADiskRef disk;
     DADissenterRef busy;
+    int (*unmounted)(const char *);
     int pending, held, invalid, clean;
     atomic_int started, stop;
     atomic_uint_fast64_t deadline;
@@ -46,7 +49,12 @@ static int description(DADiskRef disk) {
     int ok = CFDictionaryGetValue(desc, kDADiskDescriptionMediaWholeKey) == kCFBooleanFalse &&
              CFDictionaryGetValue(desc, kDADiskDescriptionMediaLeafKey) == kCFBooleanTrue &&
              !CFDictionaryContainsKey(desc, kDADiskDescriptionVolumePathKey);
-#ifdef LINXNU_MEDIA_FIXTURE
+#ifdef LINXNU_MEDIA_WRITE
+    const char *name = DADiskGetBSDName(disk);
+    CFTypeRef encrypted = CFDictionaryGetValue(desc, kDADiskDescriptionMediaEncryptedKey);
+    ok = ok && CFDictionaryGetValue(desc, kDADiskDescriptionMediaWritableKey) == kCFBooleanTrue &&
+         (!encrypted || encrypted == kCFBooleanFalse) && name && lease.unmounted(name);
+#elif defined(LINXNU_MEDIA_FIXTURE)
     ok = ok && CFDictionaryGetValue(desc, kDADiskDescriptionMediaWritableKey) == kCFBooleanFalse;
 #endif
     CFRelease(desc);
@@ -72,6 +80,23 @@ static DADissenterRef deny_release(DADiskRef disk, void *context) {
     }
     return (DADissenterRef)CFRetain(lease.busy);
 }
+
+#ifdef LINXNU_MEDIA_WRITE
+static int block_mount(DASessionRef session) {
+    const char *name = DADiskGetBSDName(lease.disk);
+    if (!name) return 0;
+    CFStringRef bsd = CFStringCreateWithCString(NULL, name, kCFStringEncodingASCII);
+    if (!bsd) return 0;
+    const void *key = kDADiskDescriptionMediaBSDNameKey, *value = bsd;
+    CFDictionaryRef match = CFDictionaryCreate(NULL, &key, &value, 1,
+                                                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(bsd);
+    if (!match) return 0;
+    DARegisterDiskMountApprovalCallback(session, match, deny_release, NULL);
+    CFRelease(match);
+    return 1;
+}
+#endif
 
 static void claimed(DADiskRef disk, DADissenterRef error, void *context) {
     (void)context;
@@ -100,6 +125,9 @@ static int acquire(DASessionRef session) {
     if (!lease.disk || !lease.busy) return 0;
     DARegisterDiskDisappearedCallback(session, NULL, disappeared, NULL);
     DARegisterDiskDescriptionChangedCallback(session, NULL, NULL, changed, NULL);
+#ifdef LINXNU_MEDIA_WRITE
+    if (!block_mount(session)) return 0;
+#endif
     int status;
     while (!(status = description(lease.disk))) {
         if (atomic_load(&lease.stop) || !service()) return 0;
@@ -124,6 +152,12 @@ static void *serve(void *context) {
     dispatch_semaphore_signal(lease.ready);
     while (active && !atomic_load(&lease.stop)) active = service() && refresh();
     atomic_store(&lease.deadline, 0);
+#ifdef LINXNU_MEDIA_WRITE
+    while (lease.held && !atomic_load(&lease.stop)) {
+        SInt32 reason = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, 1);
+        if (reason != kCFRunLoopRunHandledSource && reason != kCFRunLoopRunTimedOut) break;
+    }
+#endif
     if (lease.held && same_disk(lease.disk)) {
         int valid = active && !lease.invalid && description(lease.disk) == 1 && DADiskIsClaimed(lease.disk);
         DADiskUnclaim(lease.disk);
@@ -156,10 +190,11 @@ int linxnu_lease_end(void) {
     return joined && lease.clean;
 }
 
-int linxnu_lease_begin(io_service_t media, uint64_t serial) {
-    if (!media || !serial || atomic_exchange(&lease.started, 1) || IOObjectRetain(media)) return 0;
+int linxnu_lease_begin(io_service_t media, uint64_t serial, int (*unmounted)(const char *)) {
+    if (!media || !serial || !unmounted || atomic_exchange(&lease.started, 1) || IOObjectRetain(media)) return 0;
     lease.media = media;
     lease.serial = serial;
+    lease.unmounted = unmounted;
     lease.ready = dispatch_semaphore_create(0);
     lease.done = dispatch_semaphore_create(0);
     if (!lease.ready || !lease.done || pthread_create(&lease.worker, NULL, serve, NULL)) {

@@ -150,7 +150,14 @@ static int prepare(syscall_fn call, enum verification mode) {
     if (dir < 0) return -1;
     long rc = one(call, 50, dir);
     if (one(call, 57, dir) || rc) return -1;
-    fprintf(stderr, "Verified %zu %s files on read-only Linux root\n", count, name);
+    long root = open_guest(call, "/", DIRECTORY);
+    uint64_t fs[16] = {0};
+    long args[6] = {root, (long)fs};
+    if (root < 0) return -1;
+    rc = call(44, args);
+    if (one(call, 57, root) || rc) return -1;
+    fprintf(stderr, "Verified %zu %s files on %s Linux root\n", count, name,
+            fs[10] & 1 ? "read-only" : "read-write");
     return 0;
 }
 

@@ -4,10 +4,10 @@
 #error Incompatible volume modes
 #endif
 #if defined(LINXNU_PERSISTENCE) && !defined(LINXNU_ROOT)
-#error The persistence test needs root discovery
+#error Writable mounts require root discovery
 #endif
 #if defined(LINXNU_DURABILITY) || defined(LINXNU_PERSISTENCE)
-#define LINXNU_WRITE_TEST
+#define LINXNU_BLOCK_WRITES
 #endif
 
 typedef unsigned long volume_word;
@@ -17,9 +17,12 @@ struct volume_source {
     volume_read_fn read;
     void *context;
     volume_word length;
-#ifdef LINXNU_WRITE_TEST
+#ifdef LINXNU_BLOCK_WRITES
     int (*write)(void *, volume_word, const void *, volume_word);
     int (*sync)(void *);
+#endif
+#ifdef LINXNU_PERSISTENCE
+    int preflight;
 #endif
 };
 
@@ -36,7 +39,7 @@ enum volume_format {
 #ifdef LINXNU_DURABILITY
     VOLUME_EXT4 = 3,
 #elif defined(LINXNU_PERSISTENCE)
-    VOLUME_EXT4 = 7,
+    VOLUME_EXT4 = 9,
 #elif defined(LINXNU_ROOT)
     VOLUME_EXT4 = 5,
 #else
@@ -58,6 +61,6 @@ static inline int root_size_valid(volume_word bytes) {
 int mount_linux_root(enum volume_format);
 int unmount_linux_home(void);
 #ifdef LINXNU_PERSISTENCE
-int mount_test_root(void);
+int mount_writable_root(void);
 #endif
 #endif

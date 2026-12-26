@@ -25,6 +25,7 @@ check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import desktop_apps, persistence, pond_sidebar; desktop_apps.check_requests()'
 	PYTHONPATH=tests python3 -B -c 'import pond_sidebar'
 	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline
+	LINXNU_MEDIA_ACCESS=read-write python3 -B tests/partition_mount.py --offline
 ifeq ($(shell uname -s),Darwin)
 CLIENT_EXEC_LINK = -Wl,-dead_strip
 else
@@ -91,6 +92,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/storage.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/storage.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_PERSISTENCE -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/storage.c core/partition.c lab/btrfs.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_PERSISTENCE -DLINXNU_SESSION_CONFIG -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/assets.c macos/vfs.c macos/storage.c core/partition.c lab/btrfs.c lab/root.c lab/volume.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/vfs.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG -DLINXNU_MEDIA_READER -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/vfs.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_DESKTOP_COMMANDS -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/events.c

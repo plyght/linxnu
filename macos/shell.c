@@ -147,6 +147,9 @@ static service_fn dispatch;
 #ifdef SESSION
 static enum session_io session_mode;
 static const int *service_channels;
+#ifdef LINXNU_SESSION_RW
+static int preflight[DESKTOP_PEERS + 1];
+#endif
 #else
 static int interactive;
 #endif
@@ -674,6 +677,19 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     struct timespec wall;
     long set_time[6] = {0, (long)&wall};
     if (clock_gettime(CLOCK_REALTIME, &wall) || linux_call(112, set_time)) return 1;
+#ifdef LINXNU_SESSION_RW
+    int control = preflight[DESKTOP_PEERS];
+    if (control >= 0) {
+        char byte;
+        int accepted = !session_server(linux_call, run_processes, preflight) &&
+                       session_receive(control, &byte, 1, NULL, 0) == 1 && byte == 'W' &&
+                       !session_receive(control, &byte, 1, NULL, 0);
+        preflight[DESKTOP_PEERS] = -1;
+        if (close(control) || !accepted || session_approve_mount()) return 1;
+        fputs("PASS Linux read-only preflight complete\n", stderr);
+        return 0;
+    }
+#endif
     exit_status = session_server(linux_call, run_processes, service_channels);
     return exit_status < 0;
 #else
@@ -1028,8 +1044,24 @@ int main(int argc, char **argv) {
 #endif
 #ifdef LINXNU_SESSION_USER
 #ifdef LINXNU_PERSISTENCE
+#ifdef LINXNU_SESSION_RW
+    if (argc != 6 + 2 * DESKTOP_PEERS || strcmp(argv[1], "--preflight")) return 64;
+    for (int i = 0; i <= DESKTOP_PEERS; ++i) {
+        preflight[i] = desktop_channel(argv[i + 2]);
+        if (preflight[i] < 0) return 64;
+        for (int j = 0; j < i; ++j) if (preflight[i] == preflight[j]) return 64;
+    }
+    argc -= DESKTOP_PEERS + 2;
+    argv += DESKTOP_PEERS + 2;
+#endif
     if (argc != 4 + DESKTOP_PEERS || strcmp(argv[1], "--root-service") ||
-        strcmp(argv[argc - 2], "--user") || strcmp(argv[argc - 1], "linxnu")) return 64;
+        strcmp(argv[argc - 2], "--user")) return 64;
+#ifdef LINXNU_MEDIA_WRITE
+    const char *access_mode = getenv("LINXNU_MEDIA_ACCESS");
+    if (!access_mode || strcmp(access_mode, "read-write")) return 64;
+#elif defined(LINXNU_TEST_HOME)
+    if (strcmp(argv[argc - 1], "linxnu")) return 64;
+#endif
 #endif
     if (argc == 4 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service") &&
         !strcmp(argv[argc - 2], "--user")) {
@@ -1049,6 +1081,9 @@ int main(int argc, char **argv) {
             channels[i] = desktop_channel(argv[i + 2]);
             if (channels[i] < 0) return 64;
             for (int j = 0; j < i; ++j) if (channels[i] == channels[j]) return 64;
+#ifdef LINXNU_SESSION_RW
+            for (int j = 0; j <= DESKTOP_PEERS; ++j) if (channels[i] == preflight[j]) return 64;
+#endif
         }
         service_channels = channels;
         argc = 1;

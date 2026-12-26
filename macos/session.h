@@ -28,6 +28,12 @@ static inline int session_name(const char *name) {
      (defined(LINXNU_DESKTOP_COMMANDS) || defined(LINXNU_PERSISTENCE))))
 #define LINXNU_SESSION_USER
 int session_user(const char *);
+#if defined(LINXNU_PERSISTENCE) && defined(LINXNU_SESSION_CONFIG)
+#define LINXNU_SESSION_RW
+int session_approve_mount(void);
+#elif defined(LINXNU_PERSISTENCE)
+#define LINXNU_TEST_HOME
+#endif
 #endif
 static inline slot session_hash_bytes(slot length) {
     if (!length || length > SESSION_FILE) return 0;

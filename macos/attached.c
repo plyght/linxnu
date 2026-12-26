@@ -1,8 +1,12 @@
 #include "port.h"
 #include "../core/volume.h"
-#if !defined(__APPLE__) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST) || \
+#if !defined(__APPLE__) || !defined(LINXNU_ROOT) || \
+    defined(LINXNU_BLOCK_WRITES) != defined(LINXNU_MEDIA_WRITE) || \
     defined(LINXNU_ATTACHED_TEST) == defined(LINXNU_MEDIA_READER)
-#error Choose one read-only macOS partition verifier
+#error Choose one compatible macOS partition verifier
+#endif
+#if defined(LINXNU_MEDIA_WRITE) && (!defined(LINXNU_MEDIA_READER) || !defined(LINXNU_PERSISTENCE))
+#error Writable access requires the selected partition service
 #endif
 #if defined(LINXNU_MEDIA_READER) && defined(LINXNU_DIRECT_TEST)
 #error A selected media reader cannot accept the parent device
@@ -12,6 +16,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/disk.h>
@@ -23,7 +28,7 @@
 #include <uuid/uuid.h>
 
 #ifdef LINXNU_MEDIA_READER
-int linxnu_lease_begin(io_service_t, uint64_t);
+int linxnu_lease_begin(io_service_t, uint64_t, int (*)(const char *));
 #ifndef LINXNU_MEDIA_FIXTURE
 #define LINXNU_INTERNAL_MEDIA
 #endif
@@ -62,9 +67,14 @@ static int transport(io_registry_entry_t disk) {
                    !text(protocol, CFSTR("Physical Interconnect"), "Virtual Interface") &&
                    text(protocol, CFSTR("Physical Interconnect Location"), "Internal") && !marker, "internal media");
 #else
+#ifdef LINXNU_MEDIA_WRITE
+    CFStringRef expected = CFSTR("readwrite");
+#else
+    CFStringRef expected = CFSTR("readonly");
+#endif
     int ok = attachment_check(protocol && CFGetTypeID(protocol) == CFDictionaryGetTypeID() &&
                    text(protocol, CFSTR("Physical Interconnect"), "Virtual Interface"), "protocol") &&
-             attachment_check(marker && CFEqual(marker, CFSTR("readonly")), "marker");
+             attachment_check(marker && CFEqual(marker, expected), "marker");
 #endif
     if (marker) CFRelease(marker);
     if (protocol) CFRelease(protocol);
@@ -73,16 +83,23 @@ static int transport(io_registry_entry_t disk) {
 
 static int unmounted(const char *parent) {
     struct statfs *mounts = NULL;
+#ifdef LINXNU_MEDIA_WRITE
+    int count = getmntinfo_r_np(&mounts, MNT_NOWAIT);
+#else
     int count = getmntinfo(&mounts, MNT_NOWAIT);
-    if (count <= 0 || !mounts) return 0;
+#endif
     size_t n = strlen(parent);
-    for (int i = 0; i < count; i++) {
+    int ok = count > 0 && mounts;
+    for (int i = 0; ok && i < count; i++) {
         const char *name = mounts[i].f_mntfromname;
         if (!strncmp(name, "/dev/", 5)) name += 5;
         if (*name == 'r') name++;
-        if (!strncmp(name, parent, n) && (!name[n] || name[n] == 's')) return 0;
+        if (!strncmp(name, parent, n) && (!name[n] || name[n] == 's')) ok = 0;
     }
-    return 1;
+#ifdef LINXNU_MEDIA_WRITE
+    free(mounts);
+#endif
+    return ok;
 }
 
 static int matches(CFDictionaryRef part, CFDictionaryRef disk, dev_t device,
@@ -102,7 +119,11 @@ static int matches(CFDictionaryRef part, CFDictionaryRef disk, dev_t device,
 #ifdef LINXNU_INTERNAL_MEDIA
            CFDictionaryGetValue(disk, CFSTR("Removable")) == kCFBooleanFalse &&
            CFDictionaryGetValue(disk, CFSTR("Ejectable")) == kCFBooleanFalse &&
-#else
+#endif
+#ifdef LINXNU_MEDIA_WRITE
+           CFDictionaryGetValue(part, CFSTR("Writable")) == kCFBooleanTrue &&
+           CFDictionaryGetValue(disk, CFSTR("Writable")) == kCFBooleanTrue &&
+#elif !defined(LINXNU_INTERNAL_MEDIA)
            CFDictionaryGetValue(part, CFSTR("Writable")) == kCFBooleanFalse &&
            CFDictionaryGetValue(disk, CFSTR("Writable")) == kCFBooleanFalse &&
 #endif
@@ -117,7 +138,13 @@ static int matches(CFDictionaryRef part, CFDictionaryRef disk, dev_t device,
 static int block_node(int fd, char *path, struct stat *st) {
     struct stat node;
     int flags = fcntl(fd, F_GETFL);
-    return geteuid() && flags >= 0 && (flags & (O_ACCMODE | O_APPEND | O_EVTONLY)) == O_RDONLY &&
+#ifdef LINXNU_MEDIA_WRITE
+    if (!(flags & O_SYNC)) return 0;
+    const int mode = O_RDWR;
+#else
+    const int mode = O_RDONLY;
+#endif
+    return geteuid() && flags >= 0 && (flags & (O_ACCMODE | O_APPEND | O_EVTONLY)) == mode &&
            !fstat(fd, st) && S_ISBLK(st->st_mode) && !fcntl(fd, F_GETPATH, path) &&
            !strncmp(path, "/dev/disk", 9) &&
 #ifndef LINXNU_INTERNAL_MEDIA
@@ -130,7 +157,10 @@ static int block_node(int fd, char *path, struct stat *st) {
 static int geometry(int fd, unsigned int sector, unsigned long length) {
     uint64_t blocks = 0;
     uint32_t size = 0;
-#ifndef LINXNU_INTERNAL_MEDIA
+#ifdef LINXNU_MEDIA_WRITE
+    uint32_t writable = 0;
+    if (ioctl(fd, DKIOCISWRITABLE, &writable) || writable != 1) return 0;
+#elif !defined(LINXNU_INTERNAL_MEDIA)
     uint32_t writable = 1;
     if (ioctl(fd, DKIOCISWRITABLE, &writable) || writable) return 0;
 #endif
@@ -180,6 +210,13 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
     if (n == 4 || (name[4] == '0' && n != 5) || n >= sizeof parent ||
         name[n] != 's' || name[n + 1] < '1' || name[n + 1] > '9' ||
         name[n + 1 + strspn(name + n + 1, "0123456789")]) return 0;
+#if defined(LINXNU_MEDIA_WRITE) && defined(LINXNU_MEDIA_FIXTURE)
+    if (strcmp(name + n, "s2") || target->kind != PARTITION_DATA ||
+        (target->id[7] >> 4) != 4 || (target->id[8] & 0xc0) != 0x80 ||
+        target->sector != 512 || target->start != (2ul << 20) ||
+        (target->length != (256ul << 20) && target->length != (512ul << 20)) ||
+        target->parent != target->length + (3ul << 20)) return 0;
+#endif
     memcpy(parent, name, n);
     parent[n] = 0;
     CFMutableDictionaryRef match = IOBSDNameMatching(kIOMainPortDefault, 0, name);
@@ -205,7 +242,7 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
              attachment_check(geometry(fd, target->sector, target->length), "geometry") &&
              attachment_check(!IORegistryEntryGetRegistryEntryID(part, &serial) && serial, "identity");
 #ifdef LINXNU_MEDIA_READER
-    if (ok && claim) ok = attachment_check(linxnu_lease_begin(part, serial), "claim");
+    if (ok && claim) ok = attachment_check(linxnu_lease_begin(part, serial, unmounted), "claim");
 #endif
 #ifdef LINXNU_DIRECT_TEST
     if (ok) ok = attachment_check(!strcmp(name + n, "s2") && whole_fd != fd &&

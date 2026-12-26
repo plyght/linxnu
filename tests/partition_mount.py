@@ -1,0 +1,301 @@
+import contextlib
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from attached import Rejected, attached, device_pair, diagnostic, require
+from durability import check_filesystem, digest
+from shared_root import CWD, call, read
+from session import (client_env, command_stream, media_handles, root_handles, root_service, session_owner, shared_root)
+from volumes import digest as disk_digest, table
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+from access import open_partition, received
+from media import (MountError, MountRecord, PREPARED, RELEASED, WRITABLE_RELEASED, completed_mount,
+                   writable_root)
+
+BUILD = Path("build").resolve()
+USER = "linxnu"
+HOME = b"/home/linxnu"
+DOCUMENT = HOME + b"/original\0"
+COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original && echo ordinary > new-note'
+FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
+
+
+def offline():
+    require("LINXNU_MEDIA_ACCESS" not in client_env(), "Client inherited writable mode")
+    options = ("--read-write", "--user", USER)
+    for args in (("--inspect", *options), ("--check-desktop", *options), ("--desktop", "--read-write"),
+                 ("--desktop", "--read-write", "--user", "root"), ("--desktop", "--authorize-read", *options),
+                 ("--desktop", *options)):
+        result = subprocess.run([sys.executable, "-B", BUILD.parent / "loader/media.py", *args],
+                                input=b"", capture_output=True, timeout=10)
+        require(result.returncode == 2 and not result.stdout, "Invalid writable command was accepted")
+    with tempfile.TemporaryDirectory() as folder:
+        status = Path(folder) / "status"
+        uid = uuid4()
+        record = MountRecord(uid, status)
+        record.start()
+        try:
+            MountRecord(uid, status)
+        except MountError:
+            pass
+        else:
+            raise Rejected("Another writable session or an interrupted mount was accepted")
+        record.finish()
+        require(not list(status.iterdir()), "Mount marker survived clean shutdown")
+        path = Path(folder) / "descriptor"
+        path.touch(mode=0o600)
+        info = path.lstat()
+        for flags in (os.O_RDONLY, os.O_RDWR, os.O_RDWR | os.O_SYNC | os.O_APPEND, os.O_RDWR | os.O_SYNC):
+            expected = flags == os.O_RDWR | os.O_SYNC
+            sender, receiver = socket.socketpair()
+            with sender, receiver, os.fdopen(os.open(path, flags), "rb", buffering=0) as source:
+                socket.send_fds(sender, [b"x"], [source.fileno()])
+                sender.shutdown(socket.SHUT_WR)
+                try:
+                    with received(receiver, info, writable=True) as fd:
+                        require(expected and not os.get_inheritable(fd), "Unexpected write handoff")
+                except ValueError:
+                    require(not expected, "Synchronous writer was rejected")
+    print("PASS writable mounts require an explicit foreground desktop, user and synchronous descriptor")
+
+
+def owner(root):
+    require(session_owner(root, USER) == (1100, 1101), "Wrong mounted account")
+
+
+def statfs(root, writable):
+    for name in (b"/", b"/usr", b"/home", HOME):
+        call(root.shell, 56, CWD, 0o40000, body=name + b"\0")
+        flags, = struct.unpack_from("<Q", call(root.shell, 44), 80)
+        call(root.shell, 57)
+        require(flags & 15 == (14 if writable else 15), "Unexpected mount flags")
+    meta = call(root.shell, 79, CWD, 0x100, body=HOME + b"\0")
+    require(struct.unpack_from("<4I", meta, 16)[::2] == (0o40700, 1100), "Home permissions changed")
+    return meta[:32]
+
+
+def contents(root):
+    owner(root)
+    statfs(root, False)
+    for name, expected in FILES.items():
+        path = HOME + b"/" + name + b"\0"
+        call(root.shell, 56, CWD, 0, body=path)
+        meta = call(root.shell, 80)
+        mode, _, uid, gid = struct.unpack_from("<4I", meta, 16)
+        require((mode, uid, gid) == (0o100600, 1100, 1101), "Unexpected file permissions")
+        require(call(root.shell, 63, 0, 256, expected=len(expected)) == expected, "Wrong document after remount")
+        call(root.shell, 57)
+    call(root.shell, 56, CWD, 1, body=DOCUMENT, expected=-30)
+    call(root.shell, 56, CWD, 0, body=b"/tmp/volatile\0", expected=-2)
+
+
+def prepare(image, source, command, work, errors):
+    with source.open("rb") as original:
+        shutil.copyfileobj(original, image)
+    image.flush()
+    with shared_root(command, image, work, errors, user=USER) as root:
+        owner(root)
+        call(root.shell, 56, CWD, 0o301, 0o600, DOCUMENT)
+        call(root.shell, 64, body=b"before\n", expected=7)
+        call(root.shell, 57)
+
+
+class Declined(Exception):
+    pass
+
+
+def decline(root):
+    owner(root)
+    statfs(root, False)
+    call(root.shell, 56, CWD, 1, body=DOCUMENT, expected=-30)
+    raise Declined
+
+
+def refused(command, handles, work, *, stage=None):
+    with tempfile.TemporaryFile() as errors:
+        try:
+            with root_service(command, handles, work, errors, user=USER, preflight=decline):
+                raise Rejected("A refused preflight reached the writable mount")
+        except Declined:
+            require(stage is None, "Invalid selection reached preflight")
+        except (OSError, ValueError):
+            require(stage is not None, "Preflight could not reach the selected filesystem")
+        log = os.pread(errors.fileno(), 65536, 0)
+        if stage:
+            require(b"Attachment rejected at " + stage + b"\n" in log, "Wrong device rejection stage")
+        require(PREPARED not in log and WRITABLE_RELEASED not in log, "Writable preflight was approved")
+
+
+def before_clients(root, report):
+    owner(root)
+    statfs(root, True)
+    require(report.get("bash") and report.get("mg") and all(report.values()), "Commands failed preflight")
+    call(root.shell, 56, CWD, 1, body=b"/etc/passwd\0", expected=-13)
+    call(root.shell, 56, CWD, 0o301, 0o600, b"/tmp/volatile\0")
+    call(root.shell, 57)
+
+
+def linux(kind, prefix, source):
+    def binary(name, write=False):
+        wrapper = ["/usr/bin/env", "LINXNU_DURABILITY=write"] if write else []
+        return [*wrapper, *prefix, BUILD / name]
+
+    first = disk_digest(source)
+    command = binary("ref-mounted-rw", True)
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as image, tempfile.TemporaryFile() as errors:
+        work = Path(folder) / "work"
+        work.mkdir()
+        record = MountRecord(uuid4(), Path(folder) / "status")
+        prepare(image, source, binary("ref-persistence-test", True), work, errors)
+        before = digest(image.fileno())
+        refused(command, root_handles(image), work)
+        require(digest(image.fileno()) == before, "Rejected mount changed a Linux block")
+        report = {}
+        try:
+            with writable_root(root_handles(image), work, errors, USER, report, record, foot=True, service=command,
+                               compositor=binary("root-winit"), panel=binary("root-qs")) as root:
+                before_clients(root, report)
+                with command_stream(binary("ref-desktop-root"), root, work, errors) as (terminal, shell):
+                    terminal.settimeout(45)
+                    terminal.sendall((COMMAND + " && cat original new-note && exit 0; exit 1\n").encode("ascii"))
+                    data = b"".join(FILES.values())
+                    require(read(terminal, len(data)) == data and shell.wait(timeout=30) == 0,
+                            "Bash could not modify the installed files")
+            log = os.pread(errors.fileno(), 1 << 20, 0)
+            require(log.count(PREPARED) == 1 and log.count(b" writes, ") == 2, "Missing verified write cycle")
+            record.finish()
+            after = digest(image.fileno())
+            require(before != after, "Linux did not update the selected filesystem")
+            kind_name = kind.split("-")[0]
+            check_filesystem(kind_name, image.fileno())
+            with os.fdopen(os.open(f"/proc/self/fd/{image.fileno()}", os.O_RDONLY), "rb") as check:
+                image.close()
+                with shared_root(binary("ref-session-root"), check, work, errors, user=USER) as root:
+                    contents(root)
+                require(not os.listdir(work) and digest(check.fileno()) == after and disk_digest(source) == first,
+                        "A read-only remount or the original fixture changed")
+        except Exception:
+            sys.stderr.buffer.write(os.pread(errors.fileno(), 8192, 0))
+            raise
+    print(f"PASS {kind}, cancelled mount unchanged, Bash edited existing and new files on the same filesystem", flush=True)
+
+
+@contextlib.contextmanager
+def device_handles(selection):
+    node = os.lstat("/dev/" + selection[2])
+    with open_partition(selection, node, False, writable=True) as fd, media_handles(
+            fd, selection, writable=True) as handles:
+        yield handles
+
+
+def boundary(path):
+    with path.open("rb") as disk:
+        return os.pread(disk.fileno(), 2 << 20, 0), os.pread(disk.fileno(), 1 << 20, path.stat().st_size - (1 << 20))
+
+
+def device(kind):
+    from desktop_commands import type_line
+    from launch import mounted_workstation
+    from launcher import check_log, wait_window
+
+    require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0, "Use a regular Mac runner")
+    source = BUILD / "desktop-roots" / (kind + ".img")
+    first = disk_digest(source)
+    writer = [BUILD / "fixture-rw"]
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as errors:
+        directory = Path(folder).resolve()
+        work = directory / "work"
+        work.mkdir()
+        image = directory / "test.img"
+        child = directory / "linux.img"
+        uid = uuid4()
+        record = MountRecord(uid, directory / "status")
+        bootstrap = ["/usr/bin/env", "LINXNU_DURABILITY=write", BUILD / "persistence-test"]
+        with tempfile.TemporaryFile(dir=directory) as disk:
+            prepare(disk, source, bootstrap, work, errors)
+            disk.seek(0)
+            with child.open("xb") as out:
+                shutil.copyfileobj(disk, out)
+        table(child, image, 512, selected=uid.bytes_le)
+        child.unlink()
+        image.chmod(0o600)
+        before = disk_digest(image)
+        edges = boundary(image)
+        length = source.stat().st_size
+
+        def target(parent, partition):
+            return uid, Path(parent).name, Path(partition).name, length + (3 << 20), 512, 2 << 20, length, "data"
+
+        with device_pair(image, writable=True) as nodes:
+            selection = target(*nodes)
+            refused([BUILD / "media-rw"], device_handles(selection), work, stage=b"internal media")
+            refused(writer, device_handles((uuid4(), *selection[1:])), work, stage=b"metadata")
+            refused(writer, device_handles(selection), work)
+        require(disk_digest(image) == before, "Rejected device mount changed a block")
+        print(f"PASS {kind} virtual device refused by internal build, wrong identity and cancellation wrote zero blocks",
+              flush=True)
+        fullscreen = kind == "btrfs-split"
+        with device_pair(image, writable=True) as nodes:
+            selection = target(*nodes)
+            report = {}
+            try:
+                with writable_root(device_handles(selection), work, errors, USER, report, record, service=writer) as root:
+                    before_clients(root, report)
+                    refused(writer, device_handles(selection), work, stage=b"claim")
+                    with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True,
+                                             show_apps=True, verified=report, identity=session_owner(root, USER)) as state:
+                        wait_window(state, errors, fullscreen)
+                        type_line(state[0].seat, COMMAND + " && exit 21; exit 22")
+                        require(state[4].wait(timeout=30) == 21, "Desktop Bash failed to write the documents")
+                require(completed_mount(errors), "Missing device flush, close or claim release")
+                record.finish()
+            except Exception:
+                log = os.pread(errors.fileno(), 1 << 20, 0)
+                for event in (b"Attachment rejected", b"Partition flush unavailable", PREPARED.rstrip(),
+                              b"Volume rejected", b"files on read-write", b"FAIL mount Linux", b"FAIL shell",
+                              b"AppKit entered", b"Metal drawable verified", WRITABLE_RELEASED.rstrip()):
+                    if event in log:
+                        print("Device stage", event.decode("ascii"), file=sys.stderr)
+                raise
+            log = os.pread(errors.fileno(), 1 << 20, 0)
+            require(log.count(b"files on read-write Linux root") == 2 and
+                    log.count(b"files on read-only Linux root") == 2, "Missing mount transition")
+            check_log(log, fullscreen, kind)
+        after = disk_digest(image)
+        require(before != after and edges == boundary(image), "Wrong disk regions changed")
+        image.chmod(0o400)
+        with attached(image) as (parent, partition, fd), tempfile.TemporaryFile() as log:
+            selection = target(parent, partition)
+            with root_service([BUILD / "fixture-root"], media_handles(fd, selection), work, log, user=USER) as root:
+                contents(root)
+            require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
+        require(after == disk_digest(image) and not os.listdir(work) and first == disk_digest(source),
+                "Readback changed the device or the original fixture")
+        print(f"PASS {kind} desktop changed an existing file and created a new file on the GPT child, "
+              "detached, reattached and verified both. GPT and adjacent partition unchanged.", flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--offline"]:
+        offline()
+    elif sys.argv[1:2] == ["--linux"] and sys.platform == "linux":
+        for kind in ("ext4", "btrfs-16", "btrfs-split"):
+            linux(kind, sys.argv[2:], BUILD / "desktop-roots" / (kind + ".img"))
+    elif sys.argv[1:] == ["--devices"]:
+        try:
+            for kind in ("ext4", "btrfs-split"):
+                device(kind)
+        except Rejected as error:
+            sys.exit(str(error))
+        except Exception as error:
+            sys.exit("Writable attachment failed " + diagnostic(error))
+    else:
+        raise SystemExit("Expected --offline, --linux [runner] or --devices")

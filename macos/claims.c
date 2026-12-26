@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#if !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST)
+#if !defined(LINXNU_ROOT) || defined(LINXNU_BLOCK_WRITES)
 #error Claims require the read-only root layout
 #endif
 

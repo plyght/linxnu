@@ -10,6 +10,8 @@ enum {
     READ_ONLY = 1, NO_SUID = 2, NO_DEV = 4, NO_EXEC = 8, NO_ATIME = 1024,
     GETDENTS64 = 61, FS_INFO = 0x8400941f, SUBVOL_INFO = 0x81f8943c,
     ROOT_REFS = 0xd000943d, LOOKUP_USER = 0xd000943e,
+    FS_UUID = 0x80111500, BALANCE_PROGRESS = 0x84009422, DEV_REPLACE = 0xca289435,
+    NOT_CONNECTED = -107, REPLACE_STATUS = 1, REPLACE_FINISHED = 2, REPLACE_CANCELED = 3,
     TOP_LEVEL = 5, ROOT_LIMIT = 64, ELF_LIMIT = 16 << 20, PATH_LIMIT = 4096
 };
 
@@ -152,10 +154,27 @@ static int identify(long root) {
     return 1;
 }
 
-static int tree_id(long fd, word expected) {
+static int tree_id(long fd, word expected, int selected) {
     word info[63] = {0};
-    return call(IOCTL, fd, SUBVOL_INFO, (long)info, 0, 0) >= 0 && info[0] == expected;
+    if (call(IOCTL, fd, SUBVOL_INFO, (long)info, 0, 0) < 0 || info[0] != expected) return 0;
+#ifdef LINXNU_PERSISTENCE
+    if (selected && info[36]) return 0;
+#else
+    (void)selected;
+#endif
+    return 1;
 }
+
+#ifdef LINXNU_PERSISTENCE
+static int maintenance_pending(long fd) {
+    word balance[128] = {0}, replace[325] = {REPLACE_STATUS};
+    _Static_assert(sizeof balance == ((BALANCE_PROGRESS >> 16) & 0x3fff), "BTRFS_IOC_BALANCE_PROGRESS");
+    _Static_assert(sizeof replace == ((DEV_REPLACE >> 16) & 0x3fff), "BTRFS_IOC_DEV_REPLACE");
+    return call(IOCTL, fd, BALANCE_PROGRESS, (long)balance, 0, 0) != NOT_CONNECTED ||
+           call(IOCTL, fd, DEV_REPLACE, (long)replace, 0, 0) || replace[1] ||
+           (replace[2] && replace[2] != REPLACE_FINISHED && replace[2] != REPLACE_CANCELED);
+}
+#endif
 
 static word home_id;
 static int home_mounted;
@@ -166,10 +185,16 @@ static int same(const char *a, const char *b) {
     return *a == *b;
 }
 
-static int device_name(long fd, char *name) {
+static int device_name(long fd, int btrfs, char *name) {
     word info[128] = {0};
-    if (call(IOCTL, fd, FS_INFO, (long)info, 0, 0) || info[1] != 1) return -1;
-    const unsigned char *bytes = (const unsigned char *)(info + 2);
+    const unsigned char *bytes = (const unsigned char *)info;
+    if (btrfs) {
+        if (call(IOCTL, fd, FS_INFO, (long)info, 0, 0) || info[1] != 1) return -1;
+        bytes += 16;
+    } else {
+        if (call(IOCTL, fd, FS_UUID, (long)info, 0, 0) || bytes[0] != 16) return -1;
+        ++bytes;
+    }
     const char digits[] = "0123456789abcdef";
     for (int i = 0; i < 5; ++i) *name++ = "UUID="[i];
     for (int i = 0; i < 16; ++i) {
@@ -181,6 +206,13 @@ static int device_name(long fd, char *name) {
     return 0;
 }
 
+#ifdef LINXNU_PERSISTENCE
+static int boot_target(const char **fields, unsigned count, const char *device) {
+    if (count != 6 || same(fields[0], device)) return 0;
+    if (same(fields[1], "/boot")) return same(fields[2], "ext4") || same(fields[2], "vfat");
+    return (same(fields[1], "/boot/efi") || same(fields[1], "/efi")) && same(fields[2], "vfat");
+}
+#else
 static int unrelated_target(const char *target) {
     if (same(target, "none") || same(target, "swap")) return 1;
     if (*target != '/') return 0;
@@ -197,8 +229,9 @@ static int unrelated_target(const char *target) {
     }
     return 1;
 }
+#endif
 
-static int home_layout(char *data, word size, const char *device) {
+static int home_layout(char *data, word size, const char *device, const char *root_options) {
     unsigned roots = 0, homes = 0;
     int valid = 1;
     for (word i = 0; i < size; ++i)
@@ -222,15 +255,28 @@ static int home_layout(char *data, word size, const char *device) {
         if (count < 2) return -1;
         int home = same(field[1], "/home");
         if (!home && !same(field[1], "/")) {
+#ifdef LINXNU_PERSISTENCE
+            if (!boot_target(field, count, device)) return -1;
+#else
             if (!unrelated_target(field[1])) return -1;
+#endif
             continue;
         }
         if (home) ++homes;
         else ++roots;
+        if (!root_options) {
+            if (home || count != 6 || !same(field[0], device) || !same(field[2], "ext4") ||
+                !(same(field[3], "defaults") || same(field[3], "rw") || same(field[3], "rw,relatime")) ||
+                !same(field[4], "0") || !(same(field[5], "0") || same(field[5], "1"))) return -1;
+            continue;
+        }
         if (count != 6 || !same(field[0], device) || !same(field[2], "btrfs") ||
-            !same(field[3], home ? "subvol=home,compress=zstd:1" : "subvol=root,compress=zstd:1") ||
+            !same(field[3], home ? "subvol=home,compress=zstd:1" : root_options) ||
             !same(field[4], "0") || !same(field[5], "0")) valid = 0;
     }
+#ifdef LINXNU_PERSISTENCE
+    if (!valid || roots > 1) return -1;
+#endif
     if (!homes) return 0;
     return valid && roots == 1 && homes == 1 ? 1 : -1;
 }
@@ -265,7 +311,18 @@ static int empty_directory(long fd) {
 
 static int find_home(long top, struct root root) {
     static char data[16385];
-    word sibling = root.id >= 256 && direct_child(top, "root") == root.id ? direct_child(top, "home") : 0;
+#ifndef LINXNU_PERSISTENCE
+    if (!root.id) return 0;
+#endif
+    int named = root.id >= 256 && direct_child(top, "root") == root.id;
+    word sibling = named ? direct_child(top, "home") : 0;
+    const char *options = "subvol=root,compress=zstd:1";
+#ifdef LINXNU_PERSISTENCE
+    if (root.id && (!tree_id(root.fd, root.id, 1) || maintenance_pending(top))) return -1;
+    if (!root.id) options = 0;
+    else if (root.id == TOP_LEVEL) options = "defaults";
+    else if (!named) options = direct_child(top, "@") == root.id ? "subvol=@" : "";
+#endif
     word how[] = {NONBLOCK, 0, NO_XDEV | BENEATH | NO_SYMLINKS};
     long fd = call(OPENAT2, root.fd, (long)"etc/fstab", (long)how, sizeof how, 0);
     if (fd == -2) return sibling ? -1 : 0;
@@ -275,8 +332,8 @@ static int find_home(long top, struct root root) {
                 (little(stat + 28, 2) & 0170000) == REGULAR;
     word size = valid ? little(stat + 40, 8) : sizeof data;
     valid = size < sizeof data && read_file(fd, data, size, 0);
-    if (close_file(fd) || !valid || device_name(top, device_uuid)) return -1;
-    int layout = home_layout(data, size, device_uuid);
+    if (close_file(fd) || !valid || device_name(top, !!root.id, device_uuid)) return -1;
+    int layout = home_layout(data, size, device_uuid, options);
     if (layout < 0 || !!sibling != layout || (sibling && sibling == root.id)) return -1;
     home_id = sibling;
     return 0;
@@ -288,7 +345,7 @@ static int children(struct root *roots, unsigned index, unsigned *used) {
     static char path[PATH_LIMIT];
     long fd = roots[index].fd;
     refs.first = 0;
-    if (!tree_id(fd, roots[index].id) || call(IOCTL, fd, ROOT_REFS, (long)&refs, 0, 0) ||
+    if (!tree_id(fd, roots[index].id, 0) || call(IOCTL, fd, ROOT_REFS, (long)&refs, 0, 0) ||
         refs.count > ROOT_LIMIT - *used) return -1;
     for (unsigned i = 0; i < refs.count; ++i) {
         item.directory = refs.child[i].directory;
@@ -342,36 +399,35 @@ static int discover(word top, word *selected) {
             ++matches;
         }
     }
-    if (!status && top && matches == 1) status = find_home(fd, roots[chosen]);
+    if (!status && matches == 1) status = find_home(fd, roots[chosen]);
     for (unsigned i = 0; i < used; ++i)
         if (close_file(roots[i].fd)) status = -1;
     return matches == 1 ? status : -1;
 }
 
 static long mount_id(word id, int writable, const char *path) {
-    static char options[16384] = "rescue=nologreplay,subvolid=";
-    static char ext4[16384] = "noload";
-    char *args = id ? options : ext4;
-    unsigned pos = sizeof "rescue=nologreplay,subvolid=" - 1;
+    static char args[16384];
+    const char *options = id ? "rescue=nologreplay,subvolid=" : "noload";
     long flags = READ_ONLY | NO_SUID | NO_DEV | NO_EXEC | NO_ATIME;
 #ifdef LINXNU_PERSISTENCE
-    static char btrfs_write[16384] = "nodiscard,subvolid=";
-    static char ext4_write[16384] = "errors=remount-ro,nodiscard";
     if (writable) {
-        args = id ? btrfs_write : ext4_write;
-        pos = sizeof "nodiscard,subvolid=" - 1;
+        if (!id) options = "errors=remount-ro,nodiscard";
+        else if (home_id) options = "nodiscard,skip_balance,compress=zstd:1,subvolid=";
+        else options = "nodiscard,skip_balance,subvolid=";
         flags &= ~READ_ONLY;
     }
 #else
     if (writable) return -1;
 #endif
+    unsigned pos = 0;
+    while (*options) args[pos++] = *options++;
     if (id) {
         char digits[20];
         unsigned n = 0;
         for (word x = id; x; x /= 10) digits[n++] = (char)('0' + x % 10);
         while (n) args[pos++] = digits[--n];
-        args[pos] = 0;
     }
+    args[pos] = 0;
     return call(MOUNT, (long)"/volume", (long)path, (long)(id ? "btrfs" : "ext4"),
                 flags, (long)args);
 }
@@ -386,14 +442,14 @@ static int attach_home(long root, word selected, int writable) {
     if (!home_id) return 0;
     long target = open_inside(root, "home", 1);
     if (target < 0) return -1;
-    int empty = tree_id(target, selected) && empty_directory(target);
+    int empty = tree_id(target, selected, 0) && empty_directory(target);
     if (close_file(target) || !empty) return -1;
     if (mount_id(home_id, writable, "/sample/home")) return -1;
     home_mounted = 1;
     long fd = call(OPENAT, CWD, (long)"/sample/home", DIRECTORY, 0, 0);
     if (fd < 0) return -1;
     char device[sizeof device_uuid];
-    int valid = tree_id(fd, home_id) && !device_name(fd, device) && same(device, device_uuid);
+    int valid = tree_id(fd, home_id, 1) && !device_name(fd, 1, device) && same(device, device_uuid);
     return close_file(fd) || !valid;
 }
 
@@ -401,7 +457,7 @@ static int checked_mount(word selected, int writable) {
     if (mount_id(selected, writable, "/sample")) return -1;
     long fd = call(OPENAT, CWD, (long)"/sample", DIRECTORY, 0, 0);
     if (fd >= 0) {
-        int valid = (!selected || tree_id(fd, selected)) && identify(fd) == 1 &&
+        int valid = (!selected || tree_id(fd, selected, 1)) && identify(fd) == 1 &&
                     !attach_home(fd, selected, writable);
         if (!close_file(fd) && valid) return 0;
     }
@@ -411,19 +467,22 @@ static int checked_mount(word selected, int writable) {
 }
 
 #ifdef LINXNU_PERSISTENCE
-static word test_id;
-static int test_ready;
+static word verified_id;
+static int verified;
 
-int mount_test_root(void) {
-    if (!test_ready) return -1;
-    test_ready = 0;
-    return checked_mount(test_id, 1);
+int mount_writable_root(void) {
+    if (!verified || home_mounted) return -1;
+    verified = 0;
+    return checked_mount(verified_id, 1);
 }
 #endif
 
 int mount_linux_root(enum volume_format format) {
     word top = format == VOLUME_BTRFS ? TOP_LEVEL : 0;
     word selected = 0;
+#ifdef LINXNU_PERSISTENCE
+    verified = 0;
+#endif
     home_id = 0;
     if (home_mounted || mount_id(top, 0, "/sample")) return -1;
     int status = discover(top, &selected);
@@ -432,8 +491,8 @@ int mount_linux_root(enum volume_format format) {
             checked_mount(selected, 0)) return -1;
     }
 #ifdef LINXNU_PERSISTENCE
-    test_id = selected;
-    test_ready = 1;
+    verified_id = selected;
+    verified = 1;
 #endif
     return 0;
 }

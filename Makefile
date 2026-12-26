@@ -65,6 +65,8 @@ mac-check: | build
 	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST -DLINXNU_DIRECT_TEST -fsyntax-only macos/attached.c macos/storage.c
 	$(MAC_CC) $(MEDIA_READER) -fsyntax-only
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE -fsyntax-only
+	$(MAC_CC) $(MEDIA_RW_CHECK) -fsyntax-only
+	$(MAC_CC) $(MEDIA_RW_CHECK) -DLINXNU_MEDIA_FIXTURE -fsyntax-only
 	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -DLINXNU_WINIT -DLINXNU_WINDOW -DWAYLAND_EGL -c macos/desktop.m -o build/desktop-window.o
@@ -208,11 +210,15 @@ mac-inspect:
 	$(MAC_CC) $(INSPECT) build/root.s -o build/inspect
 
 .PHONY: mac-media-inspect mac-media-check arm-media-check mac-media-root mac-media-desktop arm-media-ready
+.PHONY: mac-media-rw mac-media-rw-check arm-media-rw arm-media-rw-check
 MEDIA_SUPPORT = -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
 MEDIA_READER = $(INSPECT) $(MEDIA_SUPPORT)
 SESSION_ROOT = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG macos/assets.c build/session-config.s
 MEDIA_ROOT = $(SESSION_ROOT) $(MEDIA_SUPPORT) build/desktop-root.s
-MEDIA_LIBS = build/root.s -framework CoreFoundation -framework IOKit -framework DiskArbitration
+MEDIA_FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework DiskArbitration
+MEDIA_LIBS = build/root.s $(MEDIA_FRAMEWORKS)
+MEDIA_RW_CHECK = $(filter-out %.s %.S,$(MEDIA_ROOT)) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE
+MEDIA_RW = $(MEDIA_ROOT) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
 mac-media-inspect:
 	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
 mac-media-check: mac-media-inspect mac-desktop-root
@@ -235,6 +241,15 @@ mac-media-desktop: mac-media-root mac-media-check mac-workstation
 	$(MAC_CC) $(MEDIA_ROOT) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-root
 	python3 -B tests/partition_reader.py --readiness $(NOTIFICATION_APPS) build/desktop-root
 	python3 -B tests/partition_reader.py --desktop-devices
+mac-media-rw: mac-desktop-root mac-quickshell-root
+	$(MAC_CC) $(MEDIA_RW) -o build/media-rw
+mac-media-rw-check: mac-media-rw mac-media-desktop mac-persistence-writer
+	$(MAC_CC) $(MEDIA_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-rw
+	python3 -B tests/partition_mount.py --devices
+arm-media-rw: arm-desktop-root arm-quickshell-root build/ref-persistence.o
+	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/ref-desktop-root.s build/ref-persistence.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-mounted-rw
+arm-media-rw-check: arm-media-rw arm-media-ready arm-persistence-writer
+	python3 -B tests/partition_mount.py --linux $(WINIT_RUN)
 MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability
