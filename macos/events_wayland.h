@@ -1,5 +1,5 @@
 #ifdef __APPLE__
-#include <sys/attr.h>
+#include <sys/mount.h>
 #endif
 #ifdef LINXNU_QT
 #include <stdio.h>
@@ -693,27 +693,25 @@ static long backing_punch(struct object *o, word start, word length) {
     struct stat st;
     if (!anonymous_file(o->handle, &st) || (word)st.st_size != o->size) return -5;
 #ifdef __APPLE__
-    struct attrlist request = {.bitmapcount = ATTR_BIT_MAP_COUNT,
-        .volattr = ATTR_VOL_INFO | ATTR_VOL_MINALLOCATION | ATTR_VOL_CAPABILITIES};
-    struct {
-        uint32_t length;
-        unsigned char allocation[sizeof(off_t)];
-        vol_capabilities_attr_t caps;
-    } info = {0};
-    if (fgetattrlist(o->handle, &request, &info, sizeof info, 0)) return punch_error(errno);
-    unsigned i = VOL_CAPABILITIES_INTERFACES;
-    off_t unit;
-    memcpy(&unit, info.allocation, sizeof unit);
-    if (info.length != sizeof info || unit <= 0 || unit > MAX_BUFFER ||
-        !(info.caps.valid[i] & info.caps.capabilities[i] & VOL_CAP_INT_PUNCHHOLE)) return -95;
     if (start >= o->size) return 0;
-    word end = start + length, block = (word)unit;
+    word end = start + length;
     if (end > o->size) end = o->size;
+    if (end - start < PAGE_SIZE_GUEST) return zero_fragment(o->handle, start, end);
+    struct statfs volume;
+    if (fstatfs(o->handle, &volume)) return punch_error(errno);
+    word block = volume.f_bsize;
+    if (!block || block > MAX_BUFFER || (block & (block - 1))) return -95;
+    if (block < PAGE_SIZE_GUEST) block = PAGE_SIZE_GUEST;
     word first = (start + block - 1) / block * block;
     word last = end - end % block;
     if (first >= last) return zero_fragment(o->handle, start, end);
     fpunchhole_t hole = {.fp_offset = (off_t)first, .fp_length = (off_t)(last - first)};
-    if (fcntl(o->handle, F_PUNCHHOLE, &hole) < 0) return punch_error(errno);
+    if (fcntl(o->handle, F_PUNCHHOLE, &hole) < 0) {
+        int error = errno;
+        if (error == EINVAL || error == EBUSY || punch_error(error) == -95)
+            return zero_fragment(o->handle, start, end);
+        return punch_error(error);
+    }
     long rc = zero_fragment(o->handle, start, first);
     return rc ? rc : zero_fragment(o->handle, last, end);
 #else

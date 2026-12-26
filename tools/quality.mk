@@ -27,6 +27,12 @@ CLIENT_EXEC_LINK = -Wl,-dead_strip
 else
 CLIENT_EXEC_LINK = -ffunction-sections -fdata-sections -Wl,--gc-sections
 endif
+.PHONY: check-discard
+check: check-discard
+check-discard: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_DESKTOP -DLINXNU_THREADS -fvisibility=hidden $(CLIENT_EXEC_LINK) -pthread tests/discard.c threads/runtime.c -o build/test-discard
+	./build/test-discard
+
 check-client-exec: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DBUNDLE -DSESSION -DLINXNU_ROOT -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -fvisibility=hidden $(CLIENT_EXEC_LINK) -pthread tests/client_exec.c macos/events.c threads/runtime.c -o build/test-client-exec
 	./build/test-client-exec
