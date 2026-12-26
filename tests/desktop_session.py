@@ -1,5 +1,7 @@
+import contextlib
 import os
 import re
+import socket
 import sys
 import tempfile
 import time
@@ -62,7 +64,56 @@ def check_switch(session, stream):
     print("PASS upstream Pond switch changed the clock to 12 hours and back", flush=True)
 
 
-def exercise(cwd, frames, errors, compositor, panel, weston, image, pond):
+def triangle(frame):
+    data = memoryview(frame).cast("I")
+    corners = [[], [], []]
+    colors = set()
+    for y in range(32, HEIGHT, 5):
+        for x in range(0, WIDTH, 5):
+            pixel = data[y*WIDTH+x]
+            b, g, r = pixel & 255, (pixel >> 8) & 255, (pixel >> 16) & 255
+            if not 252 <= b+g+r <= 258:
+                continue
+            colors.add(pixel)
+            if max(b, g, r) > 192:
+                corners[0 if b > 192 else 1 if g > 192 else 2].append((x, y))
+    if len(colors) < 250 or min(map(len, corners)) < 8:
+        return None
+    (bx, by), (gx, gy), (rx, ry) = [
+        (sum(x for x, _ in points) / len(points), sum(y for _, y in points) / len(points))
+        for points in corners]
+    if min(gy, ry) - by < 120 or abs(ry-gy) > 15 or abs(2*bx-rx-gx) > 20 or abs(gx-rx) < 30:
+        return None
+    return round(gx-rx)
+
+
+def check_egl(session, stream, window):
+    initial = window["layout"]["window_size"]
+    require(window["app_id"] == "org.freedesktop.weston.simple-egl" and initial[1] < HEIGHT,
+            "Unexpected Weston EGL client or initial geometry")
+    for index, size in enumerate((initial, [WIDTH, HEIGHT], initial)):
+        if index:
+            session.request({"Action": {"FullscreenWindow": {"id": window["id"]}}})
+        background = bytes.fromhex("000000ff" if index == 1 else "372315ff")
+        widths = set()
+        for _ in range(40):
+            frame = next(stream)
+            if frame[:4] != background:
+                continue
+            value = triangle(frame)
+            if value is not None:
+                widths.add(value)
+            if len(widths) >= (1 if index else 2):
+                break
+        else:
+            raise ValueError(f"Missing shaded Weston triangle at {size}")
+        active, = session.request("Windows")["Windows"]
+        require(active["id"] == window["id"] and active["layout"]["window_size"] == size,
+                "Window size and rendered triangle disagree")
+        print(f"PASS Weston EGL triangle at {size[0]}x{size[1]}", flush=True)
+
+
+def exercise(cwd, frames, errors, compositor, panel, weston, image, pond, egl):
     config = CLIENT_CONFIG if image is None else None
     with desktop(compositor, cwd, config, frames, errors, image) as (session, niri):
         stream = captures(frames, niri)
@@ -72,32 +123,45 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image, pond):
         require(session.request("Layers") == {"Layers": []}, "Unexpected layer on startup")
         session.ipc.settimeout(20)
         session.ipc.sendall(b'"EventStream"\n')
-        with session.ipc.makefile("rb") as events, session.application(panel, shell=True) as qs:
+        with session.ipc.makefile("rb") as events, contextlib.ExitStack() as clients:
+            previous = socket.getdefaulttimeout()
+            try:
+                if image is None:
+                    socket.setdefaulttimeout(45)
+                qs = clients.enter_context(session.application(panel, shell=True))
+            finally:
+                socket.setdefaulttimeout(previous)
             require(message(events) == {"Ok": "Handled"}, "Missing Niri events")
             check_clock((frame[:32 * WIDTH * 4] for frame in stream), WIDTH)
             require(session.request("Layers") == {"Layers": [LAYER]}, "Quickshell missing from top layer")
             print("PASS hosted Quickshell panel, monitor geometry and ticking clock", flush=True)
             if pond:
                 check_switch(session, stream)
-            with session.application(weston):
+            title = "simple-egl" if egl else "simple-shm"
+            with session.application(weston) as child:
                 for _ in range(64):
                     event = message(events)
                     if "WindowOpenedOrChanged" in event:
                         item = event["WindowOpenedOrChanged"]["window"]
-                        if item["is_focused"] and item["title"] == "simple-shm":
+                        if item["is_focused"] and item["title"] == title:
                             break
                 else:
                     raise ValueError("No focused Weston client")
-                for _ in range(12):
-                    frame = next(stream)
-                    pixels = memoryview(frame)[32 * WIDTH * 4:].cast("I")
-                    if frame[:4] == bytes.fromhex("372315ff") and len(set(pixels)) > 256:
-                        break
+                if egl:
+                    check_egl(session, stream, item)
                 else:
-                    raise ValueError("No app pixels below the panel")
+                    for _ in range(12):
+                        frame = next(stream)
+                        pixels = memoryview(frame)[32 * WIDTH * 4:].cast("I")
+                        if frame[:4] == bytes.fromhex("372315ff") and len(set(pixels)) > 256:
+                            break
+                    else:
+                        raise ValueError("No app pixels below the panel")
                 require(qs.poll() is None and session.request("Layers") == {"Layers": [LAYER]},
                         "Quickshell exited while Weston was active")
                 session.request({"Action": {"CloseWindow": {"id": item["id"]}}})
+                if egl:
+                    require(child.wait(timeout=60) == 0, "Weston EGL did not close cleanly")
             require(session.request("Windows") == {"Windows": []}, "Weston window survived exit")
             print("PASS separate Quickshell and Weston processes displayed together", flush=True)
         require(session.request("Layers") == {"Layers": []}, "Quickshell layer survived exit")
@@ -108,12 +172,14 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image, pond):
 
 def run(mode, *args, image=None):
     require(mode in ("metal", "linux") and len(args) >= 3, "Expected renderer, Niri, Quickshell and Weston")
+    egl = args[:1] == ("--egl",)
+    args = args[int(egl):]
     pond = args[:1] == ("--pond",)
     prefix = list(args[int(pond):-3])
     commands = [[*prefix, Path(path).resolve()] for path in args[-3:]]
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
-            exercise(cwd, frames, errors, *commands, image, pond)
+            exercise(cwd, frames, errors, *commands, image, pond, egl)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)
@@ -121,13 +187,27 @@ def run(mode, *args, image=None):
         require(not os.listdir(cwd), "An app wrote to its host working directory")
         if image is not None:
             reports = re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)
+            require(b"Unable to set lock marker" not in log and b"Could not lock instance" not in log,
+                    "Quickshell could not acquire Linux file locks")
             require(b"Verified 97 Niri files on read-only Linux root" in log and
                     re.search(rb"Verified 1\d\d Quickshell files on read-only Linux root", log) and
                     len(reports) == 2 and len(set(reports)) == 1,
                     "Missing graphical file checks or clean Linux unmounts")
+        if egl:
+            report = re.findall(rb"Wayland EGL shared buffers (\d+) submitted, (\d+) released, (\d+) callbacks, "
+                                rb"(\d+) peak in flight", log)
+            require(len(report) == 1, "Missing Weston EGL buffer accounting")
+            sent, released, done, peak = map(int, report[0])
+            require(sent == released == done and sent >= 4 and peak in (1, 2),
+                    "Incomplete Weston EGL buffer retirement")
+            require(b"Wayland EGL shared buffers at 3 negotiated sizes" in log, "EGL framebuffers did not resize")
+            print(f"PASS {sent} Weston EGL frames released and acknowledged")
+        exit_line = b"simple-egl exiting" if egl else b"simple-shm exiting"
         require(b"Configuration Loaded" in log and b"Exiting due to IPC request" in log and
-                b"Failed to copy" not in log and b"simple-shm exiting" in log, "Missing clean client exit")
-        require((b"ANGLE Metal Renderer" if mode == "metal" else b"softpipe") in log, "Unexpected renderer")
+                b"Failed to copy" not in log and exit_line in log, "Missing clean client exit")
+        renderer = b"ANGLE Metal Renderer" if mode == "metal" else b"softpipe"
+        reports = re.findall(rb"Wayland GLES renderer (.+)", log)
+        require(len(reports) == 1 + int(egl) and all(renderer in line for line in reports), "Unexpected renderer")
         require(len(re.findall(rb"Wayland client shared [1-9]\d* pools", log)) == 2, "Missing shared buffers")
         total, releases, callbacks, peak = map(int, re.search(
             rb"Wayland GPU buffers (\d+) submitted, (\d+) released, (\d+) callbacks, (\d+) peak in flight", log).groups())

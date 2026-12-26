@@ -8,7 +8,7 @@ from pathlib import Path
 
 from desktop_session import captures, dismiss
 from nested import send_input
-from session import command_stream, desktop, root_image
+from session import command_stream, desktop, root_image, shared_root
 from volumes import digest
 from winit import WIDTH, require
 
@@ -57,10 +57,11 @@ def locked(path):
 
 
 def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
-    with desktop(compositor, cwd, None, frames, errors, image) as (session, niri):
+    with shared_root(bash, image, cwd, errors) as root, desktop(
+            compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
-        with command_stream(bash, image, cwd, errors) as (client, shell), session.connection() as ipc:
+        with command_stream(bash, root, cwd, errors) as (client, shell), session.connection() as ipc:
             channels = {"niri": ipc, "shell": client}
             with session.application(panel, shell=True, channels=channels) as qs:
                 client.close()
@@ -75,7 +76,8 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 locked(path)
                 commands = ("echo $BASH_VERSION", "niri --version", "python3.14 -ISB -c 'print(6*7)'",
                             "gawk 'NR==1' /etc/xdg/niri/config.kdl", "gawk 'NR==1' /etc/xdg/quickshell/shell.qml",
-                            "echo 42", "echo 'workspace \"One\"'", "echo 'import Quickshell'")
+                            "echo 42", "echo 'workspace \"One\"'", "echo 'import Quickshell'",
+                            "test -d /tmp/quickshell/by-id && echo 42")
                 for count, line in enumerate(commands, 1):
                     type_line(session.seat, line)
                     deadline = time.monotonic() + 42
@@ -87,7 +89,8 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                                 f"No command output for {line}")
                     require(len(lines) == count, f"Unexpected response for {line}")
                     print(f"PASS Linux keyboard command {line}", flush=True)
-                require(len({tuple(rows) for rows in lines[2:5]}) == 3 and lines[2:5] == lines[5:8],
+                require(len({tuple(rows) for rows in lines[2:5]}) == 3 and lines[2:5] == lines[5:8]
+                        and lines[8] == lines[2],
                         "Rendered Python result or Linux configuration did not match")
                 send_input(session.seat, ((1, 103, 1), (1, 103, 0), (1, 28, 1), (1, 28, 0)))
                 deadline = time.monotonic() + 30
@@ -122,10 +125,12 @@ def run(path, *args):
             fcntl.flock(independent, fcntl.LOCK_EX | fcntl.LOCK_NB)
         require(before == digest(path), "The Linux root changed")
         reports = re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)
-        require(len(reports) == 3 and len(set(reports)) == 1 and b"Verified 97 Niri files" in log and
+        require(len(reports) == 1 and b"Verified 97 Niri files" in log and
                 re.search(rb"Verified 1\d\d Quickshell files on read-only Linux root", log),
-                "Missing independent clean Linux unmounts")
+                "Missing graphical checks or single clean Linux unmount")
         require(b"Exiting due to IPC request" in log and b"WARN scene" not in log, "Quickshell failed")
+        require(b"Unable to set lock marker" not in log and b"Could not lock instance" not in log,
+                "Quickshell could not acquire Linux file locks")
         print("PASS Bash output and history, shared read-only root, lock lifetime and clean shutdown")
 
 

@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stddef.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -117,7 +118,7 @@ static int receive(struct session *s, void *data, size_t size) {
 #endif
         ssize_t n = recvmsg(s->socket, &msg, flags);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && s->closing && errno == ECONNRESET && !pos) return 0;
+        if (n < 0 && s->closing && (errno == ECONNRESET || errno == ENOTCONN) && !pos) return 0;
         if (n <= 0) return n == 0 && !pos ? 0 : -1;
         if (!accept_fds(s, &msg)) return -1;
         pos += n;
@@ -155,7 +156,7 @@ static int send_event(struct session *s, uint32_t id, unsigned op, const uint32_
         ssize_t written = sendmsg(s->socket,&msg,flags);
         if (written < 0 && errno == EINTR) continue;
         if (written <= 0) {
-            if (s->closing && written < 0 && (errno == ECONNRESET || errno == EPIPE))
+            if (s->closing && written < 0 && (errno == ECONNRESET || errno == EPIPE || errno == ENOTCONN))
                 s->disconnected = 1;
             return 0;
         }
@@ -728,15 +729,20 @@ static int request(struct session *s, uint32_t id, unsigned op, uint32_t *p, uns
 static int session(struct session *s) {
     if (!create(s,1,DISPLAY,1)) return -1;
     const char *reason = "Invalid or unsupported Wayland request";
+    uint32_t header[2] = {0};
     for (;;) {
-        uint32_t header[2], data[MAX_REQUEST/4];
+        uint32_t data[MAX_REQUEST/4];
+        header[0] = header[1] = 0;
         if (!wait_ready(s)) {
             reason = "Invalid input datagram or Wayland socket failure";
             break;
         }
         int ok = receive(s,header,sizeof header);
         if (!ok && !s->fds) return 0;
-        if (ok != 1) break;
+        if (ok != 1) {
+            reason = "Incomplete Wayland header or descriptors";
+            break;
+        }
         unsigned size = header[1]>>16;
         if (size < 8 || size % 4 || size > MAX_REQUEST || receive(s,data,size-8) != 1) break;
         if (!request(s,header[0],header[1]&65535,data,size/4-2)) {
@@ -746,30 +752,12 @@ static int session(struct session *s) {
         }
     }
     if (s->disconnected) return 0;
+    fprintf(stderr,"%s, object %u opcode %u size %u pending fds %u closing %d errno %d\n",
+            reason,header[0],header[1]&65535,header[1]>>16,s->fds,s->closing,errno);
     uint32_t error[MAX_EVENT] = {1,1};
     unsigned count = 2+string(error+2,reason);
     emit(s,1,0,error,count);
     return -1;
-}
-
-static int unnamed(const struct sockaddr_un *addr, socklen_t len) {
-    if (addr->sun_family != AF_UNIX) return 0;
-#ifdef __APPLE__
-    static const char empty[sizeof(struct sockaddr)-offsetof(struct sockaddr_un,sun_path)];
-    if (len == sizeof(struct sockaddr)) return !memcmp(addr->sun_path,empty,sizeof empty);
-#endif
-    return len == offsetof(struct sockaddr_un,sun_path);
-}
-
-int lx_unnamed_socket(int fd, int expected) {
-    int type;
-    socklen_t size = sizeof type;
-    if (getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) || type != expected) return 0;
-    struct sockaddr_un addr;
-    socklen_t len = sizeof addr;
-    if (getpeername(fd,(struct sockaddr *)&addr,&len) || !unnamed(&addr,len)) return 0;
-    len = sizeof addr;
-    return !getsockname(fd,(struct sockaddr *)&addr,&len) && unnamed(&addr,len);
 }
 
 int lx_serve(int fd, const struct lx_output *output) {

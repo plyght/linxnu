@@ -1,4 +1,8 @@
 #include "server.h"
+#ifdef WAYLAND_EGL
+#include "egl.h"
+#include <dlfcn.h>
+#endif
 #include "../macos/port.h"
 #include "../macos/address.h"
 #include <errno.h>
@@ -29,6 +33,11 @@ enum {
 #else
     FILES = 3,
 #endif
+#if defined(LINXNU_WESTON_CLIENT) && defined(WAYLAND_EGL)
+    APP_FILES = FILES-LX_SLOTS, CURSOR_RESERVE = 1 << 20,
+#else
+    APP_FILES = FILES, CURSOR_RESERVE = 0,
+#endif
     KEYMAP = HANDLE+HANDLES
 };
 extern unsigned char ash_text[] __asm__("_ash_text");
@@ -40,7 +49,6 @@ extern unsigned char client_data[] __asm__("_wayland_client_data");
 extern unsigned char ffi[] __asm__("_wayland_ffi");
 extern unsigned char ffi_data[] __asm__("_wayland_ffi_data");
 #ifdef WAYLAND_EGL
-#include "egl.h"
 extern unsigned char win[] __asm__("_wayland_window");
 extern unsigned char win_data[] __asm__("_wayland_window_data");
 extern unsigned char cursor[] __asm__("_wayland_cursor");
@@ -71,7 +79,7 @@ static struct backing {
     int fd;
     dev_t device;
     ino_t inode;
-    word size, mapped;
+    word size, mapped, capacity;
     void *mapping;
     int used, sealed, transferred;
 } files[FILES], *handles[HANDLES];
@@ -214,7 +222,7 @@ static int available(struct backing *file) {
 
 static long shared_file(const word *r) {
     if (r[1] != 3 || !valid(r[0],1,0)) return -22;
-    for (int i = 0; i < FILES; ++i) {
+    for (int i = 0; i < APP_FILES; ++i) {
 #ifdef LINXNU_WESTON_CLIENT
         if (files[i].used && !available(files+i)) continue;
 #else
@@ -234,18 +242,24 @@ static long shared_file(const word *r) {
 #include "pool.h"
 
 #ifdef LINXNU_WESTON_CLIENT
-static int request_pool(struct backing *file, uint32_t size) {
-    if (file->fd >= 0) return file->size == size;
-    word total = size;
-    for (int i = 0; i < FILES; ++i) total += files[i].size;
+static int request_pool(struct backing *file, uint32_t size, uint32_t reserve) {
+    if (file->fd >= 0) {
+        if (size < file->size || size > file->capacity) return 0;
+        file->size = size;
+        return 1;
+    }
+    uint32_t capacity = size < reserve ? reserve : size;
+    word total = capacity;
+    for (int i = 0; i < FILES; ++i) total += files[i].capacity;
     if (total > 2*LIMIT) return 0;
     struct stat st;
-    int fd = lx_pool_request(pair[1],size,&st);
+    int fd = lx_pool_request(pair[1],capacity,&st);
     if (fd < 0) return 0;
     for (int i = 0; i < FILES; ++i)
         if (files[i].fd >= 0 && st.st_dev == files[i].device && st.st_ino == files[i].inode) goto invalid;
     file->fd = fd;
     file->size = size;
+    file->capacity = capacity;
     file->device = st.st_dev;
     file->inode = st.st_ino;
     return 1;
@@ -271,7 +285,7 @@ static long shared_op(const word *r, struct backing *file) {
     }
     if (r[8] == 47 && !r[1] && !r[2] && r[3] && r[3] <= LIMIT) {
 #ifdef LINXNU_WESTON_CLIENT
-        if (!request_pool(file,(uint32_t)r[3])) reject_pool();
+        if (!request_pool(file,(uint32_t)r[3],CURSOR_RESERVE)) reject_pool();
         return 0;
 #else
         static const unsigned char zero[16384];
@@ -681,7 +695,21 @@ int main(int argc, char **argv) {
     pair[0] = STDIN_FILENO;
     pair[1] = STDOUT_FILENO;
     output.keymap = -1;
+#ifdef WAYLAND_EGL
+#ifdef __APPLE__
+    int ready = lx_metal_start();
+    if (ready) return ready;
+    int result = session();
+    return !lx_metal_finish() || result;
+#else
+    struct lx_library lib = {dlopen("libEGL.so.1",RTLD_NOW|RTLD_LOCAL),
+                             dlopen("libGLESv2.so.2",RTLD_NOW|RTLD_LOCAL)};
+    if (!lx_egl_init(lib,NULL,NULL)) return 1;
+    return session() != 0 || !lx_egl_ok();
+#endif
+#else
     return session() != 0;
+#endif
 }
 #else
 int lx_run(const struct lx_output *target, const char *argument) {
@@ -702,8 +730,15 @@ void lx_drop_connection(void) {
 }
 
 int lx_frame_pool(size_t bytes, void **mapping) {
+    if (!bytes || bytes > LIMIT || !mapping) return -1;
+#ifdef LINXNU_WESTON_CLIENT
+    struct backing *file = files+APP_FILES;
+    while (file < files+FILES && file->used) ++file;
+    if (file == files+FILES || !request_pool(file,(uint32_t)bytes,0)) return -1;
+#else
     struct backing *file = files+FILES-1;
-    if (!bytes || bytes > LIMIT || file->used || file->mapping || ftruncate(file->fd,bytes)) return -1;
+    if (file->used || file->mapping || ftruncate(file->fd,bytes)) return -1;
+#endif
     void *p = mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,file->fd,0);
     if (p == MAP_FAILED) return -1;
     file->used = 1;
@@ -715,11 +750,19 @@ int lx_frame_pool(size_t bytes, void **mapping) {
 }
 
 int lx_release_pool(int fd) {
-    struct backing *file=files+FILES-1;
-    if (backing(fd) != file || !file->mapping || munmap(file->mapping,file->mapped)) return -1;
+    struct backing *file = backing(fd);
+#ifdef LINXNU_WESTON_CLIENT
+    if (!file || file < files+APP_FILES) return -1;
+#else
+    if (file != files+FILES-1) return -1;
+#endif
+    if (!file->mapping || munmap(file->mapping,file->mapped)) return -1;
     handles[fd-HANDLE] = NULL;
     file->mapping = NULL;
     file->used = 0;
+#ifdef LINXNU_WESTON_CLIENT
+    if (!available(file)) return -1;
+#endif
     return 0;
 }
 #endif

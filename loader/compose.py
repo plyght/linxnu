@@ -5,7 +5,7 @@ import tarfile
 from pathlib import Path
 
 from catalog import ROOT, ELFS, PROGRAMS, FILESYSTEM, PACKAGES, SHELL, PYTHON
-from elf import MAX_IMAGES, closure, load, require
+from elf import MAX_IMAGES, closure, file_digests, load, require
 from fetch import CACHE, checked
 from plan import INDEX_PATH, INDEX, distro, emit
 from roots import BASE, BYTES, describe, make_image, materialize
@@ -161,27 +161,28 @@ def generate(path, linux, profile=""):
         for record in programs:
             print(".quad " + ",".join(map(str, record)), file=target)
         print(".globl _bundle_files\n_bundle_files:", file=target)
-        offset = 0
+        hashes = bytearray()
+        verified = 0
         for obj in objects:
             name = "/" + sources[obj.elf.name][1].as_posix()
             require(len(name) < 80, "path too long")
-            print(f'.quad {offset},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
-            offset += len(obj.elf.data)
+            print(f'.quad {len(hashes)},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
+            hashes.extend(file_digests(obj.elf.data))
+            verified += len(obj.elf.data)
         print(".globl _bundle_extra_count\n_bundle_extra_count:\n.quad", len(modules), file=target)
         print(".globl _bundle_extras\n_bundle_extras:", file=target)
         for p, data in modules:
             name = "/" + p.as_posix()
             require(len(name) < 80, "path too long")
             print(".quad", PROGRAM_ORDER.index("python3.14"), file=target)
-            print(f'.quad {offset},{len(data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
-            offset += len(data)
-        print(".globl _bundle_blob\n_bundle_blob:", file=target)
-        for obj in objects:
-            root, relative = sources[obj.elf.name]
-            print(f'.incbin "{root / relative}"', file=target)
-        for _, data in modules:
-            print(*distro.raw(data, 0, len(data)), sep="\n", file=target)
-    print(f"{len(programs)} executables, {len(objects)} distinct objects, {offset} bytes verified")
+            print(f'.quad {len(hashes)},{len(data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
+            hashes.extend(file_digests(data))
+            verified += len(data)
+        print(".globl _bundle_hashes\n_bundle_hashes:", file=target)
+        for offset in range(0, len(hashes), 32):
+            print(".byte " + ",".join(map(str, hashes[offset:offset + 32])), file=target)
+        print(".globl _bundle_hash_end\n_bundle_hash_end:", file=target)
+    print(f"{len(programs)} executables, {len(objects)} distinct objects, {verified} bytes verified by {len(hashes)} digest bytes")
     if linux:
         print(" ".join(f"-Wl,--defsym,{o.delta}={o.data}-{o.text}" for o in objects))
 

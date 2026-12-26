@@ -7,6 +7,7 @@ import socket
 import stat
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 
 def endpoints(channel, tag, count):
@@ -71,12 +72,48 @@ def root_env(image):
     return env
 
 
+def client_env():
+    env = os.environ.copy()
+    for key in ("LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT"):
+        env.pop(key, None)
+    return env
+
+
+class SharedRoot(NamedTuple):
+    compositor: socket.socket
+    panel: socket.socket
+    shell: socket.socket
+
+
 @contextlib.contextmanager
-def command_stream(command, image, cwd, errors):
+def shared_root(command, image, cwd, errors):
+    with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
+        channels = []
+        fds = []
+        for _ in SharedRoot._fields:
+            client, service = socket.socketpair()
+            channels.append(clients.enter_context(client))
+            fds.append(services.enter_context(service).fileno())
+        args = [*command, "--root-service", *map(str, fds)]
+        with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=root_env(image),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
+            services.close()
+            try:
+                yield SharedRoot(*channels)
+            finally:
+                clients.close()
+                if process.wait(timeout=30):
+                    raise RuntimeError(f"Linux filesystem exited with status {process.returncode}")
+
+
+@contextlib.contextmanager
+def command_stream(command, root, cwd, errors):
     client, server = socket.socketpair()
-    with client, server, launch([*command, "--command-stream"], cwd=cwd, env=root_env(image),
-                                pass_fds=[image.fileno()], stdin=server, stdout=server, stderr=errors,
+    fd = root.shell.fileno()
+    with client, server, launch([*command, "--command-fd", str(fd)], cwd=cwd, env=client_env(),
+                                pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
                                 start_new_session=True) as shell:
+        root.shell.close()
         server.close()
         yield client, shell
         client.close()
@@ -86,11 +123,12 @@ def command_stream(command, image, cwd, errors):
 
 
 class Desktop:
-    def __init__(self, channel, cwd, errors, image=None):
+    def __init__(self, channel, cwd, errors, image=None, root=None):
         self.channel = channel
         self.cwd = cwd
         self.errors = errors
         self.image = image
+        self.root = root
         self.channel.settimeout(45)
         self.ipc, self.seat = endpoints(channel, b"I", 2)
         self.seat.settimeout(5)
@@ -140,15 +178,21 @@ class Desktop:
                         raise ValueError("Invalid or repeated Quickshell stream")
                     extra += (stream.fileno(),)
                     args.extend([f"--{name}-fd", str(stream.fileno())])
-                args.append("--no-color")
-                if self.image is not None:
+                if self.root is not None:
+                    extra += (self.root.panel.fileno(),)
+                    args.extend(["--root-fd", str(self.root.panel.fileno())])
+                    env = client_env()
+                elif self.image is not None:
                     extra += (self.image.fileno(),)
                     env = root_env(self.image)
+                args.append("--no-color")
             process = stack.enter_context(launch(args, pass_fds=extra, cwd=self.cwd, env=env,
                                                  stdin=display, stdout=allocator, stderr=self.errors))
             display.close()
             allocator.close()
             if shell:
+                if self.root is not None:
+                    self.root.panel.close()
                 child.close()
                 ipc, = endpoints(parent, b"Q", 1)
                 stack.enter_context(ipc)
@@ -161,8 +205,8 @@ class Desktop:
 
 
 @contextlib.contextmanager
-def desktop(command, cwd, config, output, errors, image=None, notify=None):
-    if (config is None) == (image is None):
+def desktop(command, cwd, config, output, errors, image=None, notify=None, root=None):
+    if sum(option is not None for option in (config, image, root)) != 1:
         raise ValueError("Expected one Niri configuration source")
     host, guest = socket.socketpair()
     with host, guest, contextlib.ExitStack() as stack:
@@ -173,7 +217,12 @@ def desktop(command, cwd, config, output, errors, image=None, notify=None):
             fds.append(notify.fileno())
         args.extend(["--session-fd", str(guest.fileno())])
         env = None
-        if image is None:
+        if root is not None:
+            source = subprocess.DEVNULL
+            fds.append(root.compositor.fileno())
+            args.extend(["--root-fd", str(root.compositor.fileno())])
+            env = client_env()
+        elif image is None:
             source = stack.enter_context(tempfile.TemporaryFile())
             source.write(config)
             source.seek(0)
@@ -185,7 +234,9 @@ def desktop(command, cwd, config, output, errors, image=None, notify=None):
         args.extend(["--config", "config.kdl"])
         with launch(args, pass_fds=fds, cwd=cwd, env=env, stdin=source, stdout=output, stderr=errors) as niri:
             guest.close()
-            with contextlib.closing(Desktop(host, cwd, errors, image)) as session:
+            if root is not None:
+                root.compositor.close()
+            with contextlib.closing(Desktop(host, cwd, errors, image, root)) as session:
                 yield session, niri
             if niri.poll() is None:
                 host.sendall(b"Q")

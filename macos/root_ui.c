@@ -81,7 +81,7 @@ int desktop_root_plugin(syscall_fn call, size_t index, unsigned char *data, size
 }
 #endif
 
-static int prepare(syscall_fn call) {
+int desktop_prepare(syscall_fn call) {
     uintptr_t bytes = (uintptr_t)hashes - (uintptr_t)entries;
     size_t count = bytes / sizeof *entries;
     if (bytes % sizeof *entries || count != info[1] || !info[0] || info[0] >= count ||
@@ -136,7 +136,7 @@ int desktop_root(linux_uname_fn identity, service_fn service, syscall_fn call, e
     if (saved < 0) return -1;
     int result = -1;
     if (!one(call, 51, (long)".")) {
-        if (!one(call, 49, (long)"/") && !prepare(call)) result = run_desktop(identity, service, call, execute);
+        if (!one(call, 49, (long)"/") && !desktop_prepare(call)) result = run_desktop(identity, service, call, execute);
         if (one(call, 50, saved) || one(call, 51, (long)".") || one(call, 49, (long)"/")) result = -1;
     }
     if (one(call, 57, saved)) result = -1;

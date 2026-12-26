@@ -19,6 +19,12 @@ QT_PLUGINS = {
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 
 
+def file_digests(data):
+    chunk = 65536
+    return b"".join(hashlib.sha256(data[offset:offset + chunk]).digest()
+                    for offset in range(0, len(data), chunk))
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)

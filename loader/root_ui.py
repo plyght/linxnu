@@ -1,4 +1,3 @@
-import hashlib
 import sys
 import tarfile
 import tempfile
@@ -8,10 +7,10 @@ import assets
 import qt
 import winit
 from desktop_packages import ELFS, regular, require
+from elf import file_digests
 from fetch import checked, members
 
 CONFIG = Path("etc/xdg/niri/config.kdl")
-CHUNK = 65536
 
 
 def niri_files(scratch, offline):
@@ -71,9 +70,9 @@ def manifest(out, linux, images, plugins, files):
         print(f'.quad {len(data)},{mapped.get(path, 0)}\n.asciz "{name}"\n.space {95 - len(name)}', file=out)
     print(".globl _lx_root_hashes\n_lx_root_hashes:", file=out)
     for data in sources.values():
-        for start in range(0, len(data), CHUNK):
-            digest = hashlib.sha256(data[start:start + CHUNK]).digest()
-            print(".byte " + ",".join(map(str, digest)), file=out)
+        hashes = file_digests(data)
+        for offset in range(0, len(hashes), 32):
+            print(".byte " + ",".join(map(str, hashes[offset:offset + 32])), file=out)
     print(".globl _lx_root_end\n_lx_root_end:", file=out)
 
 

@@ -1,5 +1,9 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 struct lx_frame {
     const uint32_t *pixels;
@@ -32,5 +36,23 @@ struct lx_output {
 };
 
 int lx_serve(int, const struct lx_output *);
-int lx_unnamed_socket(int, int);
+static inline int lx_unnamed_address(const struct sockaddr_un *addr, socklen_t len) {
+    if (addr->sun_family != AF_UNIX) return 0;
+#ifdef __APPLE__
+    static const char empty[sizeof(struct sockaddr)-offsetof(struct sockaddr_un,sun_path)];
+    if (len == sizeof(struct sockaddr)) return !memcmp(addr->sun_path,empty,sizeof empty);
+#endif
+    return len == offsetof(struct sockaddr_un,sun_path);
+}
+
+static inline int lx_unnamed_socket(int fd, int expected) {
+    int type;
+    socklen_t size = sizeof type;
+    if (getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&size) || type != expected) return 0;
+    struct sockaddr_un addr;
+    socklen_t len = sizeof addr;
+    if (getpeername(fd,(struct sockaddr *)&addr,&len) || !lx_unnamed_address(&addr,len)) return 0;
+    len = sizeof addr;
+    return !getsockname(fd,(struct sockaddr *)&addr,&len) && lx_unnamed_address(&addr,len);
+}
 int lx_run(const struct lx_output *, const char *);

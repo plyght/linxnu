@@ -12,6 +12,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef LINXNU_WESTON_CLIENT
+enum { SHM_SLOTS = LX_SLOTS };
+#else
+enum { SHM_SLOTS = 1 };
+#endif
+
 struct wl_egl_window {
     intptr_t version;
     int width, height, dx, dy, attached_width, attached_height;
@@ -63,11 +69,11 @@ static const struct method factory_methods[] = {
 static const struct interface factory = {LX_FACTORY,1,2,factory_methods,0,NULL};
 
 static struct connection {
-    void *display, *queue, *proxy, *shm, *buffer;
+    void *display, *queue, *proxy, *shm;
     struct wl_egl_window *window;
     EGLDisplay native;
-    EGLSurface surface;
-    int width, height, fd, busy, failed;
+    EGLSurface surface, shared;
+    int width, height, failed;
     unsigned frames, platform_display, platform_window, fallback;
     void *pixels;
     unsigned char *rgba;
@@ -96,7 +102,8 @@ static struct {
     uint32_t generation;
     struct lx_image {
         EGLSurface surface;
-        void *buffer, *callback;
+        void *buffer, *callback, *pixels;
+        int fd, width, height;
         unsigned sequence;
         int busy;
     } images[LX_SLOTS];
@@ -126,7 +133,7 @@ static void image_released(void *ctx, void *buffer) {
     struct lx_image *image = ctx;
     struct lx_target *target = direct.targets+(image-direct.images);
     if (buffer != image->buffer || !image->busy || !direct.pending ||
-        image->sequence != direct.released+1 || !lx_move(target,LX_RELEASED,LX_RENDER)) {
+        (direct.limit && (image->sequence != direct.released+1 || !lx_move(target,LX_RELEASED,LX_RENDER)))) {
         w.failed = 1;
         return;
     }
@@ -181,6 +188,29 @@ static int native_images(EGLDisplay dpy, EGLConfig config, const EGLint *bounds)
     return 1;
 }
 
+static int queue_image(struct lx_image *image, int pace) {
+    void *proxy = w.proxy;
+    uint32_t v = version(proxy);
+    if (pace) {
+        union arg args[] = {{.obj=NULL}};
+        image->callback = marshal(proxy,3,callback_interface,1,0,args);
+        static void (*const listener[])(void *,void *,uint32_t) = {frame_done};
+        if (!image->callback || add_listener(image->callback,listener,image)) {
+            fprintf(stderr,"Unable to register Wayland frame callback\n");
+            return 0;
+        }
+    }
+    union arg attach[] = {{.obj=image->buffer},{.i=0},{.i=0}};
+    union arg damage[] = {{.i=0},{.i=0},{.i=w.width},{.i=w.height}};
+    image->busy = 1;
+    image->sequence = ++w.frames;
+    if (++direct.pending > direct.peak) direct.peak = direct.pending;
+    marshal(proxy,1,NULL,v,0,attach);
+    marshal(proxy,v >= 4 ? 9 : 2,NULL,v,0,damage);
+    marshal(proxy,6,NULL,v,0,NULL);
+    return flush(w.display) >= 0;
+}
+
 static int present_image(void) {
     struct lx_image *image = direct.images+direct.current;
     struct lx_target *target = direct.targets+direct.current;
@@ -216,24 +246,7 @@ static int present_image(void) {
         fprintf(stderr,"Unexpected render target stage %d\n",atomic_load(&target->stage));
         return 0;
     }
-    void *proxy = w.proxy;
-    uint32_t v = version(proxy);
-    union arg args[] = {{.obj=NULL}};
-    image->callback = marshal(proxy,3,callback_interface,1,0,args);
-    static void (*const listener[])(void *,void *,uint32_t) = {frame_done};
-    if (!image->callback || add_listener(image->callback,listener,image)) {
-        fprintf(stderr,"Unable to register Wayland frame callback\n");
-        return 0;
-    }
-    union arg attach[] = {{.obj=image->buffer},{.i=0},{.i=0}};
-    union arg damage[] = {{.i=0},{.i=0},{.i=w.width},{.i=w.height}};
-    image->busy = 1;
-    image->sequence = ++w.frames;
-    if (++direct.pending > direct.peak) direct.peak = direct.pending;
-    marshal(proxy,1,NULL,v,0,attach);
-    marshal(proxy,v >= 4 ? 9 : 2,NULL,v,0,damage);
-    marshal(proxy,6,NULL,v,0,NULL);
-    if (flush(w.display) < 0) return 0;
+    if (!queue_image(image,1)) return 0;
     direct.current = (direct.current+1)%LX_SLOTS;
     struct lx_image *next = direct.images+direct.current;
     while (!w.failed && (next->busy || next->callback ||
@@ -291,8 +304,7 @@ static EGLBoolean destroy_images(int final) {
 }
 
 #ifndef __APPLE__
-static void convert(void) {
-    unsigned char *target = w.pixels;
+static void convert(unsigned char *target) {
     for (int y=0; y<w.height; ++y) {
         const unsigned char *src = w.rgba+(w.height-1-y)*w.width*4;
         for (int x=0; x<w.width; ++x) {
@@ -314,7 +326,7 @@ const uint32_t *lx_egl_capture(uint32_t slot) {
     finish();
     if (gl_error() != GL_NO_ERROR ||
         !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) || !release_thread()) return NULL;
-    convert();
+    convert(w.pixels);
     return w.pixels;
 }
 #endif
@@ -336,12 +348,6 @@ static void remove_global(void *ctx, void *registry, uint32_t id) {
     (void)id;
 }
 
-static void released(void *ctx, void *buffer) {
-    (void)ctx;
-    if (buffer != w.buffer || !w.busy) w.failed = 1;
-    w.busy = 0;
-}
-
 static int setup(void) {
     static const struct {
         void (*add)(void *,void *,uint32_t,const char *,uint32_t);
@@ -361,19 +367,30 @@ static int setup(void) {
     return direct.limit ? direct.manager != NULL : w.shm != NULL;
 }
 
-static int make_buffer(void) {
+static int release_buffer(struct lx_image *image) {
+    if (!image->buffer) return 1;
+    if (image->busy || image->callback) return 0;
+    marshal(image->buffer,0,NULL,version(image->buffer),1,NULL);
+    image->buffer = NULL;
+    return !lx_release_pool(image->fd);
+}
+
+static int make_buffer(struct lx_image *image) {
+    if (image->buffer && image->width == w.width && image->height == w.height) return 1;
+    if (!release_buffer(image)) return 0;
     size_t size = (size_t)w.width*w.height*4;
-    w.rgba = malloc(size);
-    w.fd = lx_frame_pool(size,&w.pixels);
-    if (!w.rgba || w.fd < 0) return 0;
-    union arg pool_args[] = {{.obj=NULL},{.i=w.fd},{.u=(uint32_t)size}};
+    image->fd = lx_frame_pool(size,&image->pixels);
+    if (image->fd < 0) return 0;
+    union arg pool_args[] = {{.obj=NULL},{.i=image->fd},{.u=(uint32_t)size}};
     void *pool = marshal(w.shm,0,pool_interface,version(w.shm),0,pool_args);
     if (!pool) return 0;
     union arg args[] = {{.obj=NULL},{.i=0},{.i=w.width},{.i=w.height},{.i=4*w.width},{.u=0}};
-    w.buffer = marshal(pool,0,buffer_interface,version(pool),0,args);
+    image->buffer = marshal(pool,0,buffer_interface,version(pool),0,args);
     marshal(pool,1,NULL,version(pool),1,NULL);
-    static void (*const listener[])(void *,void *) = {released};
-    return w.buffer && !add_listener(w.buffer,listener,NULL) && roundtrip(w.display,w.queue) >= 0;
+    image->width = w.width;
+    image->height = w.height;
+    static void (*const listener[])(void *,void *) = {image_released};
+    return image->buffer && !add_listener(image->buffer,listener,image);
 }
 
 static EGLint get_error(void) {
@@ -491,13 +508,14 @@ static EGLBoolean choose(EGLDisplay dpy, const EGLint *requested, EGLConfig *con
 }
 
 static EGLSurface resolve(EGLSurface surface) {
-    if (direct.limit && surface && surface == w.surface) return direct.images[direct.current].surface;
+    if (surface && surface == w.surface)
+        return direct.limit ? direct.images[direct.current].surface : w.shared;
     return surface;
 }
 
 static EGLSurface current(EGLint which) {
     EGLSurface surface = current_surface(which);
-    if (direct.limit && w.surface && surface == resolve(w.surface)) return w.surface;
+    if (w.surface && surface == resolve(w.surface)) return w.surface;
     return surface;
 }
 
@@ -540,6 +558,16 @@ static EGLBoolean inspect(EGLDisplay display, EGLSurface surface, EGLint field, 
     return query_surface(display,resolve(surface),field,value);
 }
 
+static int allocate_images(void) {
+    const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
+    if (direct.limit) return native_images(w.native,direct.config,settings);
+    w.rgba = malloc((size_t)w.width*w.height*4);
+    if (!w.rgba) return 0;
+    w.shared = native_surface(w.native,direct.config,settings);
+    ++direct.generation;
+    return w.shared != EGL_NO_SURFACE;
+}
+
 static int replace_images(struct wl_egl_window *window) {
     if (window != w.window || window->dx || window->dy || window->width <= 0 || window->height <= 0 ||
         window->width > 8192 || window->height > 8192 ||
@@ -547,11 +575,19 @@ static int replace_images(struct wl_egl_window *window) {
     if (window->width == w.width && window->height == w.height) return 1;
     EGLContext context = get_context();
     if (context && !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)) return 0;
-    if (!destroy_images(0)) return 0;
+    if (direct.limit) {
+        if (!destroy_images(0)) return 0;
+    } else {
+        if (!native_destroy(w.native,w.shared)) return 0;
+        free(w.rgba);
+        w.shared = EGL_NO_SURFACE;
+#ifdef __APPLE__
+        lx_metal_retire();
+#endif
+    }
     w.width = window->width;
     w.height = window->height;
-    const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
-    if (!native_images(w.native,direct.config,settings)) return 0;
+    if (!allocate_images()) return 0;
     return !context || bind_surface(w.native,w.surface,w.surface,context);
 }
 
@@ -576,17 +612,14 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
     w.width = window->width;
     w.height = window->height;
     if ((size_t)w.width*w.height*4 > (128u<<20) || !setup()) return EGL_NO_SURFACE;
-    const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
-    if (direct.limit) {
-        if (window->private_data || window->resize || !native_images(dpy,config,settings)) return EGL_NO_SURFACE;
-        direct.config = config;
+    if (window->private_data || window->resize) return EGL_NO_SURFACE;
+    direct.config = config;
+    if (!allocate_images()) return EGL_NO_SURFACE;
+    if (direct.limit || SHM_SLOTS > 1) {
         w.surface = (EGLSurface)&direct;
         window->private_data = &direct;
         window->resize = resize;
-    } else {
-        if (!make_buffer()) return EGL_NO_SURFACE;
-        w.surface = native_surface(dpy,config,settings);
-    }
+    } else w.surface = w.shared;
     return w.surface;
 }
 
@@ -599,7 +632,7 @@ static EGLBoolean fail_frame(void) {
 }
 
 static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
-    if (dpy != w.native || surface != w.surface || !w.surface || w.failed || w.busy ||
+    if (dpy != w.native || surface != w.surface || !w.surface || w.failed ||
         w.width != w.window->width || w.height != w.window->height) return fail_frame();
     if (!w.frames) {
         const char *renderer = (const char *)gl_string(GL_RENDERER);
@@ -610,44 +643,58 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
         fprintf(stderr,"Wayland GLES renderer %s\n",renderer);
     }
     if (direct.limit) return present_image() ? EGL_TRUE : fail_frame();
+    struct lx_image *image = direct.images+direct.current;
+    if (image->busy || image->callback || !make_buffer(image)) return fail_frame();
+    unsigned char *dst = image->pixels;
 #ifdef __APPLE__
     if (!w.frames) read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
     finish();
     if (gl_error() != GL_NO_ERROR ||
-        !lx_metal_transfer(w.pixels,w.frames ? NULL : w.rgba,w.width,w.height)) return fail_frame();
+        !lx_metal_transfer(dst,w.frames ? NULL : w.rgba,w.width,w.height)) return fail_frame();
 #else
     read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
     finish();
     if (gl_error() != GL_NO_ERROR) return fail_frame();
-    convert();
+    convert(dst);
 #endif
-    void *proxy = w.proxy;
-    uint32_t v = version(proxy);
-    union arg attach[] = {{.obj=w.buffer},{.i=0},{.i=0}};
-    union arg damage[] = {{.i=0},{.i=0},{.i=w.width},{.i=w.height}};
-    w.busy = 1;
-    marshal(proxy,1,NULL,v,0,attach);
-    marshal(proxy,v >= 4 ? 9 : 2,NULL,v,0,damage);
-    marshal(proxy,6,NULL,v,0,NULL);
-    if (roundtrip(w.display,w.queue) < 0 || w.busy || w.failed) return fail_frame();
+    if (!queue_image(image,SHM_SLOTS > 1)) return fail_frame();
+    direct.current = (direct.current+1)%SHM_SLOTS;
+    if (SHM_SLOTS == 1) {
+        if (roundtrip(w.display,w.queue) < 0 || image->busy) return fail_frame();
+    } else {
+        while (!w.failed && (image->callback || direct.images[direct.current].busy)) {
+            if (dispatch(w.display,w.queue) < 0) return fail_frame();
+        }
+    }
+    if (w.failed) return fail_frame();
     w.window->attached_width = w.width;
     w.window->attached_height = w.height;
-    ++w.frames;
     return EGL_TRUE;
 }
 
 static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
     if (direct.limit) return destroy_images(1);
-    if (w.buffer) marshal(w.buffer,0,NULL,version(w.buffer),1,NULL);
+    if (SHM_SLOTS > 1) {
+        union arg blank[] = {{.obj=NULL},{.i=0},{.i=0}};
+        marshal(w.proxy,1,NULL,version(w.proxy),0,blank);
+        marshal(w.proxy,6,NULL,version(w.proxy),0,NULL);
+        if (roundtrip(w.display,w.queue) < 0 || direct.pending || direct.done != w.frames) w.failed = 1;
+        fprintf(stderr,"Wayland EGL shared buffers %u submitted, %u released, %u callbacks, %u peak in flight\n",
+                w.frames,direct.released,direct.done,direct.peak);
+    }
+    for (unsigned i=0; i<SHM_SLOTS; ++i)
+        if (!release_buffer(direct.images+i)) w.failed = 1;
     if (w.shm) drop(w.shm);
     clear_queue();
-    if (lx_release_pool(w.fd)) w.failed=1;
     free(w.rgba);
-    w.rgba=NULL;
-    w.window=NULL;
-    w.surface=EGL_NO_SURFACE;
-    return native_destroy(dpy,surface);
+    w.rgba = NULL;
+    w.window->private_data = NULL;
+    w.window->resize = NULL;
+    w.window = NULL;
+    w.surface = EGL_NO_SURFACE;
+    if (direct.generation > 1) fprintf(stderr,"Wayland EGL shared buffers at %u negotiated sizes\n",direct.generation);
+    return native_destroy(dpy,w.shared);
 }
 
 static EGLSurface create_window(EGLDisplay dpy, EGLConfig config, void *window, const EGLint *attributes) {

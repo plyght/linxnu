@@ -5,6 +5,11 @@
 #endif
 #if defined(LINXNU_WINIT_ROOT) || defined(LINXNU_QT_ROOT)
 #define LINXNU_UI_ROOT
+#include "../core/host.h"
+#include "session.h"
+#endif
+#if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
+#include "channel.h"
 #endif
 #ifdef LINXNU_DESKTOP
 #include "events.h"
@@ -53,6 +58,7 @@ static unsigned char *stack;
 static service_fn dispatch;
 #ifdef SESSION
 static enum session_io session_mode;
+static const int *service_channels;
 #else
 static int interactive;
 #endif
@@ -442,7 +448,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
 #endif
 #ifdef SESSION
-    exit_status = session_server(linux_call, run_processes);
+    exit_status = session_server(linux_call, run_processes, service_channels);
     return exit_status < 0;
 #else
     unsigned char *top = stack + STACK;
@@ -534,6 +540,7 @@ int desktop_binding(size_t count, size_t index, const char *path, size_t length)
 }
 
 int desktop_root(linux_uname_fn, service_fn, syscall_fn, exercise_fn);
+int desktop_prepare(syscall_fn);
 
 static int run_mounted(linux_uname_fn identity, service_fn service, syscall_fn call) {
     int result = execute(identity, service, call);
@@ -571,6 +578,9 @@ int desktop_linux_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
+#if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
+    int root_fd = -1;
+#endif
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
 #ifdef LINXNU_QT
@@ -590,6 +600,9 @@ int main(int argc, char **argv) {
     }
 #endif
 #ifdef LINXNU_WINIT
+#ifdef LINXNU_WINIT_ROOT
+    int controller = -1;
+#endif
     if (argc >= 2 && !strcmp(argv[1], "--refresh-hz")) {
         if (argc < 3 || !desktop_winit_refresh(argv[2])) return 64;
         argc -= 2;
@@ -600,6 +613,24 @@ int main(int argc, char **argv) {
         int mode = !strcmp(argv[1], "--session-fd") ? DESKTOP_SESSION :
                    !strcmp(argv[1], "--client-fd") ? DESKTOP_CLIENT : DESKTOP_CONTROLLER;
         if (argc < 3 || !desktop_winit_control(argv[2], mode)) return 64;
+#ifdef LINXNU_WINIT_ROOT
+        controller = desktop_channel(argv[2]);
+#endif
+        argc -= 2;
+        argv += 2;
+    }
+#endif
+#ifdef LINXNU_UI_ROOT
+    if (argc >= 2 && !strcmp(argv[1], "--root-fd")) {
+        if (argc < 3 || getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
+            (root_fd = desktop_channel(argv[2])) < 0) return 64;
+#ifdef LINXNU_WINIT_ROOT
+        if (controller < 0 || root_fd == controller) return 64;
+#else
+        if (qt_control < 0 || root_fd == qt_control) return 64;
+        for (int i = 0; i < STREAM_COUNT; ++i) if (root_fd == qt_streams[i]) return 64;
+#endif
+        if (root_client_start(root_fd)) return 64;
         argc -= 2;
         argv += 2;
     }
@@ -626,10 +657,28 @@ int main(int argc, char **argv) {
     if (!fault_start()) return 125;
 #endif
 #elif defined(SESSION)
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console") &&
-                     strcmp(argv[1], "--command-stream"))) return 64;
-    if (argc == 2 && !strcmp(argv[1], "--command-stream")) session_mode = SESSION_STREAM;
-    else session_mode = argc == 2 || isatty(STDIN_FILENO) ? SESSION_CONSOLE : SESSION_SCRIPT;
+#ifdef LINXNU_NIRI_ROOT
+    int channels[DESKTOP_PEERS];
+    if (argc == 2 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service")) {
+        for (int i = 0; i < DESKTOP_PEERS; ++i) {
+            channels[i] = desktop_channel(argv[i + 2]);
+            if (channels[i] < 0) return 64;
+            for (int j = 0; j < i; ++j) if (channels[i] == channels[j]) return 64;
+        }
+        service_channels = channels;
+        argc = 1;
+    } else if (argc == 3 && !strcmp(argv[1], "--command-fd")) {
+        if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
+            (root_fd = desktop_channel(argv[2])) < 0) return 64;
+        session_mode = SESSION_STREAM;
+    } else
+#endif
+    {
+        if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console") &&
+                         strcmp(argv[1], "--command-stream"))) return 64;
+        if (argc == 2 && !strcmp(argv[1], "--command-stream")) session_mode = SESSION_STREAM;
+        else session_mode = argc == 2 || isatty(STDIN_FILENO) ? SESSION_CONSOLE : SESSION_SCRIPT;
+    }
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {
         fputs("Usage: native-shell [--console]\n", stderr);
@@ -638,24 +687,39 @@ int main(int argc, char **argv) {
     interactive = argc == 2 || isatty(STDIN_FILENO);
 #endif
     size_t size = 96ul << 20;
-    void *arena = calloc(1, size);
+    void *arena = NULL;
     size_t total = STACK + 3 * PAGE;
     void *mapping = mmap(NULL, total, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    if (!arena || mapping == MAP_FAILED) return 125;
+    if (mapping == MAP_FAILED) return 125;
     stack = (unsigned char *)(((word)mapping + 2 * PAGE - 1) & ~(word)(PAGE - 1));
     if (mprotect(stack, STACK, PROT_READ | PROT_WRITE)) return 125;
+    int failed = 0;
+#if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
+    if (root_fd >= 0) {
 #ifdef LINXNU_UI_ROOT
-    long switches = linxnu_run(arena, size, log_message, now, mounted);
+        failed = desktop_prepare(lkl_syscall) || run_mounted(NULL, shell_call, lkl_syscall);
 #else
-    long switches = linxnu_run(arena, size, log_message, now, execute);
+        exit_status = run_processes(root_fd);
 #endif
+        close(root_fd);
+    } else
+#endif
+    {
+        arena = calloc(1, size);
+        if (!arena) return 125;
+#ifdef LINXNU_UI_ROOT
+        failed = linxnu_run(arena, size, log_message, now, mounted) <= 0;
+#else
+        failed = linxnu_run(arena, size, log_message, now, execute) <= 0;
+#endif
+    }
 #ifdef LINXNU_MODULES
     glibc_fini();
 #endif
     memory_reset();
     munmap(mapping, total);
     free(arena);
-    if (switches <= 0) {
+    if (failed) {
         fwrite(log_buffer, 1, used, stderr);
         return 125;
     }

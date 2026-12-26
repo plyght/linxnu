@@ -14,7 +14,7 @@ lint:
 	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py wayland/*.py loader/*.py gpu/*.py threads/*.py
 
 typecheck:
-	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c macos/address.c macos/process.c macos/vfs.c wayland/*.c gpu/main.c gpu/bind.c threads/host.c threads/runtime.c core/partition.c lab/btrfs.c
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c macos/address.c macos/process.c macos/vfs.c macos/exchange.c macos/root_client.c wayland/*.c gpu/main.c gpu/bind.c threads/host.c threads/runtime.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
@@ -28,8 +28,8 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_QT -DLINXNU_ROOT -DLINXNU_QT_ROOT -DLINXNU_POND -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/root_ui.c macos/qt_files.c macos/storage.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_WESTON_CLIENT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only wayland/host.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
-	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/storage.c core/partition.c lab/btrfs.c
-	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/storage.c core/partition.c lab/btrfs.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/exchange.c macos/storage.c core/partition.c lab/btrfs.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/vfs.c macos/exchange.c macos/storage.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_DURABILITY -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
@@ -42,3 +42,10 @@ endif
 
 blood-quality: format-check
 	cd experiments/blood && blood check && blood lint && blood test
+
+build/test-root-client: tests/root_client.c macos/root_client.c macos/exchange.c macos/session.h macos/disposition.h wayland/server.h | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -pthread $(filter %.c,$^) -o $@
+test: test-root-client
+.PHONY: test-root-client
+test-root-client: build/test-root-client
+	./build/test-root-client

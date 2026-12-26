@@ -215,7 +215,9 @@ int desktop_wayland_attach(int display, int allocator) {
     if (duplicate < 0) return -1;
     int control = fcntl(allocator, F_DUPFD_CLOEXEC, 3);
     int flags = fcntl(duplicate, F_GETFL);
-    int ok = control >= 0 && flags >= 0 && !fcntl(duplicate, F_SETFL, flags | O_NONBLOCK);
+    int mode = control >= 0 ? fcntl(control, F_GETFL) : -1;
+    int ok = mode >= 0 && flags >= 0 && !fcntl(control, F_SETFL, mode & ~O_NONBLOCK) &&
+             !fcntl(duplicate, F_SETFL, flags | O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
     int on = 1;
     ok = ok && !setsockopt(duplicate, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) &&
@@ -253,8 +255,10 @@ int desktop_wayland_pair(int *server) {
 
 void desktop_wayland_stop(void) {
     listeners_stop();
-    for (int i = 0; i < COUNT; ++i)
-        if (objects[i].kind == DISPLAY || objects[i].kind == PEER) shutdown(objects[i].handle, SHUT_RDWR);
+    for (int i = 0; i < COUNT; ++i) {
+        if (objects[i].kind == DISPLAY) shutdown(objects[i].handle, SHUT_WR);
+        if (objects[i].kind == PEER) shutdown(objects[i].handle, SHUT_RDWR);
+    }
 }
 
 static int private_file(void) {

@@ -177,7 +177,7 @@ DURABILITY_LKL ?= $(CURDIR)/vendor/linux-durability
 MAC_CC = xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror
 MAC_SH = macos/shell.c macos/address.c macos/ash_entry.S
 MAC_VOLUME = macos/storage.c core/partition.c lab/btrfs.c
-MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/vfs.c macos/session.S build/busybox.s
+MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability
 linux-durability:
@@ -300,7 +300,7 @@ gpu-mac:
 	python3 -B tests/gpu.py metal build/draw.sha256 build/gles-metal
 
 THREADED_SH = -DLINXNU_THREADS -pthread macos/shell.c macos/address.c threads/runtime.c threads/entry.S
-BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/vfs.c $(MAC_VOLUME)
+BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/vfs.c macos/exchange.c $(MAC_VOLUME)
 .PHONY: arch-images mac-arch-root arm-arch-root
 arch-images: arch-packages
 	python3 -B loader/compose.py --images
@@ -345,12 +345,17 @@ mac-threads: build/arch-index.json arch-packages
 	python3 -B tests/threads.py build/threads
 
 EGL_COMMON = -DWAYLAND_EGL wayland/host.c wayland/server.c wayland/egl.c gpu/bind.c macos/address.c macos/ash_entry.S
-.PHONY: egl-index egl-reference mac-egl
+.PHONY: egl-index egl-reference mac-egl mac-weston-egl-client
 egl-index: | build
 	sh wayland/fetch.sh egl
 	python3 -B wayland/render.py --index build/egl-index.json
 egl-reference: build/wayland-check
 	python3 -B tests/wayland_egl.py linux build/wayland-check build/egl-reference.bin $(EGL_RUNNER)
+mac-weston-egl-client: build/egl-index.json
+	sh wayland/fetch.sh egl
+	python3 -B gpu/angle.py
+	python3 -B wayland/render.py build/egl-client.s
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -DLINXNU_WESTON_CLIENT $(EGL_COMMON) gpu/metal.m build/egl-client.s build/kernel.s -framework Foundation -framework IOSurface -framework Metal -o build/weston-egl-client
 mac-egl: build/egl-index.json
 	sh wayland/fetch.sh egl
 	python3 -B gpu/angle.py
@@ -369,8 +374,9 @@ POND_FILES = --pond "$$POND_SOURCE"
 POND_TEST = --pond
 endif
 QT_CLIENT = $(MODULE_FLAGS) -DLINXNU_TRACE_FAULT $(QT_FILES) wayland/server.c build/qt.s
-QT_ROOT_FLAGS = $(filter-out macos/assets.c build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) macos/root_ui.c build/root-qt.s
-WINIT_ROOT_FLAGS = $(filter-out macos/assets.c,$(WINIT_FLAGS)) -DLINXNU_ROOT -DLINXNU_WINIT_ROOT $(MAC_VOLUME) macos/root_ui.c build/root-ui.s build/winit.s
+ROOT_CLIENT = macos/root_ui.c macos/root_client.c macos/exchange.c core/stream.c
+QT_ROOT_FLAGS = $(filter-out macos/assets.c build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) $(ROOT_CLIENT) build/root-qt.s
+WINIT_ROOT_FLAGS = $(filter-out macos/assets.c,$(WINIT_FLAGS)) -DLINXNU_ROOT -DLINXNU_WINIT_ROOT $(MAC_VOLUME) $(ROOT_CLIENT) build/root-ui.s build/winit.s
 WINIT_RUN ?= $(ARM_RUN)
 WESTON_CLIENT = -DLINXNU_WESTON_CLIENT wayland/host.c wayland/server.c macos/address.c macos/ash_entry.S
 .PHONY: module-packages module-index mac-modules arm-modules
@@ -453,6 +459,11 @@ mac-winit: mac-winit-plan build/keymap.xkb mac-weston-client
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/assets.s build/winit.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/winit
 	python3 -B tests/winit.py metal build/winit build/weston-client
 	python3 -B tests/window.py metal build/winit
+.PHONY: arm-egl-session mac-egl-session
+arm-egl-session: arm-winit arm-quickshell arm-weston-egl-client
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux --egl $(POND_TEST) $(WINIT_RUN) build/winit build/qs-client build/weston-egl-client
+mac-egl-session: mac-winit mac-quickshell mac-weston-egl-client
+	python3 -B tests/desktop_session.py metal --egl $(POND_TEST) build/winit build/qs-client build/weston-egl-client
 .PHONY: arm-desktop-session mac-desktop-session arm-root-session mac-root-session
 arm-desktop-session: arm-winit arm-quickshell
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux $(POND_TEST) $(WINIT_RUN) build/winit build/qs-client build/weston-client
@@ -484,10 +495,12 @@ mac-root-session: mac-winit-root mac-quickshell-root mac-weston-client
 .PHONY: arm-workstation mac-workstation
 arm-workstation: arm-root-session arm-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
+		python3 -B tests/shared_root.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
 mac-workstation: mac-root-session mac-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
+		python3 -B tests/shared_root.py build/desktop-roots/$$image.img build/desktop-root; \
 		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
 	python3 -B tests/launcher.py
