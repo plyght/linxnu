@@ -92,19 +92,21 @@ static void *provide_pools(void *context) {
         do received = recvmsg(channel, &msg, 0); while (received < 0 && errno == EINTR);
         if (!received || (received < 0 && errno == ECONNRESET)) break;
         int key;
-        if (received < 0 || !receive_fd(&msg, &key)) goto failed;
+        if (received < 0) goto failed;
+        if (!receive_fd(&msg, &key)) {
+            errno = EPROTO;
+            goto failed;
+        }
         if (key >= 0) {
             stage = "keymap";
             int ok = *(unsigned char *)&length == 'K' && desktop_wayland_keymap(client, key);
             close(key);
-            if (!ok) goto failed;
-            int flags = 0;
-#ifdef MSG_NOSIGNAL
-            flags = MSG_NOSIGNAL;
-#endif
+            if (!ok) {
+                errno = EPROTO;
+                goto failed;
+            }
             stage = "keymap acknowledgement";
-            do received = send(channel, "K", 1, flags); while (received < 0 && errno == EINTR);
-            if (received != 1) goto failed;
+            if (!lx_pool_tag(channel, 'K', -1)) goto disconnected;
             continue;
         }
         stage = "pool size";
@@ -112,6 +114,7 @@ static void *provide_pools(void *context) {
         while (offset < sizeof length) {
             ssize_t n = recv(channel, (char *)&length + offset, sizeof length - offset, 0);
             if (n < 0 && errno == EINTR) continue;
+            if (!n) errno = ECONNRESET;
             if (n <= 0) goto failed;
             offset += (size_t)n;
         }
@@ -123,15 +126,25 @@ static void *provide_pools(void *context) {
             goto failed;
         }
         stage = "pool reply";
-        int ok = desktop_share(channel, 'P', fd, -1);
+        int ok = lx_pool_tag(channel, 'P', fd);
+        int error = errno;
         close(fd);
-        if (!ok) goto failed;
+        if (!ok) {
+            errno = error;
+            goto disconnected;
+        }
         ++c->pools;
     }
+finished:
     atomic_store(&c->done, 1);
     return NULL;
+disconnected:
+    if (mode == DESKTOP_SESSION && (errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN)) {
+        fprintf(stderr, "Wayland client disconnected during %s after %u pools (errno %d)\n", stage, c->pools, errno);
+        goto finished;
+    }
 failed:
-    fprintf(stderr, "Wayland allocator stopped during %s after %u pools\n", stage, c->pools);
+    fprintf(stderr, "Wayland allocator stopped during %s after %u pools (errno %d)\n", stage, c->pools, errno);
     shutdown(channel, SHUT_RDWR);
     atomic_store(&c->done, 1);
     return (void *)1;
@@ -139,7 +152,7 @@ failed:
 
 static int retire(struct connection *c) {
     void *status;
-    shutdown(c->channel, SHUT_RDWR);
+    if (!atomic_load(&c->done)) shutdown(c->channel, SHUT_RDWR);
     if (pthread_join(c->allocator, &status)) return 0;
     close(c->channel);
     desktop_wayland_disconnect(c->client);

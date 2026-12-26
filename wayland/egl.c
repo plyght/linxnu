@@ -19,7 +19,7 @@
 #include <sys/mman.h>
 #endif
 
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT_EGL)
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_CLIENT_EGL)
 enum { SHM_SLOTS = LX_SLOTS };
 #else
 enum { SHM_SLOTS = 1 };
@@ -122,18 +122,18 @@ struct presentation {
 #endif
 };
 
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
 static struct window_state {
     struct connection link;
     struct presentation frames;
-} windows[LX_QT_WINDOWS];
+} windows[LX_CLIENT_WINDOWS];
 static _Thread_local unsigned active_window;
 static unsigned completed;
 #define w (windows[active_window].link)
 #define direct (windows[active_window].frames)
 
 static int activate(unsigned i) {
-    if (i >= LX_QT_WINDOWS) return 0;
+    if (i >= LX_CLIENT_WINDOWS) return 0;
     active_window = i;
 #ifdef __APPLE__
     lx_metal_select(i);
@@ -142,18 +142,18 @@ static int activate(unsigned i) {
 }
 
 static int select_surface(EGLSurface surface) {
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+    for (unsigned i=0; i<LX_CLIENT_WINDOWS; ++i)
         if (surface && surface == windows[i].link.surface) return activate(i);
     return 0;
 }
 
 static int select_window(struct wl_egl_window *window) {
-    unsigned slot = LX_QT_WINDOWS;
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i) {
+    unsigned slot = LX_CLIENT_WINDOWS;
+    for (unsigned i=0; i<LX_CLIENT_WINDOWS; ++i) {
         if (windows[i].link.window == window || windows[i].link.failed) return 0;
-        if (!windows[i].link.window && slot == LX_QT_WINDOWS) slot = i;
+        if (!windows[i].link.window && slot == LX_CLIENT_WINDOWS) slot = i;
     }
-    if (slot == LX_QT_WINDOWS) return 0;
+    if (slot == LX_CLIENT_WINDOWS) return 0;
     struct connection link = {.display=w.display,.native=w.native,.platform_display=w.platform_display};
     windows[slot] = (struct window_state){.link=link};
     return activate(slot);
@@ -599,8 +599,8 @@ static EGLBoolean choose(EGLDisplay dpy, const EGLint *requested, EGLConfig *con
 }
 
 static EGLSurface resolve(EGLSurface surface) {
-#ifdef LINXNU_QT_EGL
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+#ifdef LINXNU_CLIENT_EGL
+    for (unsigned i=0; i<LX_CLIENT_WINDOWS; ++i)
         if (surface && surface == windows[i].link.surface) return windows[i].link.shared;
 #else
     if (surface && surface == w.surface)
@@ -611,8 +611,8 @@ static EGLSurface resolve(EGLSurface surface) {
 
 static EGLSurface current(EGLint which) {
     EGLSurface surface = current_surface(which);
-#ifdef LINXNU_QT_EGL
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+#ifdef LINXNU_CLIENT_EGL
+    for (unsigned i=0; i<LX_CLIENT_WINDOWS; ++i)
         if (windows[i].link.surface && surface == windows[i].link.shared) return windows[i].link.surface;
 #else
     if (w.surface && surface == resolve(w.surface)) return w.surface;
@@ -660,9 +660,9 @@ static EGLBoolean inspect(EGLDisplay display, EGLSurface surface, EGLint field, 
 }
 
 static int allocate_images(void) {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     size_t total = 0;
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+    for (unsigned i=0; i<LX_CLIENT_WINDOWS; ++i)
         if (windows[i].link.window) total += (size_t)windows[i].link.width*windows[i].link.height*4;
     if (total > (128u<<20)) return 0;
 #endif
@@ -679,7 +679,7 @@ static int replace_images(struct wl_egl_window *window) {
         (size_t)window->width*window->height*4 > (128u<<20)) return 0;
     if (window->width == w.width && window->height == w.height) return 1;
     EGLContext context = get_context();
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     EGLSurface draw = current(EGL_DRAW), read = current(EGL_READ);
 #endif
     if (context && !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT)) return 0;
@@ -697,7 +697,7 @@ static int replace_images(struct wl_egl_window *window) {
     w.width = window->width;
     w.height = window->height;
     if (!allocate_images()) return 0;
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     return !context || bind_surface(w.native,draw,read,context);
 #else
     return !context || bind_surface(w.native,w.surface,w.surface,context);
@@ -705,7 +705,7 @@ static int replace_images(struct wl_egl_window *window) {
 }
 
 static void resize(struct wl_egl_window *window, void *private_data) {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     if (!select_surface(private_data)) {
         lx_drop_connection();
         return;
@@ -727,7 +727,7 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
         window->width <= 0 || window->height <= 0 ||
         window->width > 8192 || window->height > 8192 || !window->surface ||
         get_display(window->surface) != w.display) return EGL_NO_SURFACE;
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     if (!select_window(window)) {
         platform_error = EGL_BAD_ALLOC;
         return EGL_NO_SURFACE;
@@ -797,7 +797,7 @@ static EGLBoolean fail_frame(void) {
 }
 
 static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     if (!select_surface(surface) || current_surface(EGL_DRAW) != w.shared) return fail_frame();
 #endif
     if (dpy != w.native || surface != w.surface || !w.surface || w.failed ||
@@ -844,11 +844,11 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     sync = lx_metal_signal_pool(w.native,dst);
     if (!w.frames && sync >= 0)
         fprintf(stderr,"Weston transfer sync %s\n",sync ? "Metal shared event" : "glFinish");
-#elif defined(LINXNU_QT_EGL)
-    if (lx_qt_transfer()) {
+#elif defined(LINXNU_CLIENT_EGL)
+    if (lx_client_transfer()) {
         sync = lx_metal_signal_pool(w.native,dst);
         if (!w.frames && sync >= 0)
-            fprintf(stderr,"Qt transfer sync %s\n",sync ? "Metal shared event" : "glFinish");
+            fprintf(stderr,LX_EGL_SOURCE " transfer sync %s\n",sync ? "Metal shared event" : "glFinish");
     }
 #endif
     if (!sync) finish();
@@ -885,7 +885,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 }
 
 static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     if (!select_surface(surface)) return native_destroy(dpy,surface);
 #endif
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
@@ -898,8 +898,8 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
         if (roundtrip(w.display,w.queue) < 0 || direct.pending || direct.done != w.frames) w.failed = 1;
 #ifdef LINXNU_WESTON_CLIENT
         fprintf(stderr,"Weston EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
-#elif defined(LINXNU_QT_EGL)
-        if (lx_qt_transfer()) fprintf(stderr,"Qt EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
+#elif defined(LINXNU_CLIENT_EGL)
+        if (lx_client_transfer()) fprintf(stderr,LX_EGL_SOURCE " EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
 #endif
         report_time("buffer transfer",transfer_time);
         report_time(pipeline ? "prior callback wait" : "current callback wait",callback_time);
@@ -920,7 +920,7 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     w.surface = EGL_NO_SURFACE;
     if (direct.generation > 1) fprintf(stderr,"Wayland EGL shared buffers at %u negotiated sizes\n",direct.generation);
     EGLBoolean result = native_destroy(dpy,w.shared);
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     if (!result || direct.released != w.frames) w.failed = 1;
     completed += w.frames;
     w.shared = EGL_NO_SURFACE;
@@ -1179,7 +1179,7 @@ void *lx_egl_resolve(const char *name) {
     for (size_t i=0; i<sizeof methods/sizeof methods[0]; ++i)
         if (!strcmp(name,methods[i].name)) return methods[i].entry;
     static const char *const allowed[] = {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
         "eglCreatePbufferSurface",
 #endif
         "eglInitialize","eglTerminate","eglGetConfigs","eglBindAPI","eglQueryAPI",
@@ -1213,7 +1213,7 @@ void *lx_egl_resolve(const char *name) {
     return NULL;
 }
 
-#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT) && !defined(LINXNU_QT_EGL)
+#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT) && !defined(LINXNU_CLIENT_EGL)
 extern void *imports[64] __asm__("_lx_imports");
 extern const char names[] __asm__("_lx_names");
 extern const uint32_t count __asm__("_lx_count");
@@ -1282,7 +1282,7 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
            read_pixels && gl_string && gl_error && finish;
 }
 
-#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT) && !defined(LINXNU_QT_EGL)
+#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT) && !defined(LINXNU_CLIENT_EGL)
 int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
     if (!lx_egl_open(lib,platform,pbuffer) || !lx_bind(lib,display,NULL)) return 0;
     const char *name=names;
@@ -1302,8 +1302,8 @@ int lx_egl_ok(void) {
 #endif
     if (w.platform_display && w.platform_window)
         fprintf(stderr,"EGL_EXT_platform_wayland display and window via eglGetProcAddress\n");
-#ifdef LINXNU_QT_EGL
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
+#ifdef LINXNU_CLIENT_EGL
+    for (unsigned i=0; i<LX_CLIENT_WINDOWS; ++i)
         if (windows[i].link.failed || windows[i].link.window || windows[i].link.surface) return 0;
     return completed != 0;
 #else

@@ -171,6 +171,17 @@ static struct {
 } terminal = {.slave = -1, .life = {-1, -1}};
 static int terminal_notice = -1;
 static int terminal_membership = -1;
+#ifdef LINXNU_CLIENT_EGL
+void desktop_terminal_exec(int *fds, int restore) {
+    if (restore) {
+        terminal_notice = fds[0];
+        terminal_membership = fds[1];
+    } else {
+        fds[0] = terminal_notice;
+        fds[1] = terminal_membership;
+    }
+}
+#endif
 static int join_terminal(void);
 static int desktop_terminal_connected(void);
 

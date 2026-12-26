@@ -16,6 +16,7 @@ extern void *guest_mmap(void *, size_t, int, int, int, long) __asm__("_lx_guest_
 extern int guest_munmap(void *, size_t) __asm__("_lx_guest_munmap");
 extern int guest_close(int) __asm__("_lx_guest_close");
 
+#ifdef LINXNU_QT
 struct format { void *data; };
 extern void format_init(struct format *) __asm__("_lx_qt_init_format");
 extern void format_drop(struct format *) __asm__("_lx_qt_drop_format");
@@ -34,13 +35,14 @@ void qt_prepare(void) {
     format_drop(&f);
     fputs("Qt Wayland requested OpenGL ES 3.0\n", stderr);
 }
+#endif
 
-enum { POOL_COUNT = LX_SLOTS * LX_QT_WINDOWS };
+enum { POOL_COUNT = LX_SLOTS * LX_CLIENT_WINDOWS };
 static struct mapping { int fd; size_t length; void *data; } pools[POOL_COUNT];
 static int failed;
 static int transfer;
 
-int lx_qt_transfer(void) {
+int lx_client_transfer(void) {
     return transfer;
 }
 
@@ -51,14 +53,14 @@ int lx_frame_pool(size_t length, void **pixels) {
     int i = 0;
     while (i < POOL_COUNT && pools[i].length) ++i;
     if (i == POOL_COUNT) return -1;
-    char name[] = "qt-wayland-egl";
+    char name[] = "client-wayland-egl";
     int fd = guest_memfd_create(name, LX_MFD_CLOEXEC | LX_MFD_ALLOW_SEALING);
     if (fd < 0) return -1;
     int alias = -1;
     size_t span = 0;
     if (guest_fcntl(fd, LX_F_ADD_SEALS, LX_F_SEAL_SEAL | LX_F_SEAL_SHRINK)) goto fail;
     if (transfer) {
-        alias = desktop_qt_frame(fd, length, guest_ftruncate, &span);
+        alias = desktop_client_frame(fd, length, guest_ftruncate, &span);
         if (alias < 0) goto fail;
     } else if (guest_ftruncate(fd, (long)length)) goto fail;
     void *area = guest_mmap(NULL, length, LX_PROT_RW, LX_MAP_SHARED, fd, 0);
@@ -107,15 +109,17 @@ static EGLSurface platform_window(EGLDisplay dpy, EGLConfig config, void *window
 }
 
 static void blocked(void) {
-    fputs("Qt requested unsupported desktop GL\n", stderr);
+    fputs(LX_EGL_SOURCE " requested unsupported desktop GL\n", stderr);
     _exit(125);
 }
 
-void *qt_slots[50] __asm__("_lx_qt_slots");
-extern const char qt_names[] __asm__("_lx_qt_names");
+extern void *egl_slots[256] __asm__("_lx_egl_slots");
+extern const uint64_t egl_count __asm__("_lx_egl_count");
+extern const char egl_names[] __asm__("_lx_egl_names");
 
-int desktop_qt_egl_start(void) {
-    const char *mode = getenv("LINXNU_QT_TRANSFER");
+int desktop_egl_start(void) {
+    if (!egl_count || egl_count > sizeof egl_slots / sizeof egl_slots[0]) return 0;
+    const char *mode = getenv(LX_EGL_TRANSFER);
     const char *upload = getenv("LINXNU_METAL_UPLOAD");
     transfer = mode && !strcmp(mode, "verify") && upload && !strcmp(upload, "verify");
     if (mode && !transfer) return 0;
@@ -126,9 +130,9 @@ int desktop_qt_egl_start(void) {
                              dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL)};
     if (!lx_egl_open(lib, NULL, NULL)) return 0;
 #endif
-    const char *name = qt_names;
+    const char *name = egl_names;
     size_t i = 0;
-    while (*name && i < sizeof qt_slots / sizeof qt_slots[0]) {
+    while (*name && i < egl_count) {
         void *target;
         if (!strcmp(name, "eglGetPlatformDisplay")) target = platform_display;
         else if (!strcmp(name, "eglCreatePlatformWindowSurface")) target = platform_window;
@@ -139,13 +143,13 @@ int desktop_qt_egl_start(void) {
             fprintf(stderr, "No EGL entry for %s\n", name);
             return 0;
         }
-        qt_slots[i++] = target;
+        egl_slots[i++] = target;
         name += strlen(name) + 1;
     }
-    return !*name && i == sizeof qt_slots / sizeof qt_slots[0];
+    return !*name && i == egl_count;
 }
 
-int desktop_qt_egl_stop(void) {
+int desktop_egl_stop(void) {
     for (int i = 0; i < POOL_COUNT; ++i) if (pools[i].length) return 0;
 #ifdef __APPLE__
     return !failed && lx_metal_finish();

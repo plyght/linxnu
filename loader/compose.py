@@ -4,6 +4,7 @@ import sys
 import tarfile
 from pathlib import Path
 
+import egl_client
 from catalog import ROOT, ELFS, PROGRAMS, FILESYSTEM, PACKAGES, SHELL, PYTHON
 from elf import MAX_IMAGES, NAME, closure, file_digests, load, require
 from fetch import CACHE, checked, members
@@ -219,6 +220,7 @@ def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=Fal
     modules = list(modules)
     modules.extend((MAX_IMAGES, p, data) for p, data in scripts)
     require(len(modules) <= MAX_IMAGES, "too many extra source files")
+    mask, slots = egl_client.programs(objects, programs)
     with path.open("w") as target:
         emit(objects, linux, target, adjacent=adjacent)
         print(".p2align 3\n.globl _bundle_count\n_bundle_count:\n.quad", len(programs), file=target)
@@ -250,6 +252,8 @@ def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=Fal
         for offset in range(0, len(hashes), 32):
             print(".byte " + ",".join(map(str, hashes[offset:offset + 32])), file=target)
         print(".globl _bundle_hash_end\n_bundle_hash_end:", file=target)
+        print(".globl _bundle_egl\n_bundle_egl:\n.byte " + ",".join(map(str, mask)), file=target)
+        egl_client.names(target, slots)
     print(f"{len(programs)} executables, {len(objects)} distinct objects, {verified} bytes verified by {len(hashes)} digest bytes")
     if linux:
         print(" ".join(f"-Wl,--defsym,{o.delta}={o.data}-{o.text}" for o in objects))

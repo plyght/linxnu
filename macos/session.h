@@ -68,11 +68,20 @@ extern const slot bundle_extra_count __asm__("_bundle_extra_count");
 extern const struct dependency bundle_extras[] __asm__("_bundle_extras");
 extern const slot bundle_count __asm__("_bundle_count");
 extern const struct program bundle_programs[] __asm__("_bundle_programs");
+extern const unsigned char bundle_egl[] __asm__("_bundle_egl");
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+extern int session_graphics;
+#endif
 extern const struct source bundle_files[] __asm__("_bundle_files");
 extern const unsigned char bundle_hashes[] __asm__("_bundle_hashes");
 extern const unsigned char bundle_hash_end[] __asm__("_bundle_hash_end");
 extern const slot glibc_count __asm__("_glibc_count");
 void session_code(slot, slot);
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+int session_executable(void);
+int session_reexec(int, int, int);
+int session_resume(int, int, int (*)(slot, slot, int), int *, int *, int *);
+#endif
 #endif
 struct launch {
 #ifdef BUNDLE

@@ -4,9 +4,16 @@
 #include "slots.h"
 #include "../gpu/bind.h"
 
-#ifdef LINXNU_QT_EGL
-enum { LX_QT_WINDOWS = 4 };
-int lx_qt_transfer(void);
+#ifdef LINXNU_CLIENT_EGL
+#ifdef LINXNU_DESKTOP_COMMANDS
+#define LX_EGL_SOURCE "App"
+#define LX_EGL_TRANSFER "LINXNU_APP_TRANSFER"
+#else
+#define LX_EGL_SOURCE "Qt"
+#define LX_EGL_TRANSFER "LINXNU_QT_TRANSFER"
+#endif
+enum { LX_CLIENT_WINDOWS = 4 };
+int lx_client_transfer(void);
 #endif
 
 #ifdef LINXNU_WESTON_CLIENT
@@ -28,10 +35,10 @@ const uint32_t *lx_egl_capture(uint32_t);
 
 #ifdef __APPLE__
 int lx_metal_start(void);
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
 void lx_metal_select(unsigned);
 #endif
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT_EGL)
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_CLIENT_EGL)
 void lx_metal_register(void *, int, size_t);
 void lx_metal_unregister(void *);
 int lx_metal_signal_pool(void *, void *);

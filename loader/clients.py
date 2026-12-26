@@ -14,12 +14,20 @@ CLIENTS = {
                           "dc497e42916d14ab215643d15ae7399f51bb447df4d74cd478b5f8afda84c32a",
                           "1bbcf7321d5a7606bcb50bd9a258c61f7430012477870538bc6ee00b35af6755",
                           "eaa04c4e2e0a97e896d95e94492f9680d54b35e34a2e7d647949e04847269b30"),
+    "weston-simple-egl": ("extra/weston-16.0.93-1-aarch64.pkg.tar.xz", 1402184,
+                          "dc497e42916d14ab215643d15ae7399f51bb447df4d74cd478b5f8afda84c32a",
+                          "1bbcf7321d5a7606bcb50bd9a258c61f7430012477870538bc6ee00b35af6755",
+                          "53608623adc78c86f588394660d21fa4ffe70b3fccdd597d5bcc5073aa107121"),
     "foot": ("extra/foot-1.29.0-2-aarch64.pkg.tar.xz", 317784,
              "0d442adfec220bb95c30a6d340e9b521dcacb756d3b05bc73d856997360ece6b",
              "2b12188d09b2049e1ca5c4be6ef616393fbc3ef74a21202c12e82ab6d6c21d3d",
              "ee927a89ce928a1c8445db4febbf91c056e8dd340617afe5752071eff661bf3b"),
 }
 LIBRARIES = {
+    "libGLESv2.so.2": ("libGLESv2.so.2.1.0", "extra/libglvnd-1.7.1-1-aarch64.pkg.tar.xz", 318100,
+                       "15c792ef5fa3c937693f8a581f8ced9d9b60710a4fa61bdaa5e5a16b434bee6b",
+                       "ac25990791f9f08b92587e65434287299f5f15634b82004816532f9b2b487bef",
+                       "8171906ce230087d0a6c37137544a909f669a8e948948d95c470f22ab8e61a99"),
     "libfcft.so.4": ("libfcft.so.4.3.3", "extra/fcft-3.3.3-1-aarch64.pkg.tar.xz", 83600,
                      "dd72cdc9444d2bbc45a345e617a95a645040d2e7e2b0b8f7de78615a6e33bf30",
                      "73500a1664e07b76241e013f6d7c560adf950a30106ca76925353897cf2eaea7",
@@ -40,10 +48,17 @@ def applications(offline=False):
         verify(work, KEYRING, keys.read_bytes(), signature.read_bytes())
         entries = {Path("usr/bin", name): (name, *spec) for name, spec in CLIENTS.items()}
         entries.update({Path("usr/lib", name): spec for name, spec in LIBRARIES.items()})
+        archives = {}
         for path, (source, package, size, digest, sig, binary) in entries.items():
+            member = (path.parent / source).as_posix()
+            archive = archives.setdefault((package, size, digest, sig), {})
+            require(member not in archive, "duplicate application member")
+            archive[member] = path, binary
+        for (package, size, digest, sig), archive in archives.items():
             data = regular(download(work, package, size, digest, offline), size, digest)
             signed = regular(download(work, package + ".sig", 566, sig, offline), 566, sig)
             verify(work, package, data, signed)
-            member = (path.parent / source).as_posix()
-            files[path] = checked(members(data, [member])[member], binary, member)
+            contents = members(data, list(archive))
+            for member, (path, binary) in archive.items():
+                files[path] = checked(contents[member], binary, member)
     return files

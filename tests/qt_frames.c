@@ -1,4 +1,4 @@
-#if defined(__linux__) && defined(LINXNU_QT_EGL)
+#if defined(__linux__) && defined(LINXNU_CLIENT_EGL)
 #define _GNU_SOURCE
 #include "../macos/events.h"
 #include "../macos/channel.h"
@@ -8,7 +8,7 @@
 #include <sys/time.h>
 
 typedef unsigned long word;
-static const char name[] = "qt-wayland-egl";
+static const char name[] = "client-wayland-egl";
 enum { PAGE = 16384 };
 
 static int readable(word address, word length, int write) {
@@ -56,31 +56,31 @@ int main(void) {
     size_t span = 0;
     int fd = guest(3, 3), other = guest(3, 3);
     assert(other == fd + 1);
-    assert(desktop_qt_frame(fd, 0, resize, &span) < 0);
-    assert(desktop_qt_frame(fd, 1ul << 29, resize, &span) < 0);
-    assert(desktop_qt_frame(fd, 10, wrong_size, &span) < 0);
-    assert(desktop_qt_frame(fd, 10, wrong_fd, &span) < 0);
-    assert(desktop_qt_frame(guest(2, 3), 10, resize, &span) < 0);
-    assert(desktop_qt_frame(guest(3, 2), 10, resize, &span) < 0);
+    assert(desktop_client_frame(fd, 0, resize, &span) < 0);
+    assert(desktop_client_frame(fd, 1ul << 29, resize, &span) < 0);
+    assert(desktop_client_frame(fd, 10, wrong_size, &span) < 0);
+    assert(desktop_client_frame(fd, 10, wrong_fd, &span) < 0);
+    assert(desktop_client_frame(guest(2, 3), 10, resize, &span) < 0);
+    assert(desktop_client_frame(guest(3, 2), 10, resize, &span) < 0);
     int copy = (int)call(23, fd, 0, 0);
-    assert(copy >= 0 && desktop_qt_frame(fd, 10, resize, &span) < 0);
+    assert(copy >= 0 && desktop_client_frame(fd, 10, resize, &span) < 0);
     assert(!span && !call(57, copy, 0, 0));
     int host = memfd_create("qt-frame", MFD_CLOEXEC);
     assert(host >= 0 && !ftruncate(host, PAGE));
     assert(desktop_share(pool[1], 'P', host, -1));
     assert(!resize(other, PAGE) && request(pool[1]) == PAGE);
     assert(desktop_share(pool[1], 'P', host, -1));
-    assert(desktop_qt_frame(fd, 10, resize, &span) < 0 && !span);
+    assert(desktop_client_frame(fd, 10, resize, &span) < 0 && !span);
     assert(request(pool[1]) == ((1u << 31) | PAGE));
     assert(!call(57, other, 0, 0) && desktop_share(pool[1], 'P', host, -1));
-    assert(desktop_qt_frame(fd, PAGE + 1, resize, &span) < 0 && !span);
+    assert(desktop_client_frame(fd, PAGE + 1, resize, &span) < 0 && !span);
     assert(request(pool[1]) == ((1u << 31) | (2 * PAGE)));
     assert(desktop_share(pool[1], 'P', host, -1));
-    int alias = desktop_qt_frame(fd, 10, resize, &span);
+    int alias = desktop_client_frame(fd, 10, resize, &span);
     assert(alias >= 0 && span == PAGE && (fcntl(alias, F_GETFD) & FD_CLOEXEC));
     assert(request(pool[1]) == ((1u << 31) | PAGE));
     assert(call(25, fd, 1034, 0) == 7 && resize(fd, PAGE + 1) < 0);
-    assert(desktop_qt_frame(fd, 10, resize, &span) < 0);
+    assert(desktop_client_frame(fd, 10, resize, &span) < 0);
     assert(!close(alias) && !close(host) && !call(57, fd, 0, 0));
     desktop_events_reset();
     assert(!close(display[0]) && !close(display[1]) && !close(pool[0]) && !close(pool[1]));

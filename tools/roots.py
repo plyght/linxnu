@@ -102,19 +102,32 @@ def inline_program(path, data):
 
 def inline_programs(image, files):
     inline = []
+    spans = {}
     with image.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
         for path, (_, data) in files.items():
             if not inline_program(path, data):
                 continue
             pos = raw.find(data)
-            if pos < 0 or not pos % BLOCK:
-                continue
-            require(raw.find(data, pos + 1) < 0, "ambiguous inline program")
-            end = pos + len(data)
-            prefix = raw[pos - pos % BLOCK:pos]
-            suffix = raw[end:end + (-end % BLOCK)]
-            inline.append([path.as_posix(), prefix.hex(), suffix.hex()])
-    return inline
+            while pos >= 0:
+                end = pos + len(data)
+                if pos % BLOCK or any(raw[end:end + (-end % BLOCK)]):
+                    spans.setdefault((pos, end), path.as_posix())
+                pos = raw.find(data, pos + 1)
+        cursor = 0
+        for (pos, end), name in sorted(spans.items()):
+            require(pos >= cursor, "overlapping inline programs")
+            if pos >= cursor + (-cursor % BLOCK):
+                inline.append([])
+                cursor = pos - pos % BLOCK
+            else:
+                inline[-1].pop()
+            inline[-1].extend([name, raw[cursor:pos].hex(), raw[end:end + (-end % BLOCK)].hex()])
+            cursor = end
+    return [list(entry) for entry in dict.fromkeys(map(tuple, inline))]
+
+
+def metadata(data, scripts=True):
+    return b"\x7fELF" not in data and (not scripts or b"#!/" not in data)
 
 
 def chunks(files, inline=()):
@@ -123,19 +136,27 @@ def chunks(files, inline=()):
             for i in range(0, len(data), BLOCK):
                 yield data[i:i + BLOCK].ljust(BLOCK, b"\0")
     seen = set()
-    for name, before, after in inline:
-        path = PurePosixPath(name)
-        require(path in files and path not in seen, "unexpected inline file")
-        seen.add(path)
-        data = files[path][1]
-        require(inline_program(path, data), "invalid inline program")
-        prefix, suffix = bytes.fromhex(before), bytes.fromhex(after)
-        require(0 < len(prefix) < BLOCK and len(suffix) < BLOCK and b"\x7fELF" not in prefix + suffix,
-                "invalid inline metadata")
-        extent = prefix + data + suffix
+    for entry in inline:
+        require(isinstance(entry, list) and len(entry) >= 3 and len(entry) % 2 and
+                all(isinstance(s, str) for s in entry) and tuple(entry) not in seen, "invalid inline recipe")
+        seen.add(tuple(entry))
+        extent = bytearray()
+        for i in range(0, len(entry) - 1, 2):
+            path = PurePosixPath(entry[i])
+            require(path in files, "unexpected inline file")
+            data = files[path][1]
+            require(inline_program(path, data), "invalid inline program")
+            prefix = bytes.fromhex(entry[i + 1])
+            require(len(prefix) < BLOCK and metadata(prefix) and
+                    (not i or len(prefix) < -len(extent) % BLOCK), "invalid inline metadata")
+            extent.extend(prefix)
+            extent.extend(data)
+        suffix = bytes.fromhex(entry[-1])
+        require(len(suffix) < BLOCK and metadata(suffix), "invalid inline metadata")
+        extent.extend(suffix)
         require(len(extent) % BLOCK == 0, "misaligned inline extent")
         for pos in range(0, len(extent), BLOCK):
-            yield extent[pos:pos + BLOCK]
+            yield bytes(extent[pos:pos + BLOCK])
 
 
 def describe(image, files, allow_inline=False, image_size=BYTES):
@@ -155,7 +176,7 @@ def describe(image, files, allow_inline=False, image_size=BYTES):
             if block in dictionary:
                 blocks.append([pos, dictionary[block]])
             else:
-                require(b"\x7fELF" not in block, "unexpected inline ELF")
+                require(metadata(block, allow_inline), "unexpected inline program")
                 blocks.append([pos, block.rstrip(b"\0").hex()])
     require(sum(isinstance(item[1], int) for item in blocks) > 1500, "missing root payload")
     spec = {"blocks": blocks, "sha256": checksum.hexdigest()}
@@ -183,6 +204,7 @@ def materialize(image, files, allow_inline=False, image_size=BYTES):
                     data = dictionary[source]
                 else:
                     data = bytes.fromhex(source)
+                    require(metadata(data, allow_inline), "unexpected inline program")
                 require(0 < len(data) <= BLOCK, "bad block size")
                 dest.seek(pos * BLOCK)
                 dest.write(data)

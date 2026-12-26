@@ -14,6 +14,9 @@ int desktop_terminal_master(unsigned long);
 int desktop_terminal_active(void);
 unsigned long session_terminal_handler(int);
 void desktop_terminal_fork(int);
+#ifdef LINXNU_CLIENT_EGL
+void desktop_terminal_exec(int *, int);
+#endif
 int desktop_terminal_session(void);
 int desktop_terminal_slave(const char *, unsigned long);
 #endif
@@ -34,10 +37,12 @@ long bus_interrupt(void);
 #ifdef LINXNU_QT
 #include "port.h"
 int desktop_wayland_attach(int, int);
-#ifdef LINXNU_QT_EGL
-int desktop_qt_frame(int, size_t, int (*)(int, long), size_t *);
-#endif
 long desktop_sendfile(const unsigned long *, syscall_fn, service_fn, thread_range);
+#endif
+#ifdef LINXNU_CLIENT_EGL
+int desktop_egl_start(void);
+int desktop_egl_stop(void);
+int desktop_client_frame(int, size_t, int (*)(int, long), size_t *);
 #endif
 int desktop_wayland_allowed(void *, int);
 int desktop_wayland_import(int);

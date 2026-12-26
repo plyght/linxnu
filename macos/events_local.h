@@ -47,20 +47,12 @@ static int join_terminal(void) {
 }
 
 static int receive_command_peer(int fd, int expected) {
-    struct pollfd ready = {fd, POLLIN, 0};
-    int rc;
-    do rc = poll(&ready, 1, 10000); while (rc < 0 && errno == EINTR);
-    if (rc != 1 || !(ready.revents & POLLIN)) return -1;
-    unsigned char tag;
-    union ancillary data = {0};
-    struct iovec vec = {&tag, 1};
-    struct msghdr msg = {.msg_iov = &vec, .msg_iovlen = 1,
-                         .msg_control = data.bytes, .msg_controllen = sizeof data.bytes};
-    ssize_t n;
-    do n = recvmsg(fd, &msg, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
     int peer;
-    if (n < 0 || !receive_fd(&msg, &peer) || peer < 0) return -1;
-    if (n == 1 && tag == expected && peer >= 3 && lx_unnamed_socket(peer, SOCK_STREAM) && !configure(peer)) {
+    if (!lx_pool_reply(fd, (unsigned char)expected, &peer)) {
+        fprintf(stderr, "Desktop command channel %c failed (errno %d)\n", expected, errno);
+        return -1;
+    }
+    if (peer >= 3 && lx_unnamed_socket(peer, SOCK_STREAM) && !configure(peer)) {
 #ifdef SO_NOSIGPIPE
         int on = 1;
         if (setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on)) {

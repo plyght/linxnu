@@ -1,5 +1,6 @@
 import mmap
 import shutil
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from clients import applications
 from compose import shell_files
 from elf import require
+from roots import BLOCK, chunks, inline_programs
 
 BASE = Path("build/desktop-roots")
 ADDITIONAL = rb"""set -eu
@@ -56,23 +58,89 @@ DENIED = {
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
     "wayland-info": ("bin/wayland-info",),
     "weston-simple-shm": ("bin/weston-simple-shm",),
+    "weston-simple-egl": ("bin/weston-simple-egl", "lib/libGLESv2.so.2"),
     "foot": ("bin/foot", "lib/libfcft.so.4", "lib/libutf8proc.so.3"),
 }
 
 
+def script_leaf(image, data):
+    unit = 16384
+    superblock = image[65536:65536 + 4096]
+    require(superblock[64:72] == b"_BHRfS_M" and struct.unpack_from("<II", superblock, 144) == (unit, unit) and
+            changed(superblock, 48, 65536) == superblock, "Expected the generated Btrfs volume")
+    seen = set()
+
+    def items(owner, generation, start, level):
+        require(start not in seen and start % unit == 0 and 0 < start <= len(image) - unit and level < 8,
+                "Invalid Btrfs tree pointer")
+        seen.add(start)
+        block = image[start:start + unit]
+        require(block[32:48] == superblock[32:48] and changed(block, 48, start) == block and
+                struct.unpack_from("<QQ", block, 80) == (generation, owner) and block[100] == level,
+                "Expected a valid directly mapped Btrfs tree block")
+        count, = struct.unpack_from("<I", block, 96)
+        width = 33 if level else 25
+        require(count <= (unit - 101) // width, "Invalid Btrfs item count")
+        for i in range(count):
+            key = 101 + i * width
+            if level:
+                child, version = struct.unpack_from("<QQ", block, key + 17)
+                yield from items(owner, version, child, level - 1)
+            else:
+                offset, length = struct.unpack_from("<II", block, key + 17)
+                require(count * width <= offset <= unit - 101 - length, "Invalid Btrfs item bounds")
+                yield struct.unpack_from("<QBQ", block, key), start, 101 + offset, length
+
+    generation, root = struct.unpack_from("<QQ", superblock, 72)
+    matches = []
+    for key, block, pos, size in items(1, generation, root, superblock[198]):
+        if key != (256, 132, 0):
+            continue
+        require(size >= 239, "Short Btrfs subvolume item")
+        version, _, tree = struct.unpack_from("<QQQ", image, block + pos + 160)
+        for (_, kind, offset), start, at, length in items(256, version, tree, image[block + pos + 238]):
+            if kind == 108 and not offset and length == 21 + len(data):
+                item = start + at
+                if image[item + 21:item + length] == data:
+                    require(struct.unpack_from("<Q5s", image, item + 8) == (len(data), bytes(5)),
+                            "Expected an uncompressed inline Btrfs extent")
+                    matches.append((start, at + 21))
+    require(len(matches) == 1, "Expected one live inline script")
+    return matches[0]
+
+
 def change_script(path, data):
+    require(len(data) > 1023 and data.startswith(b"#!"), "Expected the installed script")
     with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
-        offset = image.find(data)
-        require(offset >= 0 and image.find(data, offset + 1) < 0, "Expected one installed script")
-        if not offset % 4096:
+        if image[1080:1082] == b"\x53\xef":
+            offset = image.find(data)
+            require(offset >= 0 and not offset % 4096 and image.find(data, offset + 1) < 0,
+                    "Expected one installed ext4 script")
             image[offset + 1023] ^= 1
             return
-        start = offset - offset % 16384
+        start, pos = script_leaf(image, data)
         leaf = image[start:start + 16384]
-        pos = offset - start + 1023
-        require(offset + len(data) <= start + len(leaf) and changed(leaf, pos, leaf[pos], 1) == leaf,
-                "Expected an inline script in a valid Btrfs leaf")
+        pos += 1023
         image[start:start + 16384] = changed(leaf, pos, leaf[pos] ^ 1, 1)
+
+
+def check_script_copy(path, data):
+    files = {Path("usr/bin/bashbug"): (None, data)}
+    with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
+        start, pos = script_leaf(image, data)
+        leaf = image[start:start + 16384]
+        require(not any(image[16384:32768]), "Expected empty reserved test space")
+        stale = changed(changed(leaf, 48, 16384), pos - 21, 1)
+        image[16384:32768] = stale
+        entries = inline_programs(path, files)
+        dictionary = set(chunks(files, entries))
+        for base in (start, 16384):
+            for i in range(pos - pos % BLOCK, pos + len(data), BLOCK):
+                require(image[base + i:base + i + BLOCK] in dictionary, "Script leaked into literal blocks")
+        change_script(path, data)
+        require(image[16384:32768] == stale and image[start + pos + 1023] == data[1023] ^ 1,
+                "Changed the wrong Btrfs script copy")
+        image[16384:32768] = bytes(16384)
 
 
 def test(command):
@@ -95,7 +163,9 @@ def test(command):
                 for name in files:
                     shutil.copyfile(image, disk)
                     data = clients.get(Path("usr", name))
-                    if program == "bashbug":
+                    if program == "bashbug" and kind == "btrfs-16":
+                        check_script_copy(disk, data)
+                    elif program == "bashbug":
                         change_script(disk, data)
                     else:
                         change(disk, name, data)

@@ -472,16 +472,16 @@ static long acquire_pool(struct object *o, word size, int *alias) {
 }
 #endif
 
-#ifdef LINXNU_QT_EGL
-static _Thread_local struct qt_frame_request {
+#ifdef LINXNU_CLIENT_EGL
+static _Thread_local struct client_frame_request {
     int guest, alias;
     word capacity;
 } *frame_request;
 
-int desktop_qt_frame(int guest, size_t bytes, int (*resize)(int, long), size_t *span) {
+int desktop_client_frame(int guest, size_t bytes, int (*resize)(int, long), size_t *span) {
     if (frame_request || !in_range(guest) || !bytes || bytes > MAX_BUFFER || !resize || !span) return -1;
     word capacity = (bytes + PAGE_SIZE_GUEST - 1) & ~(word)(PAGE_SIZE_GUEST - 1);
-    struct qt_frame_request request = {guest, -1, capacity};
+    struct client_frame_request request = {guest, -1, capacity};
     frame_request = &request;
     int status = resize(guest, (long)capacity);
     frame_request = NULL;
@@ -494,7 +494,7 @@ int desktop_qt_frame(int guest, size_t bytes, int (*resize)(int, long), size_t *
 }
 
 static long frame_resize(struct object *o, const word *r) {
-    struct qt_frame_request *request = frame_request;
+    struct client_frame_request *request = frame_request;
     frame_request = NULL;
     if (pool_socket < 0 || r[0] != (word)request->guest || r[1] != request->capacity ||
         lookup(request->guest) != o || !slots[request->guest - FIRST].cloexec ||
@@ -644,7 +644,7 @@ static long backing_call(const word *r, thread_range valid, struct object *o) {
     if (o->kind != SHARED) return r[8] == 62 ? -29 : -95;
     switch (r[8]) {
     case 46:
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
         if (frame_request) return frame_resize(o, r);
 #endif
         return backing_resize(o, r[1]);
@@ -912,7 +912,7 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
     ssize_t bytes = recvmsg(o->handle, msg, options);
     if (bytes < 0) return failure(errno);
     header->flags = (msg->msg_flags & MSG_CTRUNC) ? 8 : 0;
-#ifdef LINXNU_QT
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
     if (o->kind == DISPLAY && header->flags)
         fputs("Wayland keymap control data truncated\n", stderr);
 #endif
@@ -930,7 +930,10 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
             memcpy(&host, (unsigned char *)CMSG_DATA(c) + pos, sizeof host);
             int allowed = o->kind == DISPLAY && keymap >= 0 && same_file(host, keymap);
 #if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
-            if (!allowed && o->kind == DISPLAY) allowed = lx_confirm_keymap(pool_socket, host);
+            if (!allowed && o->kind == DISPLAY) {
+                allowed = lx_confirm_keymap(pool_socket, host);
+                if (!allowed) fprintf(stderr, "Wayland keymap confirmation failed (errno %d)\n", errno);
+            }
 #endif
             if (o->client) {
                 pthread_mutex_lock(&ticket_lock);
@@ -941,7 +944,7 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
                 !fcntl(host, F_SETFD, FD_CLOEXEC))
                 guest = backing_install(host, (flags & 0x40000000) ? CE : 0, !o->client,
                                         o->client ? 7 : 15);
-#ifdef LINXNU_QT
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
             if (o->kind == DISPLAY)
                 fputs(!allowed ? "Wayland keymap identity rejected\n" :
                       guest < 0 ? "Wayland keymap import failed\n" : "Wayland keymap accepted\n", stderr);

@@ -37,7 +37,9 @@ def discover(channel):
 def focus(session, shell, panel, launched):
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
-        require(shell.poll() is None and panel.poll() is None, "Desktop process exited while switching windows")
+        status, panel_status = shell.poll(), panel.poll()
+        require(status is None and panel_status is None,
+                f"Desktop exited after launch={launched} (command={status}, panel={panel_status})")
         windows = session.request("Windows")["Windows"]
         bash = [w for w in windows if w["title"] == "Bash" and w["is_focused"] != launched]
         app = [w for w in windows if w["title"] == "simple-shm" and w["is_focused"]]
@@ -65,7 +67,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                     if frame.count(bytes.fromhex("241810ff")) > 240000:
                         break
                     require(time.monotonic() < deadline, "Bash window did not draw")
-                type_line(session.seat, "weston-simple-shm")
+                type_line(session.seat, "set -e; weston-simple-shm")
                 app = focus(session, shell, qs, True)
                 require(app["workspace_id"] == window["workspace_id"] and
                         app["app_id"] == "org.freedesktop.weston.simple-shm", "Wrong desktop client")
@@ -82,7 +84,8 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                 session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
                 require(focus(session, shell, qs, False)["id"] == window["id"], "Lost original shell")
                 type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
-                require(shell.wait(timeout=40) == 23, "Wayland client or next Bash command failed")
+                status = shell.wait(timeout=40)
+                require(status == 23, f"Wayland client or next Bash command failed ({status})")
                 require(niri.poll() is None and qs.poll() is None, "Shell exit stopped desktop")
 
 

@@ -1,11 +1,11 @@
 import json
-import struct
 import sys
 import tempfile
 from pathlib import Path
 
 import assets
 import desktop
+import egl_client
 import modules
 import plan
 import qt
@@ -43,29 +43,10 @@ def resources(work, offline, source):
     return files
 
 
-def symbols(image):
-    table = image.read(image.sections[".dynsym"])
-    names = image.read(image.sections[".dynstr"])
-    for pos, _, _, section, addr, _ in struct.iter_unpack("<IBBHQQ", table):
-        yield names[pos:names.index(0, pos)].decode(), section, addr
-
-
-def export(image, aliases):
-    for name, section, addr in symbols(image):
-        if not section or name not in aliases:
-            continue
-        require(0 < addr < image.rx[5], "unexpected Qt bootstrap export")
-        label = "_lx_" + aliases.pop(name)
-        image.labels.setdefault(addr, []).extend([".globl " + label, label + ":"])
-    require(not aliases, "missing Qt bootstrap export")
-
-
 def prepare(objects):
     images = {o.elf.name: o for o in objects}
-    winit.render.export_client(images[winit.CLIENT.name])
-    export(images["libc.so.6"], {name: "guest_" + name for name in
-                                ("memfd_create", "fcntl", "ftruncate", "mmap", "munmap", "close")})
-    export(images["libQt6Gui.so.6"], {
+    egl_client.bootstrap(images)
+    egl_client.export(images["libQt6Gui.so.6"], {
         "_ZN14QSurfaceFormatC1Ev": "qt_init_format",
         "_ZN14QSurfaceFormatD1Ev": "qt_drop_format",
         "_ZN14QSurfaceFormat17setRenderableTypeENS_14RenderableTypeE": "qt_type",
@@ -79,23 +60,8 @@ def prepare(objects):
     app.adapt_site(pc, ["stp x0,x1,[sp,#-48]!", "stp x2,x16,[sp,#16]", "str x30,[sp,#32]",
                         app.call("_lx_qt_prepare"), "ldr x30,[sp,#32]", "ldp x2,x16,[sp,#16]",
                         "ldp x0,x1,[sp],#48", "br x16"])
-    imports = {name for image in objects for name, section, _ in symbols(image)
-               if not section and (name.startswith("egl") or
-                                   (name.startswith("gl") and len(name) > 2 and name[2].isupper()))}
-    slots = []
-    for library in ("libEGL.so.1", "libOpenGL.so.0", "libGLX.so.0"):
-        image = images[library]
-        for name, section, addr in symbols(image):
-            if not section or name not in imports:
-                continue
-            if image.at("I", addr)[0] == 0xd503245f:
-                addr += 4
-            require(0 < addr < image.rx[5] and addr not in image.refs and name not in slots and
-                    name.isascii() and name.isalnum(), "unexpected GL dispatch entry")
-            image.adapt_site(addr, [image.page(16, "_lx_qt_slots"), "add x16,x16," + image.low("_lx_qt_slots"),
-                                    f"ldr x16,[x16,#{8 * len(slots)}]", "br x16"])
-            slots.append(name)
-    require(set(slots) == imports and len(slots) == 50, "unexpected Qt GL imports")
+    slots = egl_client.bind(images, objects, ("libEGL.so.1", "libOpenGL.so.0", "libGLX.so.0"))
+    require(len(slots) == 50, "unexpected Qt GL imports")
     return slots
 
 
@@ -121,10 +87,7 @@ def build(linux, offline, source):
     with Path("build/qt-egl.s").open("w") as out:
         plan.emit(objects, linux, out, adjacent=True)
         plan.emit_paths(paths, out)
-        print(".globl _lx_qt_names\n_lx_qt_names:", file=out)
-        for name in slots:
-            print(f'.asciz "{name}"', file=out)
-        print(".byte 0", file=out)
+        egl_client.names(out, slots)
     if linux:
         print(" ".join(f"-Wl,--defsym,{o.delta}={o.data}-{o.text}" for o in objects))
 

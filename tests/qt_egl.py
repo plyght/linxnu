@@ -8,50 +8,13 @@ from pathlib import Path
 
 from desktop_commands import locked, output_rows, type_line
 from desktop_session import CLIENT_CONFIG, LAYER, WIDTH, captures, check_clock, check_switch, desktop, dismiss, require
+from egl_reports import check_buffers
 from notifications import TOAST, area, wait_for
 from pond_calendar import check_calendar
 from private_bus import session_bus
 from session import command_stream, root_image, shared_root
 from session_bus import call
 from volumes import digest
-
-
-def check_transfer(log, mode, frames):
-    total = sum(frames)
-    pools = 2 * len(frames)
-    sizes = [(int(w), int(h)) for w, h in re.findall(rb"Niri verified BGRA pool (\d+)x(\d+)", log)]
-    submitted = list(map(int, re.findall(rb"Qt EGL submitted (\d+) BGRA bytes", log)))
-    require(len(submitted) == len(frames) and all(submitted), "Missing Qt transfer bytes")
-    cpu = os.environ.get("LINXNU_METAL_SHM") == "cpu"
-    if mode == "metal":
-        sync = re.findall(rb"Qt transfer sync (Metal shared event|glFinish)", log)
-        require(sync == [b"glFinish" if cpu else b"Metal shared event"] * len(frames),
-                "Unexpected Qt synchronization")
-        reports = re.findall(rb"Qt Metal shared memory (\d+) GPU transfers, (\d+) CPU copies, "
-                             rb"(\d+)/(\d+) pools verified", log)
-        expected = (0, total, 0, 0) if cpu else (total, 0, pools, pools)
-        require(len(reports) == 1 and tuple(map(int, reports[0])) == expected,
-                "Qt transfer counts disagree with submissions")
-        exports = re.findall(rb"Metal Qt export (\d+) submitted, (\d+) deferred, (\d+) completed", log)
-        require([tuple(map(int, entry)) for entry in exports] == ([] if cpu else [(total, 0, total)]),
-                "Incomplete synchronous Qt exports")
-    uploads = re.findall(rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
-                         rb"(\d+)/(\d+) pools verified, (\d+) bytes matched", log)
-    if cpu:
-        require(not uploads and not sizes, "Forced CPU transfer attempted a Metal import")
-        print(f"PASS Qt forced CPU copies for {total} frames")
-        return
-    require(len(uploads) == 1, "Missing Niri upload report")
-    gpu, native, verified, count, matched = map(int, uploads[0])
-    require((gpu, native) == ((total, 0) if mode == "metal" else (0, total)),
-            "Niri uploads disagree with Qt submissions")
-    require(verified == count == len(sizes) == pools and sizes.count((WIDTH, 32)) == 2 and
-            len(set(sizes)) == len(frames), "Unverified or missing Qt buffer dimensions")
-    areas = sorted(4 * w * h for w, h in sizes)
-    frame_sizes = [size // n for size, n in zip(submitted, frames) if size % n == 0]
-    require(matched == sum(submitted) and areas == sorted(frame_sizes * 2),
-            "Niri upload bytes disagree with Qt submissions")
-    print(f"PASS Niri matched {matched} bytes from {total} Qt frames across {pools} verified pools")
 
 
 def check_report(log, mode):
@@ -62,16 +25,7 @@ def check_report(log, mode):
             "Expected Qt Quick and Niri on the selected GLES renderer")
     require(b"Exiting due to IPC request" in log and b"GLES validation " not in log and
             b"Failed to copy" not in log, "Unclean Qt EGL exit")
-    for label in (b"EGL shared", b"GPU"):
-        reports = re.findall(rb"Wayland " + label + rb" buffers (\d+) submitted, (\d+) released, "
-                             rb"(\d+) callbacks, (\d+) peak in flight", log)
-        require(len(reports) == (1 if label == b"GPU" else len(displays) - 1), "Missing EGL buffer accounting")
-        for report in reports:
-            sent, released, done, peak = map(int, report)
-            require(sent == released == done and sent >= 3 and peak in (1, 2), "Incomplete EGL buffer retirement")
-            print(f"PASS {label.decode()} released and acknowledged {sent} frames, peak {peak}")
-        if label == b"EGL shared" and os.environ.get("LINXNU_QT_TRANSFER") == "verify":
-            check_transfer(log, mode, [int(entry[0]) for entry in reports])
+    check_buffers(log, mode, len(displays) - 1, "Qt")
 
 
 def exercise(cwd, frames, errors, compositor, panel):
@@ -145,6 +99,12 @@ def commands(cwd, frames, errors, path, image, compositor, panel, bash, daemon=N
                     restored, = session.request("Windows")["Windows"]
                     require(restored["id"] == window["id"] and restored["is_focused"],
                             "Closing Pond overlays did not restore Bash focus")
+                    cursor = bytes.fromhex("fff5f1ff")
+                    for _ in range(18):
+                        if next(stream)[680 * WIDTH * 4:].count(cursor) >= 8:
+                            break
+                    else:
+                        raise ValueError("Bash input cursor did not return after closing the overlays")
                     print("PASS Pond calendar and notification rendered together over Bash and restored focus")
                 for count, line in enumerate(("echo 42", "echo $((6*7))"), 1):
                     type_line(session.seat, line)

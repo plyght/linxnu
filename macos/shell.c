@@ -24,10 +24,6 @@ static int bus_fd = -1, bus_pid;
 #ifdef LINXNU_QT
 #include "channel.h"
 #include "qt_files.h"
-#ifdef LINXNU_QT_EGL
-int desktop_qt_egl_start(void);
-int desktop_qt_egl_stop(void);
-#endif
 static int qt_control = -1;
 static int qt_terminal;
 static int qt_streams[STREAM_COUNT] = {-1, -1, -1};
@@ -47,6 +43,9 @@ static int command_services;
 #ifdef LINXNU_DESKTOP_COMMANDS
 #include "events.h"
 static int command_events, command_requests = -1, broker_pid;
+#ifdef LINXNU_CLIENT_EGL
+static int command_resumed;
+#endif
 #endif
 #endif
 #ifdef LINXNU_NIRI_ROOT
@@ -64,6 +63,18 @@ static int command_events, command_requests = -1, broker_pid;
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(BUNDLE) || defined(LINXNU_CLIENT_EGL)
+void *egl_slots[256] __asm__("_lx_egl_slots");
+#endif
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+int session_graphics;
+#endif
+#ifdef BUNDLE
+static _Noreturn void reject_graphics(void) {
+    _exit(126);
+}
+#endif
 
 #ifdef LINXNU_DISPLAY_FIXTURE
 #include "../threads/events_server.h"
@@ -460,7 +471,17 @@ static word *session_stack(void) {
 }
 
 static int run_processes(int channel) {
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+    if (!command_resumed && session_begin(channel, session_mode, valid, command_services)) return 125;
+#else
     if (session_begin(channel, session_mode, valid, command_services)) return 125;
+#endif
+#ifdef BUNDLE
+    for (size_t i = 0; i < sizeof egl_slots / sizeof egl_slots[0]; ++i) egl_slots[i] = reject_graphics;
+#endif
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS) && defined(__APPLE__)
+    pid_t initial_pid = getpid();
+#endif
     size_t bytes = (word)ash_data_end - (word)ash_data;
     unsigned char *original = malloc(bytes);
     if (!original) return 125;
@@ -468,6 +489,17 @@ static int run_processes(int channel) {
     for (;;) {
 #ifdef BUNDLE
         if (!select_program(session_args()->program)) return 125;
+        if (bundle_egl[session_args()->program]) {
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+#ifdef __APPLE__
+            if (getpid() != initial_pid) return session_reexec(command_requests, broker_pid, command_services);
+#endif
+            if (!(command_services & SESSION_WAYLAND) || !desktop_egl_start()) return 126;
+            session_graphics = 1;
+#else
+            return 126;
+#endif
+        }
 #endif
 #ifdef LINXNU_THREADS
         long status = thread_run(session_stack(), valid, ash_syscall, 0, NULL);
@@ -475,6 +507,9 @@ static int run_processes(int channel) {
         long status = enter_ash(session_stack());
 #endif
 #ifdef LINXNU_DESKTOP_COMMANDS
+#ifdef LINXNU_CLIENT_EGL
+        if (session_graphics && (!desktop_egl_stop() || status == LONG_MIN)) return 126;
+#endif
         if (command_events) desktop_events_reset();
         command_events = 0;
 #endif
@@ -602,7 +637,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
         return 1;
     }
 #ifdef LINXNU_QT_EGL
-    if (!desktop_qt_egl_start()) {
+    if (!desktop_egl_start()) {
         desktop_events_reset();
         return 1;
     }
@@ -636,7 +671,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     if (!desktop_winit_stop() && !exit_status) exit_status = 126;
 #endif
 #ifdef LINXNU_QT_EGL
-    if (!desktop_qt_egl_stop() && !exit_status) exit_status = 126;
+    if (!desktop_egl_stop() && !exit_status) exit_status = 126;
 #endif
     desktop_events_reset();
 #endif
@@ -798,6 +833,9 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_NIRI_ROOT
     static int channels[DESKTOP_PEERS];
 #ifdef LINXNU_DESKTOP_COMMANDS
+#ifdef LINXNU_CLIENT_EGL
+    if (!session_executable()) return 125;
+#endif
     if (argc == 6 && (!strcmp(argv[3], "--bus-requests") || !strcmp(argv[3], "--desktop-requests")) &&
         (!strcmp(argv[1], "--command-fd") || !strcmp(argv[1], "--command-pty"))) {
         if ((command_requests = desktop_socket(argv[4], SOCK_DGRAM)) < 0 ||
@@ -818,6 +856,14 @@ int main(int argc, char **argv) {
         }
         service_channels = channels;
         argc = 1;
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+    } else if (argc == 4 && !strcmp(argv[1], "--resume-client")) {
+        if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT")) return 64;
+        int input = desktop_channel(argv[2]), output = desktop_channel(argv[3]);
+        root_fd = session_resume(input, output, valid, &command_requests, &broker_pid, &command_services);
+        if (root_fd < 0) return 64;
+        command_resumed = 1;
+#endif
     } else if (argc == 3 && (!strcmp(argv[1], "--command-fd") || !strcmp(argv[1], "--command-pty"))) {
         if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
             (root_fd = desktop_channel(argv[2])) < 0) return 64;

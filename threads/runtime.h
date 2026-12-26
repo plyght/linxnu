@@ -9,6 +9,9 @@ struct thread_stats {
 
 long thread_run(unsigned long *, thread_range, thread_call, int, struct thread_stats *);
 int thread_concurrent(void);
+#ifdef LINXNU_CLIENT_EGL
+void thread_exec_mask(unsigned long *, int);
+#endif
 
 #ifdef LINXNU_THREADS
 #include <poll.h>

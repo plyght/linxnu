@@ -1,11 +1,15 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
-from clients import CLIENTS
-from compose import BUS_CLIENTS, PROGRAM_ORDER, UTILITIES
-from elf import require
-from installed import mounted
+paths = sys.path.copy()
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+    from clients import CLIENTS
+    from compose import BUS_CLIENTS, PROGRAM_ORDER, UTILITIES
+    from elf import require
+    from installed import mounted
+finally:
+    sys.path[:] = paths
 
 
 def check(reader, image, selection, attached_fd=None):

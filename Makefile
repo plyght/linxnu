@@ -502,7 +502,7 @@ mac-quickshell: mac-quickshell-plan
 	$(MAC_CC) tests/qt_files.c $(QT_FILES) build/kernel.s -o build/test-qt-files
 	build/test-qt-files
 	$(MAC_CC) $(QT_CLIENT) build/kernel.s -o build/qs-client
-QT_EGL_CLIENT = $(filter-out build/qt.s build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_QT_EGL -DWAYLAND_EGL macos/qt_egl.c wayland/egl.c build/qt-egl.o build/qt-egl-assets.s
+QT_EGL_CLIENT = $(filter-out build/qt.s build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_QT_EGL -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/client_egl.c wayland/egl.c build/qt-egl.o build/qt-egl-assets.s
 QT_EGL_ROOT = $(filter-out macos/assets.c build/qt-egl-assets.s,$(QT_EGL_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) $(ROOT_CLIENT) build/root-qt-egl.s
 .PHONY: arm-quickshell-egl mac-quickshell-egl
 arm-quickshell-egl: arm-winit
@@ -629,6 +629,14 @@ arm-foot: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
 mac-foot: mac-workstation
 	python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
+.PHONY: arm-egl-commands mac-egl-commands
+EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/events.c macos/client_egl.c wayland/egl.c
+arm-egl-commands: arm-workstation
+	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -ldl -o build/ref-desktop-egl
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon
+mac-egl-commands: mac-workstation
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m build/desktop-root.s build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/desktop-egl
+	python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-egl build/dbus-daemon
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \

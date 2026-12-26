@@ -15,7 +15,9 @@ from volumes import digest
 def focused(session, panel, shell, app, count):
     deadline = time.monotonic() + 65
     while time.monotonic() < deadline:
-        require(shell.poll() is None and panel.poll() is None, "Terminal session stopped early")
+        status, panel_status = shell.poll(), panel.poll()
+        require(status is None and panel_status is None,
+                f"Terminal session stopped waiting for {app} (command={status}, panel={panel_status})")
         windows = session.request("Windows")["Windows"]
         for window in windows:
             if window["app_id"] == app and window["is_focused"] and len(windows) == count:

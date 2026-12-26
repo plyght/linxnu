@@ -6,6 +6,13 @@
 #include "events.h"
 #include <sys/ioctl.h>
 #include <termios.h>
+#ifdef LINXNU_CLIENT_EGL
+#include "../wayland/server.h"
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <sys/stat.h>
+#endif
+#endif
 #endif
 #ifdef LINXNU_THREADS
 #include "../threads/runtime.h"
@@ -153,6 +160,162 @@ static int capture_vector(slot addr, int env) {
     return -7;
 }
 
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+static struct client_state {
+    unsigned version;
+    pid_t pid, terminal;
+    int root, requests, broker, services, lifetime[2];
+    slot mask, inherited;
+    struct action child;
+    struct handle descriptors[SESSION_MAX];
+    slot program;
+    unsigned argc, envc;
+    char data[SESSION_BYTES + 1];
+} client;
+
+#ifdef __APPLE__
+static char executable[PATH_MAX];
+static struct stat identity;
+#else
+static char executable[] = "/proc/self/exe";
+#endif
+
+int session_executable(void) {
+#ifdef __APPLE__
+    char path[PATH_MAX];
+    uint32_t length = sizeof path;
+    if (_NSGetExecutablePath(path, &length) || !realpath(path, executable) ||
+        stat(executable, &identity) || !S_ISREG(identity.st_mode)) return 0;
+#endif
+    return getuid() == geteuid() && getgid() == getegid();
+}
+
+static int client_descriptors(int restore) {
+    int fds[SESSION_MAX + 4];
+    int count = 0;
+    if (client.root < 3 || !lx_unnamed_socket(client.root, SOCK_STREAM)) return 0;
+    fds[count++] = client.root;
+    if (client.requests >= 0) {
+        if (client.broker <= 0 || (client.services != SESSION_BUS &&
+            client.services != (SESSION_BUS | SESSION_NIRI | SESSION_WAYLAND)) ||
+            !lx_unnamed_socket(client.requests, SOCK_DGRAM)) return 0;
+        fds[count++] = client.requests;
+    } else if (client.requests != -1 || client.broker || client.services) return 0;
+    for (int i = 0; i < 2; ++i) {
+        if (client.lifetime[i] < -1) return 0;
+        if (client.lifetime[i] >= 0) fds[count++] = client.lifetime[i];
+    }
+    for (int i = 0; i < SESSION_MAX; ++i) {
+        struct handle h = client.descriptors[i];
+        if (h.fd == -1) continue;
+        if (h.fd < 0 || h.local < 0 || h.local > SLAVE || h.cloexec) return 0;
+        if (h.local) fds[count++] = h.fd;
+        else if (h.fd >= SESSION_MAX) return 0;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (fds[i] < 3) return 0;
+        for (int j = 0; j < i; ++j) if (fds[j] == fds[i]) return 0;
+        if (fcntl(fds[i], F_SETFD, restore ? FD_CLOEXEC : 0)) return 0;
+    }
+    return 1;
+}
+
+int session_reexec(int requests, int broker, int services) {
+    if (suspended_parent >= 0 || next.program >= bundle_count || !bundle_egl[next.program] ||
+        next.used > SESSION_BYTES || getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT")) return 125;
+#ifdef __APPLE__
+    struct stat current;
+    if (stat(executable, &current) || current.st_dev != identity.st_dev ||
+        current.st_ino != identity.st_ino) return 125;
+#endif
+    client.version = 1;
+    client.pid = getpid();
+    client.terminal = terminal_session;
+    client.root = channel;
+    client.requests = requests;
+    client.broker = broker;
+    client.services = services;
+    client.mask = signal_mask;
+    client.child = child_action;
+    client.program = next.program;
+    client.argc = next.argc;
+    client.envc = next.envc;
+    thread_exec_mask(&client.inherited, 0);
+    desktop_terminal_exec(client.lifetime, 0);
+    memcpy(client.descriptors, files, sizeof files);
+    memcpy(client.data, next.data, next.used);
+    int pair[2];
+    if (!client_descriptors(0) || socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 125;
+    size_t length = offsetof(struct client_state, data) + next.used;
+    int capacity = (int)(2 * length);
+    char input[16], output[16];
+    snprintf(input, sizeof input, "%d", pair[0]);
+    snprintf(output, sizeof output, "%d", pair[1]);
+    char *const args[] = {executable, "--resume-client", input, output, NULL};
+    if (!setsockopt(pair[0], SOL_SOCKET, SO_RCVBUF, &capacity, sizeof capacity) &&
+        !setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &capacity, sizeof capacity) &&
+        !fcntl(pair[1], F_SETFL, O_NONBLOCK) &&
+        send(pair[1], &client, length, MSG_DONTWAIT) == (ssize_t)length)
+        execv(executable, args);
+    close(pair[0]);
+    close(pair[1]);
+    return 125;
+}
+
+static int self_peer(int fd) {
+#ifdef __APPLE__
+    pid_t peer;
+    socklen_t size = sizeof peer;
+    return !getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) &&
+           size == sizeof peer && peer == getpid();
+#else
+    struct ucred peer;
+    socklen_t size = sizeof peer;
+    return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) &&
+           size == sizeof peer && peer.pid == getpid() && peer.uid == getuid();
+#endif
+}
+
+int session_resume(int input, int output, range_fn check, int *requests, int *broker, int *services) {
+    if (input < 3 || output < 3 || input == output || !self_peer(input) || !self_peer(output)) return -1;
+    close(output);
+    size_t length = 0;
+    while (length < sizeof client) {
+        ssize_t n = recv(input, (char *)&client + length, sizeof client - length, MSG_DONTWAIT);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (!n) break;
+        length += (size_t)n;
+    }
+    close(input);
+    size_t header = offsetof(struct client_state, data);
+    if (length <= header || length > header + SESSION_BYTES || client.version != 1 ||
+        client.pid != getpid() || (client.terminal && client.terminal != getsid(0)) ||
+        client.program >= bundle_count || !bundle_egl[client.program] || client.child.fn > 1 ||
+        !client.argc || client.argc > SESSION_ARGS || client.envc > SESSION_ARGS - client.argc) return -1;
+    size_t used = length - header;
+    next.program = client.program;
+    for (unsigned i = 0; i < client.argc + client.envc; ++i) {
+        const char *s = client.data + next.used;
+        if (!memchr(s, 0, used - next.used) || pack(s, i >= client.argc)) return -1;
+    }
+    if (next.used != used || !client_descriptors(1)) return -1;
+    memcpy(files, client.descriptors, sizeof files);
+    desktop_terminal_exec(client.lifetime, 1);
+    thread_exec_mask(&client.inherited, 1);
+    terminal_session = client.terminal;
+    child_action = client.child;
+    signal_mask = client.mask;
+    valid = check;
+    *requests = client.requests;
+    *broker = client.broker;
+    *services = client.services;
+    channel = client.root;
+    memset(&client, 0, sizeof client);
+    return channel;
+}
+#endif
+
 static long execute(const slot *r) {
     int len = capture_string(r[0], (char *)packet.bytes, SESSION_PATH);
     if (len < 0) return len;
@@ -193,6 +356,9 @@ static long execute(const slot *r) {
 }
 
 static long clone_process(const slot *r) {
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+    if (session_graphics) return -11;
+#endif
     int child_tid = r[0] == 0x1200011;
     enum { SERVICE_SAVED = 688, GATE_SAVED = 16 };
     int vfork_stack = r[0] == 0x4111 && r[1] == (slot)r + SERVICE_SAVED + GATE_SAVED;

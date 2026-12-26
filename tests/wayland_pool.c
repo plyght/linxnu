@@ -26,12 +26,12 @@ static void *provide(void *arg) {
     struct stat st;
     assert(anonymous(fd, &st) && st.st_size == 16384);
     usleep(10000);
-    assert(send(socket, "K", 1, 0) == 1);
+    assert(lx_pool_tag(socket, 'K', -1));
     uint32_t request;
     assert(recv(socket, &request, sizeof request, MSG_WAITALL) == sizeof request);
     assert(request == (16384 | LX_FRAME_REQUEST));
     usleep(10000);
-    send_descriptor(socket, fd, 'P');
+    assert(lx_pool_tag(socket, 'P', fd));
     close(fd);
     return NULL;
 }
@@ -68,9 +68,73 @@ static void verify(int nonblocking) {
     close(pair[0]);
 }
 
+struct blocked {
+    int socket;
+    size_t bytes;
+};
+
+static void *drain(void *arg) {
+    struct blocked *state = arg;
+    usleep(20000);
+    for (size_t left = state->bytes; left;) {
+        unsigned char bytes[1024];
+        ssize_t n = recv(state->socket, bytes, left < sizeof bytes ? left : sizeof bytes, 0);
+        assert(n > 0);
+        left -= (size_t)n;
+    }
+    assert(lx_pool_reply(state->socket, 'K', NULL));
+    return NULL;
+}
+
+static void verify_backpressure(void) {
+    int pair[2], size = 16384;
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    assert(!setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof size));
+    int alias = dup(pair[0]);
+    assert(alias >= 0 && !fcntl(alias, F_SETFL, fcntl(alias, F_GETFL) | O_NONBLOCK));
+    unsigned char bytes[1024] = {0};
+    struct blocked state = {pair[1], 0};
+    for (;;) {
+        ssize_t n = send(pair[0], bytes, sizeof bytes, MSG_DONTWAIT);
+        if (n < 0) break;
+        assert(n && state.bytes < 1048576);
+        state.bytes += (size_t)n;
+    }
+    assert(state.bytes && (errno == EAGAIN || errno == EWOULDBLOCK));
+    pthread_t reader;
+    assert(!pthread_create(&reader, NULL, drain, &state));
+    assert(lx_pool_tag(pair[0], 'K', -1));
+    assert(!pthread_join(reader, NULL));
+    close(alias);
+    close(pair[0]);
+    close(pair[1]);
+}
+
+static void verify_relay(void) {
+    int pair[2], links[2], peer, allocator;
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, links));
+    send_descriptor(pair[1], links[0], 'W');
+    send_descriptor(pair[1], links[1], 'A');
+    close(links[0]);
+    close(links[1]);
+    close(pair[1]);
+    assert(lx_pool_reply(pair[0], 'W', &peer));
+    assert(lx_pool_reply(pair[0], 'A', &allocator));
+    assert(!lx_pool_reply(pair[0], 'K', NULL) && errno == ECONNRESET);
+    assert(lx_pool_tag(allocator, 'K', -1));
+    close(allocator);
+    assert(lx_pool_reply(peer, 'K', NULL));
+    close(peer);
+    close(pair[0]);
+}
+
 int main(void) {
     verify(0);
     verify(1);
+    verify_backpressure();
+    verify_relay();
+    puts("PASS keymap acknowledgement under backpressure and queued descriptors after relay close");
     puts("PASS delayed keymap and buffer replies on blocking and nonblocking aliases, invalid replies refused");
     return 0;
 }

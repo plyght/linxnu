@@ -8,7 +8,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT_EGL)
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_CLIENT_EGL)
 #define LX_METAL_EXPORT 1
 #endif
 #if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
@@ -37,8 +37,8 @@ static PFNEGLGETERRORPROC egl_error;
 static IOSurfaceRef output;
 static int selected;
 #ifdef WAYLAND_EGL
-#ifdef LINXNU_QT_EGL
-enum { SOURCE_SLOTS = LX_QT_WINDOWS, EXPORT_SLOTS = LX_QT_WINDOWS * LX_SLOTS };
+#ifdef LINXNU_CLIENT_EGL
+enum { SOURCE_SLOTS = LX_CLIENT_WINDOWS, EXPORT_SLOTS = LX_CLIENT_WINDOWS * LX_SLOTS };
 static unsigned active_window;
 #else
 enum { SOURCE_SLOTS = LX_SLOTS, EXPORT_SLOTS = LX_CLIENT_SLOTS };
@@ -88,7 +88,7 @@ static int metal_device(EGLDisplay display) {
 }
 
 #ifdef WAYLAND_EGL
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
 void lx_metal_select(unsigned index) {
     active_window = index;
     output = sources[index];
@@ -111,7 +111,7 @@ static int prepare_texture(unsigned slot, IOSurfaceRef source, EGLDisplay displa
 
 static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLint *bounds) {
     EGLint target = 0;
-#if defined(WAYLAND_EGL) && !defined(LINXNU_QT_EGL)
+#if defined(WAYLAND_EGL) && !defined(LINXNU_CLIENT_EGL)
     if (populated >= SOURCE_SLOTS) return EGL_NO_SURFACE;
 #else
     if (output) return EGL_NO_SURFACE;
@@ -128,9 +128,9 @@ static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLi
     IOSurfaceRef source = IOSurfaceCreate((__bridge CFDictionaryRef)spec);
     if (!source) return EGL_NO_SURFACE;
     if (!output) output = source;
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     sources[active_window] = source;
-    if (lx_qt_transfer() && !prepare_texture(active_window,source,display,bounds)) return EGL_NO_SURFACE;
+    if (lx_client_transfer() && !prepare_texture(active_window,source,display,bounds)) return EGL_NO_SURFACE;
 #elif defined(WAYLAND_EGL)
     unsigned slot = populated++;
     sources[slot] = source;
@@ -233,7 +233,7 @@ static int start_transfer(void) {
     const char *schedule = getenv("LINXNU_METAL_PIPELINE");
     const char *tracking = getenv("LINXNU_METAL_UPLOAD");
     pipeline = schedule && !strcmp(schedule,"1") && tracking && !strcmp(tracking,"verify");
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     pipeline = 0;
 #endif
     NSString *code =
@@ -327,7 +327,7 @@ static unsigned transfer_slot(void *pixels) {
 }
 
 static uint32_t transfer_token(void) {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     return active_window+1;
 #else
     return 1;
@@ -554,7 +554,7 @@ static int load(void) {
     struct lx_library lib = {dlopen("@executable_path/angle/libEGL.dylib",RTLD_NOW|RTLD_LOCAL),
                              dlopen("@executable_path/angle/libGLESv2.dylib",RTLD_NOW|RTLD_LOCAL)};
 #ifdef WAYLAND_EGL
-#if defined(LINXNU_WINIT) || defined(LINXNU_QT_EGL)
+#if defined(LINXNU_WINIT) || defined(LINXNU_CLIENT_EGL)
     if (!lx_egl_open(lib,metal_display,shared_buffer)) return 0;
 #else
     if (!lx_egl_init(lib,metal_display,shared_buffer)) return 0;
@@ -613,7 +613,7 @@ void lx_metal_retire(void) {
     import_event = nil;
     import_signal = 0;
 #endif
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     retire_texture(active_window);
 #else
     for (unsigned i=0; i<populated; ++i) retire_texture(i);
@@ -624,7 +624,7 @@ void lx_metal_retire(void) {
 }
 
 int lx_metal_finish(void) {
-#ifdef LINXNU_QT_EGL
+#ifdef LINXNU_CLIENT_EGL
     int ok = selected && lx_egl_ok();
     for (unsigned i=0; i<SOURCE_SLOTS; ++i) {
         if (!sources[i]) continue;
@@ -640,12 +640,12 @@ int lx_metal_finish(void) {
 #endif
 #ifdef LX_METAL_EXPORT
     if (!lx_metal_export_complete()) ok = 0;
-#ifdef LINXNU_QT_EGL
-    if (lx_qt_transfer()) {
+#ifdef LINXNU_CLIENT_EGL
+    if (lx_client_transfer()) {
         const char *mode = getenv("LINXNU_METAL_SHM");
         int cpu = mode && !strcmp(mode,"cpu");
         if (cpu ? transferred || registered : copied || !registered) ok = 0;
-        fprintf(stderr,"Qt Metal shared memory %u GPU transfers, %u CPU copies, %u/%u pools verified\n",
+        fprintf(stderr,LX_EGL_SOURCE " Metal shared memory %u GPU transfers, %u CPU copies, %u/%u pools verified\n",
                 transferred,copied,verified,registered);
     }
 #else
@@ -660,8 +660,8 @@ int lx_metal_finish(void) {
 #endif
 #if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
     if (submitted) {
-#ifdef LINXNU_QT_EGL
-        const char *stage = "Qt export";
+#ifdef LINXNU_CLIENT_EGL
+        const char *stage = LX_EGL_SOURCE " export";
 #elif defined(LX_METAL_EXPORT)
         const char *stage = "export";
 #else

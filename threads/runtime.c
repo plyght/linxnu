@@ -71,6 +71,12 @@ static struct thread_stats counts;
 static struct thread *leader;
 static word sequence = 1ul << 28;
 static word inherited_mask;
+#ifdef LINXNU_CLIENT_EGL
+void thread_exec_mask(word *value, int restore) {
+    if (restore) inherited_mask = *value;
+    else *value = inherited_mask;
+}
+#endif
 
 extern long enter_thread(struct thread *, word, const struct frame *) __asm__("_enter_thread");
 long thread_service(struct frame *) __asm__("_thread_service");

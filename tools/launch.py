@@ -36,14 +36,15 @@ def running(notice, compositor, panel, shell):
 
 
 @contextlib.contextmanager
-def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False):
+def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False,
+                app_egl=False):
     if filesystem not in ("ext4", "btrfs-16"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
     with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
             [BUILD / "desktop-root"], image, cwd, errors) as root, mounted_workstation(
                 root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl,
-                foot=foot) as state:
+                foot=foot, app_egl=app_egl) as state:
         yield state
 
 
@@ -66,6 +67,13 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
                 client.close()
             try:
                 yield qs, shell
+            except Exception:
+                if foot and errors is not None:
+                    with contextlib.suppress(OSError):
+                        detail = client.recv(2048, socket.MSG_DONTWAIT)
+                        if detail:
+                            print(f"Foot command output {detail!r}", file=sys.stderr)
+                raise
             finally:
                 if foot and shell.poll() is None:
                     for window in session.request("Windows")["Windows"]:
@@ -75,7 +83,7 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
-                        foot=False):
+                        foot=False, app_egl=False):
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-drawable")
@@ -86,7 +94,8 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         window.close()
         dismiss_overlay(session.seat)
         client_name = "root-qs-egl" if egl else "root-qs"
-        with desktop_clients(session, root, bus, cwd, errors, [BUILD / "desktop-root"], [BUILD / client_name],
+        runner = "desktop-egl" if app_egl else "desktop-root"
+        with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], [BUILD / client_name],
                              terminal=terminal, foot=foot) as (panel, shell):
             yield session, parent, niri, panel, shell
 
@@ -102,11 +111,12 @@ def main():
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash on a private PTY")
     shell.add_argument("--foot", action="store_true", help="Run the installed Foot terminal with interactive Bash")
     parser.add_argument("--qt-egl", action="store_true", help="Render Quickshell with the experimental GLES build")
+    parser.add_argument("--app-egl", action="store_true", help="Use the OpenGL ES build for installed commands")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("The AppKit session requires macOS")
     with workstation(args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl,
-                     foot=args.foot) as state:
+                     foot=args.foot, app_egl=args.app_egl) as state:
         _, notice, niri, panel, shell = state
         try:
             while running(notice, niri, panel, shell):
