@@ -172,6 +172,27 @@ def observer(session):
         yield mode
 
 
+def refresh(session, read_mode):
+    callback = 9
+    for rate in (120000, 59940, 60000):
+        expected = (1024, 768, rate)
+        session.seat.sendall(struct.pack("<qqHHi", int(time.monotonic()), 0, 7, 0, rate))
+        deadline = time.monotonic() + 18
+        delivered = None
+        while True:
+            output = session.request("Outputs")["Outputs"]["winit"]
+            mode = output["modes"][output["current_mode"]]
+            require(not output["vrr_enabled"] and not output["vrr_supported"], "Unexpected VRR claim")
+            current = mode["width"], mode["height"], mode["refresh_rate"]
+            delivered = read_mode(callback) or delivered
+            callback += 1
+            if current == delivered == expected:
+                break
+            require(time.monotonic() < deadline, f"Expected {expected}, got Niri {current}, Wayland {delivered}")
+            time.sleep(0.02)
+        print(f"PASS live Niri IPC and wl_output refresh change at 1024x768 to {rate} mHz")
+
+
 def resize(command, rate, image=None):
     config = CLIENT_CONFIG if image is None else None
     sizes = ((1024, 768), (960, 640), (720, 480), (1024, 768))
@@ -191,6 +212,8 @@ def resize(command, rate, image=None):
                     delivered = read_mode(callback)
                     require(delivered == (w, h, rate), f"Unexpected wl_output mode {delivered}")
                     print(f"PASS Niri IPC and wl_output mode {w}x{h} at {rate} mHz")
+                if image is None and rate == 60000:
+                    refresh(session, read_mode)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)

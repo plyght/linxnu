@@ -50,6 +50,58 @@ static void release_before_draw(void) {
 }
 
 #ifdef LINXNU_WINIT
+static int rate_event(uint16_t code, int32_t rate) {
+    struct lx_key_event event = {1, 0, LX_REFRESH, code, rate};
+    assert(send(keys, &event, sizeof event, 0) == sizeof event);
+    return input_event(&seat);
+}
+
+static void mode_packet(uint32_t rate, int resizing) {
+    uint32_t packet[23];
+    size_t words = 22 + resizing;
+    assert(recv(client, packet, words*4, MSG_WAITALL) == (ssize_t)words*4);
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t *mode = packet + 6*i;
+        assert(mode[0] == 8+i && mode[1] == ((24u << 16) | 1) && mode[2] == 3);
+        assert(mode[3] == 1024 && mode[4] == 768 && mode[5] == rate);
+    }
+    assert(packet[12] == 9 && packet[13] == ((8u << 16) | 2));
+    assert(packet[14] == seat.top && packet[15] == (20u + 4*resizing) << 16);
+    assert(packet[16] == 1024 && packet[17] == 768 && packet[18] == 4u*resizing);
+    if (resizing) assert(packet[19] == 3);
+    assert(packet[words-3] == seat.role && packet[words-2] == (12u << 16));
+    assert(packet[words-1] == seat.configure && seat.configure);
+    assert(request(&seat, seat.role, 4, packet + words-1, 1) && commit(&seat));
+}
+
+static void rates(struct lx_output *output) {
+    _Atomic(uint32_t) rate = 60000;
+    struct lx_exchange targets = {0};
+    output->targets = &targets;
+    assert(!rate_event(0, 120000));
+    targets.millihertz = &rate;
+    seat.millihertz = seat.requested_rate = output->millihertz = rate;
+    seat.width = output->width = 1024;
+    seat.height = output->height = 768;
+    assert(lx_request_size(&targets, seat.width, seat.height));
+    seat.offered_size = requested(&seat);
+    seat.role = 6;
+    seat.top = 7;
+    assert(create(&seat, seat.role, ROLE, 1) && create(&seat, seat.top, TOP, 1));
+    assert(create(&seat, 8, OUTPUT, 1) && create(&seat, 9, OUTPUT, 2));
+    assert(!rate_event(0, -1) && !rate_event(0, 999) && !rate_event(0, 120001) && !rate_event(1, 60000));
+    assert(rate_event(0, 60000) && !seat.configure && rate == 60000);
+    assert(rate_event(0, 120000) && rate_event(0, 59940) && rate_event(0, 90000) && rate == 120000);
+    mode_packet(120000, 1);
+    assert(rate == 90000);
+    mode_packet(90000, 0);
+    assert(!seat.configure && !seat.resizing && rate_event(0, 90000));
+    char unused;
+    assert(recv(client, &unused, 1, MSG_DONTWAIT) == -1 && (errno == EWOULDBLOCK || errno == EAGAIN));
+    output->targets = NULL;
+    puts("PASS live refresh changes, queued rates, mode delivery to both Wayland versions and invalid requests");
+}
+
 static void acknowledge(void) {
     uint32_t serial = seat.input_ping, stale = serial - 1;
     assert(seat.input_rounds == 2);
@@ -117,6 +169,7 @@ int main(void) {
 #ifdef LINXNU_WINIT
     assert(seat.input_ping == 0);
     acknowledge();
+    rates(&output);
     stalled_reply();
     puts("PASS keyboard burst acknowledgments, held Shift, serial wrap and stalled reply deadline");
 #else

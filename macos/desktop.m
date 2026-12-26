@@ -89,7 +89,7 @@ static int key(void *context, uint16_t code, int32_t value) {
     struct timespec time;
     if (clock_gettime(CLOCK_MONOTONIC,&time)) return 0;
     struct lx_key_event event = {time.tv_sec,time.tv_nsec/1000,kind,code,value};
-    if (_count && (kind == LX_ABSOLUTE || kind == LX_RESIZE)) {
+    if (_count && (kind == LX_ABSOLUTE || kind == LX_RESIZE || kind == LX_REFRESH)) {
         struct lx_key_event *tail = &_events[(_read+_count-1)%QUEUE_SIZE];
         if (tail->type == kind) { *tail = event; return 1; }
     }
@@ -232,7 +232,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
     char _reportedScale;
-    int _reply, _argc, _notice;
+    int _reply, _argc, _notice, _reportedHz;
     char **_argv;
 }
 @property (nonatomic, readonly) int status;
@@ -298,6 +298,8 @@ static int present(void *context, const struct lx_frame *frame) {
     NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
     int hz = (int)MIN(120,MAX(1,screen.maximumFramesPerSecond));
     _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30,hz),hz,hz);
+    if (_running && !_closing && _window.screen && hz != _reportedHz &&
+        [_view send:LX_REFRESH code:0 value:hz*1000]) _reportedHz = hz;
     return hz;
 }
 - (BOOL)reportScale {
@@ -575,6 +577,7 @@ static int present(void *context, const struct lx_frame *frame) {
     _requested = _layer.drawableSize;
     _view.viewport = _requested;
     int hz = [self refresh];
+    _reportedHz = hz;
     _output = (struct lx_output){.width=(uint32_t)_requested.width,.height=(uint32_t)_requested.height,
         .millihertz=(uint32_t)hz*1000,.context=(__bridge void *)self,.present=present};
     int socket = desktop_winit_view(&_output);

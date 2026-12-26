@@ -16,6 +16,7 @@ struct lx_target {
 struct lx_exchange {
     struct lx_target *slots;
     atomic_uint_fast64_t extent;
+    _Atomic(uint32_t) *millihertz;
 };
 
 static inline int lx_request_size(struct lx_exchange *exchange, uint32_t width, uint32_t height) {

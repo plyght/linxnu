@@ -74,7 +74,8 @@ struct session {
     uint32_t pointer, entered, width, height, buttons, cursor_buffer;
     int leaving;
     uint8_t down[256];
-    int focused, fullscreen, offered_fullscreen;
+    int focused, fullscreen, offered_fullscreen, resizing;
+    uint32_t millihertz, requested_rate;
     uint64_t offered_size;
     struct buffer pending;
     int dirty, configured, mapped, closing, disconnected;
@@ -257,6 +258,13 @@ static int announce(struct session *s, uint32_t id) {
     return 1;
 }
 
+static int output_mode(struct session *s, uint32_t id) {
+    uint32_t width = s->offered_size ? (uint32_t)(s->offered_size>>32) : s->output->width;
+    uint32_t height = s->offered_size ? (uint32_t)s->offered_size : s->output->height;
+    uint32_t mode[] = {3,width,height,s->millihertz};
+    return emit(s,id,1,mode,4);
+}
+
 static int bind_global(struct session *s, uint32_t *p, unsigned n) {
     if (n < 5 || !p[0] || p[0] > sizeof globals / sizeof globals[0] ||
         !valid_string(p+1,n-3)) return 0;
@@ -273,8 +281,7 @@ static int bind_global(struct session *s, uint32_t *p, unsigned n) {
         words += string(geom+words,"linxnu");
         words += string(geom+words,"window");
         geom[words++] = 0;
-        uint32_t mode[] = {3, s->output->width, s->output->height, s->output->millihertz};
-        return emit(s,id,0,geom,words) && emit(s,id,1,mode,4) &&
+        return emit(s,id,0,geom,words) && output_mode(s,id) &&
                (version < 2 || (value(s,id,3,1) && emit(s,id,2,NULL,0)));
     }
     return 1;
@@ -362,7 +369,8 @@ static uint64_t requested(const struct session *s) {
 
 static int configure(struct session *s) {
     if (s->configure) return 0;
-    uint32_t cfg[] = {0,0,s->fullscreen ? 4u : 0u,2};
+    uint32_t cfg[5] = {0};
+    uint64_t prior_size = s->offered_size;
     s->offered_size = requested(s);
     s->offered_fullscreen = s->fullscreen;
     if (s->offered_size) {
@@ -372,8 +380,31 @@ static int configure(struct session *s) {
         cfg[0] = s->output->width;
         cfg[1] = s->output->height;
     }
+    int changed = s->millihertz != s->requested_rate;
+    s->resizing = changed && !s->resizing;
+    if (changed) {
+        s->millihertz = s->requested_rate;
+        atomic_store(s->output->targets->millihertz,s->millihertz);
+    }
+    if (changed || (s->mapped && prior_size != s->offered_size)) {
+        for (uint32_t id = 1; id < MAX_OBJECTS; ++id) {
+            if (!is(s,id,OUTPUT)) continue;
+            if (!output_mode(s,id) || (s->objects[id].version >= 2 && !emit(s,id,2,NULL,0))) return 0;
+        }
+    }
+    unsigned words = 3;
+    if (s->fullscreen) cfg[words++] = 2;
+    if (s->resizing) cfg[words++] = 3;
+    cfg[2] = (words-3)*4;
     s->configure = ++s->serial;
-    return emit(s,s->top,0,cfg,s->fullscreen ? 4 : 3) && value(s,s->role,0,s->configure);
+    return emit(s,s->top,0,cfg,words) && value(s,s->role,0,s->configure);
+}
+
+static int reconfigure(struct session *s) {
+    if (s->closing || s->configure) return 1;
+    if (s->offered_size != requested(s) || s->offered_fullscreen != s->fullscreen ||
+        s->millihertz != s->requested_rate || s->resizing) return configure(s);
+    return 1;
 }
 
 static int send_key(struct session *s, uint32_t ms, uint32_t code, int pressed) {
@@ -472,7 +503,13 @@ static int input_event(struct session *s) {
     if (key.type == LX_RESIZE) {
         if ((key.code || key.value) && !lx_request_size(s->output->targets,key.code,(uint32_t)key.value))
             return 0;
-        return s->closing || s->configure || s->offered_size == requested(s) || configure(s);
+        return reconfigure(s);
+    }
+    if (key.type == LX_REFRESH) {
+        if (key.code || key.value < 1000 || key.value > 120000 || !s->output->targets ||
+            !s->output->targets->millihertz) return 0;
+        s->requested_rate = (uint32_t)key.value;
+        return reconfigure(s);
     }
     uint32_t ms = (uint32_t)key.seconds*1000+(uint32_t)key.microseconds/1000;
     if (key.type == LX_ABSOLUTE) return motion(s,ms,key.code,key.value);
@@ -587,9 +624,7 @@ static int commit(struct session *s) {
         uint32_t ms;
         if (s->output->timestamp) ms = s->output->timestamp(s->output->context);
         else if (!monotonic_ms(&ms)) return 0;
-        if (!s->closing && !s->configure &&
-            (s->offered_size != requested(s) || s->offered_fullscreen != s->fullscreen) &&
-            !configure(s)) return 0;
+        if (!reconfigure(s)) return 0;
         if (!keyboard(s,ms)) return 0;
         for (uint32_t i = 0; i < s->count; ++i)
             if (!callback(s,s->callbacks[i],ms)) return 0;
@@ -849,6 +884,7 @@ int lx_serve(int fd, const struct lx_output *output) {
     if (!s) return -1;
     s->socket = fd;
     s->output = output;
+    s->millihertz = s->requested_rate = output->millihertz;
     s->keymap = keymap;
     int result = session(s);
     for (unsigned i = 0; i < s->fds; ++i) close(s->passed[i]);

@@ -58,6 +58,11 @@ def output_rate(niri):
                 niri.at("4I", pc) == (0x52800000 | (60000 << 5) | reg, *following),
                 "unexpected Niri winit output mode")
         niri.adapt_site(pc, [niri.page(reg, symbol), f"ldr w{reg},[x{reg},{niri.low(symbol)}]"])
+    ipc = 0xb1d50c
+    require(ipc + 8 <= niri.rx[5] and ipc not in niri.refs and
+            niri.at("4I", ipc - 8) == (0x790009aa, 0x1a8bb18a, 0x79000daa, 0x385e812a),
+            "unexpected Niri IPC mode update")
+    niri.adapt_site(ipc, ["strh w10,[x13,#6]", "ldr w10,[sp,#24]", "str w10,[x13]"])
 
 
 def build(linux):

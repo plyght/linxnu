@@ -26,7 +26,7 @@ extern int guest_close(int) __asm__("_lx_guest_close");
 
 static struct lx_output output;
 static const struct lx_output *window;
-uint32_t desktop_millihertz __asm__("_lx_mode_millihertz") = 60000;
+_Atomic(uint32_t) desktop_millihertz __asm__("_lx_mode_millihertz") = 60000;
 static int server = -1, result = -1, pool = -1;
 static void *mapping;
 static size_t mapped;
@@ -347,6 +347,7 @@ int desktop_winit_start(void) {
     }
     output = (struct lx_output){1024, 768, desktop_millihertz, NULL, desktop_wayland_allowed, present,
                                 stamp, key, NULL, fd, lx_egl_targets(1), input[0]};
+    if (output.targets && (window || mode == DESKTOP_SESSION)) output.targets->millihertz = &desktop_millihertz;
     if (window) {
         output.width = window->width;
         output.height = window->height;
