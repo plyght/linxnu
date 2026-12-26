@@ -26,6 +26,7 @@ extern int guest_close(int) __asm__("_lx_guest_close");
 
 static struct lx_output output;
 static const struct lx_output *window;
+uint32_t desktop_millihertz __asm__("_lx_mode_millihertz") = 60000;
 static int server = -1, result = -1, pool = -1;
 static void *mapping;
 static size_t mapped;
@@ -47,7 +48,7 @@ extern const char keymap_end[] __asm__("_lx_keymap_end");
 
 #ifdef LINXNU_WINDOW
 int desktop_winit_view(const struct lx_output *view) {
-    if (window || !view || !view->present || !view->width || !view->height ||
+    if (window || !view || !view->present || !view->width || !view->height || !view->millihertz ||
         socketpair(AF_UNIX, SOCK_DGRAM, 0, input)) return -1;
     int fd = fcntl(input[1], F_DUPFD_CLOEXEC, 3);
     if (fd < 0) {
@@ -57,9 +58,18 @@ int desktop_winit_view(const struct lx_output *view) {
         return -1;
     }
     window = view;
+    desktop_millihertz = view->millihertz < 120000 ? view->millihertz : 120000;
     return fd;
 }
 #endif
+
+int desktop_winit_refresh(const char *name) {
+    if (!name) return 0;
+    uint32_t rate = !strcmp(name, "60") ? 60000 : !strcmp(name, "120") ? 120000 : 0;
+    if (!rate || (window && rate > window->millihertz)) return 0;
+    desktop_millihertz = rate;
+    return 1;
+}
 
 int desktop_winit_control(const char *name, int requested) {
     control = desktop_channel(name);
@@ -275,7 +285,7 @@ static int present(void *context, const struct lx_frame *frame) {
 
 static uint32_t stamp(void *context) {
     (void)context;
-    return frames * 1000 / 60;
+    return (uint32_t)((uint64_t)frames * 1000000 / desktop_millihertz);
 }
 
 static uint32_t key(void *context) {
@@ -304,12 +314,11 @@ int desktop_winit_start(void) {
         close(fd);
         return 0;
     }
-    output = (struct lx_output){1024, 768, 60000, NULL, desktop_wayland_allowed, present,
+    output = (struct lx_output){1024, 768, desktop_millihertz, NULL, desktop_wayland_allowed, present,
                                 stamp, key, NULL, fd, lx_egl_targets(1), input[0]};
     if (window) {
         output.width = window->width;
         output.height = window->height;
-        output.millihertz = window->millihertz;
         output.context = window->context;
         output.timestamp = window->timestamp;
         output.fullscreen = window->fullscreen;

@@ -16,6 +16,10 @@ extern const unsigned char platform[] __asm__("_lx_qt_platform");
 extern const unsigned char platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char shell[] __asm__("_lx_qt_shell");
 extern const unsigned char shell_end[] __asm__("_lx_qt_shell_end");
+#ifdef LINXNU_POND
+extern const unsigned char qt_core[] __asm__("_lx_qt_core");
+extern const unsigned char qt_core_end[] __asm__("_lx_qt_core_end");
+#endif
 #endif
 
 static int conflicts(syscall_fn call) {
@@ -122,8 +126,13 @@ static int exercise(linux_uname_fn identity, service_fn service, syscall_fn call
         data += n + size;
     }
 #ifdef LINXNU_QT
-    if (directories != 30 || count != 41 ||
-        (uintptr_t)platform_end - (uintptr_t)platform != 67936 ||
+#ifdef LINXNU_POND
+    if (directories != 34 || count != 53 || (uintptr_t)qt_core_end - (uintptr_t)qt_core != 67936 ||
+        check_file(call, "/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so", qt_core, 67936)) return 1;
+#else
+    if (directories != 30 || count != 41) return 1;
+#endif
+    if ((uintptr_t)platform_end - (uintptr_t)platform != 67936 ||
         (uintptr_t)shell_end - (uintptr_t)shell != 199768 ||
         check_file(call, "/usr/lib/qt6/plugins/platforms/libqwayland.so", platform, 67936) ||
         check_file(call, "/usr/lib/qt6/plugins/wayland-shell-integration/libxdg-shell.so", shell, 199768))
@@ -152,7 +161,9 @@ int main(void) {
     long rc = linxnu_run(arena, size, output, now, exercise);
     free(arena);
     if (rc <= 0) return 1;
-#ifdef LINXNU_QT
+#ifdef LINXNU_POND
+    puts("PASS 34 directories and 53 files in Linux RAM, Pond controls and QtCore plugin verified");
+#elif defined(LINXNU_QT)
     puts("PASS 30 directories and 41 files in Linux RAM, UTF-8, Quickshell QML and Qt plugins verified");
 #else
     puts("PASS Linux SIGBUS registration, 21 directories and 37 desktop files in RAM, read-only fonts and XKB keymap");

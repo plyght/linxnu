@@ -114,6 +114,9 @@ static word *glibc_stack(unsigned char *top) {
 #endif
 #ifdef LINXNU_QT
         "LC_CTYPE=C.utf8",
+#ifdef LINXNU_POND
+        "LINXNU_POND=1", "QML_IMPORT_PATH=/usr/lib/qt6/qml",
+#endif
         "QS_CONFIG_PATH=/etc/xdg/quickshell/shell.qml", "QT_PLUGIN_PATH=/usr/lib/qt6/plugins",
         "QT_QPA_PLATFORM=wayland", "QT_QUICK_BACKEND=software", "QSG_RENDER_LOOP=basic",
         "QV4_FORCE_INTERPRETER=1", "QML_DISABLE_DISK_CACHE=1", "QT_WAYLAND_DISABLE_WINDOWDECORATION=1",
@@ -220,6 +223,11 @@ extern const unsigned char qt_platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char qt_shell[] __asm__("_lx_qt_shell");
 extern const unsigned char qt_shell_end[] __asm__("_lx_qt_shell_end");
 
+#ifdef LINXNU_POND
+extern const unsigned char qt_core[] __asm__("_lx_qt_core");
+extern const unsigned char qt_core_end[] __asm__("_lx_qt_core_end");
+#endif
+
 static long plugin_metadata(const struct mapped_image *m, const word *r) {
     const unsigned char *data, *end;
     if (!strcmp(m->spec->name, "libqwayland.so")) {
@@ -228,6 +236,11 @@ static long plugin_metadata(const struct mapped_image *m, const word *r) {
     } else if (!strcmp(m->spec->name, "libxdg-shell.so")) {
         data = qt_shell;
         end = qt_shell_end;
+#ifdef LINXNU_POND
+    } else if (!strcmp(m->spec->name, "libqtqmlcoreplugin.so")) {
+        data = qt_core;
+        end = qt_core_end;
+#endif
     } else return -9;
     word length = (word)end - (word)data;
     if (!length || length > 1 << 20) return -5;

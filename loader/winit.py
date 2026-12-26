@@ -46,6 +46,20 @@ def graph():
     return images, paths
 
 
+def output_rate(niri):
+    symbol = "_lx_mode_millihertz"
+    sites = (
+        (0xb22e1c, 9, (0xb90257e9, 0x5280002b, 0xb9024beb)),
+        (0xb22f18, 11, (0x52800033, 0xb90002eb, 0x390022f3)),
+        (0xb1d418, 8, (0x528ecf16, 0x910033e1, 0x2902a3f7)),
+    )
+    for pc, reg, following in sites:
+        require(niri.elf.name == "niri" and pc + 16 <= niri.rx[5] and pc not in niri.refs and
+                niri.at("4I", pc) == (0x52800000 | (60000 << 5) | reg, *following),
+                "unexpected Niri winit output mode")
+        niri.adapt_site(pc, [niri.page(reg, symbol), f"ldr w{reg},[x{reg},{niri.low(symbol)}]"])
+
+
 def build(linux):
     window()
     encoded = desktop.INDEX_PATH.read_bytes()
@@ -57,6 +71,7 @@ def build(linux):
     folder.mkdir(exist_ok=True)
     objects = [desktop.DesktopImage(e, i, linux, index[e.name], folder) for i, e in enumerate(images)]
     names = {o.elf.name: o for o in objects}
+    output_rate(objects[0])
     render.export_client(names[CLIENT.name])
     libc = names["libc.so.6"]
     calls = {"memfd_create", "ftruncate", "mmap", "munmap", "close"}

@@ -12,6 +12,7 @@ MAX_FILE = 32 << 20
 MAX_PLAN = 256 << 20
 MAX_IMAGES = 256
 QT_PLUGINS = {
+    "libqtqmlcoreplugin.so": Path("usr/lib/qt6/qml/QtCore"),
     "libqwayland.so": Path("usr/lib/qt6/plugins/platforms"),
     "libxdg-shell.so": Path("usr/lib/qt6/plugins/wayland-shell-integration"),
 }

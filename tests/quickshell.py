@@ -62,8 +62,10 @@ def run_panel(process, ipc, work, frames, env, runner, errors):
                   QV4_FORCE_INTERPRETER="1", QML_DISABLE_DISK_CACHE="1", QT_WAYLAND_DISABLE_WINDOWDECORATION="1",
                   QS_DISABLE_CRASH_HANDLER="1", QS_DISABLE_DMABUF="1", QS_DISABLE_FILE_WATCHER="1")
     read("usr/bin/quickshell")
+    if (work / "usr/lib/qt6/qml/QtCore/qmldir").is_file():
+        client.update(LINXNU_POND="1", QML_IMPORT_PATH=str(work / "usr/lib/qt6/qml"))
     command = [*runner, work / "ld-linux-aarch64.so.1", "--inhibit-cache", "--library-path",
-               f"{ARCH}:{ARCH}/libproxy", (ROOT / "usr/bin/quickshell").absolute(), "--no-color"]
+               f"{work}/usr/lib:{ARCH}:{ARCH}/libproxy", (ROOT / "usr/bin/quickshell").absolute(), "--no-color"]
     stream = panels(frames, process)
     original = next(stream)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as pipe:
@@ -88,11 +90,11 @@ def run_panel(process, ipc, work, frames, env, runner, errors):
     require(process.wait(timeout=15) == 0, "Niri exited uncleanly")
 
 
-def run(runner):
+def run(runner, source=None):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         work = Path(tmp).resolve()
-        qt.stage(work, False)
-        qt.graph(work)
+        qt.stage(work, False, source)
+        qt.graph(work, source is not None)
         try:
             capture("mesa", runner, work, frames, errors, True, False, panel=run_panel)
         except Exception:
@@ -104,6 +106,9 @@ def run(runner):
 
 if __name__ == "__main__":
     runner = sys.argv[1:]
+    source = None
+    if len(runner) >= 2 and runner[0] == "--pond":
+        source, runner = runner[1], runner[2:]
     if runner:
         runner[0] = shutil.which(runner[0]) or runner[0]
-    run(runner)
+    run(runner, source)

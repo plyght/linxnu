@@ -9,6 +9,7 @@ from pathlib import Path
 from niri_root import change
 from volumes import digest
 from winit import require, run
+from window import resize
 
 BASE = Path("build/desktop-roots")
 
@@ -17,6 +18,7 @@ def graphical(mode, command, path, expected):
     before = digest(path)
     with path.open("rb") as image:
         log = run(mode, command, None, image=image)
+        resize([*command, "--refresh-hz", "120"], 120000, image=image)
     require(before == digest(path), "Niri modified the Linux image")
     require(b"Verified 97 Niri files on read-only Linux root" in log, "Missing file verification")
     stats = re.search(rb"PASS (ext4|btrfs) unmounted, (\d+) reads, (\d+) bytes requested, (\d+) bytes available", log)

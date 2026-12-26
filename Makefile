@@ -362,6 +362,12 @@ DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH) macos/events.c
 MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
 WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DLINXNU_TRACE_FAULT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
 QT_FILES = -DLINXNU_QT macos/qt_files.c macos/assets.c build/qt-assets.s
+ifneq ($(strip $(POND_SOURCE)),)
+export POND_SOURCE
+QT_FILES += -DLINXNU_POND
+POND_FILES = --pond "$$POND_SOURCE"
+POND_TEST = --pond
+endif
 QT_CLIENT = $(MODULE_FLAGS) -DLINXNU_TRACE_FAULT $(QT_FILES) wayland/server.c build/qt.s
 WINIT_ROOT_FLAGS = $(filter-out macos/assets.c,$(WINIT_FLAGS)) -DLINXNU_ROOT -DLINXNU_WINIT_ROOT $(MAC_VOLUME) macos/root_ui.c build/root-ui.s build/winit.s
 WINIT_RUN ?= $(ARM_RUN)
@@ -410,41 +416,52 @@ mac-weston-client: build/wayland-index.json
 	python3 -B wayland/load.py build/wayland.s
 	$(MAC_CC) $(WESTON_CLIENT) build/wayland.s build/kernel.s -o build/weston-client
 arm-quickshell: build/ref-kernel.o build/desktop-index.json desktop-packages
-	python3 -B loader/qt.py --linux > build/qt-plan.log
+	python3 -B loader/qt.py $(POND_FILES) --linux > build/qt-plan.log
 	$(ARM_CC) tests/assets.c $(QT_FILES) $(ARM_KERNEL) -o build/test-qt-assets
 	$(ARM_RUN) build/test-qt-assets
 	$(ARM_CC) tests/qt_files.c $(QT_FILES) $(ARM_KERNEL) -o build/test-qt-files
 	$(ARM_RUN) build/test-qt-files
 	$(ARM_CC) $(QT_CLIENT) $(ARM_KERNEL) $$(tail -1 build/qt-plan.log) -o build/qs-client
 mac-quickshell: build/desktop-index.json desktop-packages
-	python3 -B loader/qt.py
+	python3 -B loader/qt.py $(POND_FILES)
 	$(MAC_CC) tests/assets.c $(QT_FILES) build/kernel.s -o build/test-qt-assets
 	build/test-qt-assets
 	$(MAC_CC) tests/qt_files.c $(QT_FILES) build/kernel.s -o build/test-qt-files
 	build/test-qt-files
 	$(MAC_CC) $(QT_CLIENT) build/kernel.s -o build/qs-client
-arm-winit: build/ref-kernel.o build/desktop-index.json build/keymap.xkb desktop-packages arm-weston-client
+.PHONY: arm-winit-plan mac-winit-plan
+arm-winit-plan: build/desktop-index.json desktop-packages
+	python3 -B loader/winit.py --linux > build/winit.log
+mac-winit-plan: build/desktop-index.json desktop-packages
+	python3 -B gpu/angle.py
+	python3 -B loader/winit.py > build/winit.log
+arm-winit: build/ref-kernel.o arm-winit-plan build/keymap.xkb arm-weston-client
 	python3 -B loader/assets.py build/assets.s --linux
 	$(ARM_CC) tests/assets.c macos/assets.c build/assets.s $(ARM_KERNEL) -o build/test-assets
 	$(ARM_RUN) build/test-assets
-	python3 -B loader/winit.py --linux > build/winit.log
 	$(filter-out -static,$(ARM_CC)) $(WINIT_FLAGS) build/assets.s build/winit.s $(ARM_KERNEL) $$(tail -1 build/winit.log) -ldl -o build/winit
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/winit.py linux $(WINIT_RUN) build/winit build/weston-client
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/window.py linux $(WINIT_RUN) build/winit
-mac-winit: build/desktop-index.json build/keymap.xkb desktop-packages mac-weston-client
+mac-winit: mac-winit-plan build/keymap.xkb mac-weston-client
 	python3 -B loader/assets.py build/assets.s
 	$(MAC_CC) tests/assets.c macos/assets.c build/assets.s build/kernel.s -o build/test-assets
 	build/test-assets
-	python3 -B gpu/angle.py
-	python3 -B loader/winit.py > build/winit.log
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/assets.s build/winit.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/winit
 	python3 -B tests/winit.py metal build/winit build/weston-client
 	python3 -B tests/window.py metal build/winit
-.PHONY: arm-desktop-session mac-desktop-session
+.PHONY: arm-desktop-session mac-desktop-session arm-root-session mac-root-session
 arm-desktop-session: arm-winit arm-quickshell
-	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux $(WINIT_RUN) build/winit build/qs-client build/weston-client
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux $(POND_TEST) $(WINIT_RUN) build/winit build/qs-client build/weston-client
 mac-desktop-session: mac-winit mac-quickshell
-	python3 -B tests/desktop_session.py metal build/winit build/qs-client build/weston-client
+	python3 -B tests/desktop_session.py metal $(POND_TEST) build/winit build/qs-client build/weston-client
+arm-root-session: arm-winit-root arm-quickshell arm-weston-client
+	@set -e; for image in ext4 btrfs-16; do \
+		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img linux $(POND_TEST) $(WINIT_RUN) build/root-winit build/qs-client build/weston-client; \
+	done
+mac-root-session: mac-winit-root mac-quickshell mac-weston-client
+	@set -e; for image in ext4 btrfs-16; do \
+		python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img metal $(POND_TEST) build/root-winit build/qs-client build/weston-client; \
+	done
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \
@@ -486,14 +503,11 @@ arm-desktop-root: build/ref-root.o desktop-root-files
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
 
-mac-winit-root: desktop-root-files build/keymap.xkb
-	python3 -B gpu/angle.py
-	python3 -B loader/winit.py > build/winit.log
+mac-winit-root: desktop-root-files mac-winit-plan build/keymap.xkb
 	python3 -B loader/root_ui.py
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_ROOT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/root.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/root-winit
 	python3 -B tests/winit_root.py metal build/root-winit
-arm-winit-root: build/ref-root.o desktop-root-files build/keymap.xkb
-	python3 -B loader/winit.py --linux > build/winit.log
+arm-winit-root: build/ref-root.o desktop-root-files arm-winit-plan build/keymap.xkb
 	python3 -B loader/root_ui.py --linux
 	$(filter-out -static,$(ARM_CC)) $(WINIT_ROOT_FLAGS) build/ref-root.o $$(tail -1 build/winit.log) -ldl -o build/root-winit
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/winit_root.py linux $(WINIT_RUN) build/root-winit
@@ -503,4 +517,4 @@ arm-nested: desktop-packages build/wayland-check
 	sh wayland/fetch.sh
 	$(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -fPIC -fvisibility=hidden -shared -pthread -DWAYLAND_EGL -DPACKAGED_WAYLAND wayland/egl.c wayland/server.c wayland/nested.c build/desktop/usr/lib/libwayland-client.so.0 -Wl,-soname,libEGL.so.1,-z,defs,-z,now,-z,relro -ldl -o build/nested-egl.so
 	python3 -B tests/nested.py $(ARM_RUN)
-	python3 -B tests/quickshell.py $(ARM_RUN)
+	python3 -B tests/quickshell.py $(POND_FILES) $(ARM_RUN)

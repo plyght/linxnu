@@ -549,6 +549,11 @@ int main(int argc, char **argv) {
     }
 #endif
 #ifdef LINXNU_WINIT
+    if (argc >= 2 && !strcmp(argv[1], "--refresh-hz")) {
+        if (argc < 3 || !desktop_winit_refresh(argv[2])) return 64;
+        argc -= 2;
+        argv += 2;
+    }
     if (argc >= 2 && (!strcmp(argv[1], "--control-fd") || !strcmp(argv[1], "--client-fd") ||
                       !strcmp(argv[1], "--session-fd"))) {
         int mode = !strcmp(argv[1], "--session-fd") ? DESKTOP_SESSION :

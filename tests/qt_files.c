@@ -65,6 +65,14 @@ static int assets(void) {
     const char *dir = "/etc/xdg/quickshell";
     if (entries(dir, "shell.qml") || entries("/usr/lib/qt6/plugins/platforms", "libqwayland.so") ||
         entries("/usr/lib/qt6/plugins/wayland-shell-integration", "libxdg-shell.so")) return __LINE__;
+#ifdef LINXNU_POND
+    if (entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
+        entries("/usr/lib/qt6/qml/QtCore", "qmldir") ||
+        !ignored(56, -100, name("/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so"), 0) ||
+        !ignored(56, -100, name("/usr/lib/libQt6QmlCore.so.6"), 0) ||
+        request(56, -100, name("/usr/lib/qt6/qml/QtCore/qmldir"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/Toggle.qml"), 01001, 0, 0) != -13) return __LINE__;
+#endif
     if (request(49, name(dir), 0, 0, 0, 0) ||
         request(17, (word)guest.data, sizeof guest.data, 0, 0, 0) != (long)strlen(dir) + 1 ||
         strcmp(guest.data, dir) || request(48, -100, name("./shell.qml"), 4, 0, 0) ||

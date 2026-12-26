@@ -11,6 +11,10 @@ static int within(const char *path, const char *base) {
 
 static int scope(const char *path) {
     if (within(path, "/tmp/quickshell") || within(path, "/tmp/fontconfig")) return WRITABLE;
+#ifdef LINXNU_POND
+    if (!strcmp(path, "/usr/lib/qt6/qml") || within(path, "/usr/lib/qt6/qml/QtCore") ||
+        !strcmp(path, "/usr/lib/libQt6QmlCore.so.6")) return READ_ONLY;
+#endif
     if (!strcmp(path, "/usr/lib/locale/C.utf8/LC_CTYPE") ||
         within(path, "/etc/xdg/quickshell") || within(path, "/etc/fonts") ||
         within(path, "/usr/lib/qt6/plugins") || within(path, "/usr/share")) return READ_ONLY;
@@ -173,6 +177,10 @@ int qt_files_call(const word *r, syscall_fn ram_call, service_fn dispatch,
         return 1;
     }
     if (nr == 78 && !strcmp(path, "/proc/self/exe")) return 0;
+#ifdef LINXNU_POND
+    if (nr == 56 && (!strcmp(path, "/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so") ||
+                     !strcmp(path, "/usr/lib/libQt6QmlCore.so.6"))) return 0;
+#endif
     if (nr == 56 && (!strcmp(path, "/usr/lib/qt6/plugins/platforms/libqwayland.so") ||
                      !strcmp(path, "/usr/lib/qt6/plugins/wayland-shell-integration/libxdg-shell.so")))
         return 0;

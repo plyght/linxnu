@@ -372,7 +372,7 @@ jobs:
             build/keymap.xkb
           retention-days: 1
   desktop-ui:
-    needs: [desktop-index, el1, programs]
+    needs: [desktop-index, el1, programs, linux-root]
     strategy:
       fail-fast: false
       matrix:
@@ -395,17 +395,22 @@ jobs:
         with:
           name: program-data
           path: build
+      - uses: actions/download-artifact@v7
+        with:
+          name: root-data
+          path: build
+      - run: python3 -B loader/pond.py --fetch
       - name: Run Arch Niri, Quickshell and Weston on Apple silicon using ANGLE Metal
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-desktop-session
+          make mac-desktop-session mac-root-session POND_SOURCE=build/pond
       - name: Run the hosted desktop session on ARM Linux using Mesa
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
           sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg
-          make -o build/kernel.s arm-desktop-session CC=gcc ARM_RUN=
+          make -o build/kernel.s -o build/root.s arm-desktop-session arm-root-session CC=gcc ARM_RUN= POND_SOURCE=build/pond
   desktop:
     needs: [desktop-index, el1, programs, linux-root]
     strategy:
@@ -438,7 +443,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-desktop mac-desktop-root mac-winit-root
+          make mac-desktop mac-desktop-root
       - name: Check a real client nested inside Arch Niri with Mesa and the EGL bridge
         if: runner.os == 'Linux'
         run: |
@@ -448,4 +453,4 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/kernel.s -o build/root.s arm-desktop arm-desktop-root arm-winit-root ARM_RUN= CC=gcc
+          make -o build/kernel.s -o build/root.s arm-desktop arm-desktop-root ARM_RUN= CC=gcc

@@ -17,6 +17,26 @@ ShellRoot {
         implicitHeight: 32
         color: "#152337"
 
+        Loader {
+            id: format
+            active: Quickshell.env("LINXNU_POND") === "1"
+            source: "Toggle.qml"
+            anchors.verticalCenter: parent.verticalCenter
+            x: panel.width >= 480 ? panel.width - 180 : (panel.width - width) / 2
+            onLoaded: item.toggled.connect(value => item.checked = value)
+        }
+
+        Text {
+            anchors.right: format.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            visible: format.active && panel.width >= 480
+            color: "#bfcee0"
+            font.family: "DejaVu Sans"
+            font.pixelSize: 13
+            text: "12h"
+        }
+
         Rectangle {
             x: 12
             y: 9
@@ -41,13 +61,13 @@ ShellRoot {
             anchors.verticalCenter: parent.verticalCenter
             color: "#e9f1ff"
             font.family: "DejaVu Sans"
-            font.pixelSize: 13
+            font.pixelSize: format.active && panel.width < 320 ? 11 : 13
             text: panel.screen.width + " × " + panel.screen.height
         }
 
         Text {
             anchors.centerIn: parent
-            visible: panel.width >= 480
+            visible: panel.width >= (format.active ? 600 : 480)
             color: "#bfcee0"
             font.family: "DejaVu Sans"
             font.pixelSize: 13
@@ -60,8 +80,8 @@ ShellRoot {
             anchors.verticalCenter: parent.verticalCenter
             color: "#50dcb6"
             font.family: "DejaVu Sans Mono"
-            font.pixelSize: 14
-            text: Qt.formatTime(clock.date, "hh:mm:ss")
+            font.pixelSize: format.active && panel.width < 320 ? 12 : 14
+            text: Qt.formatTime(clock.date, format.item?.checked ? "h:mm:ss AP" : "hh:mm:ss")
         }
     }
 }

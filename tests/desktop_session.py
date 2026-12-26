@@ -8,6 +8,7 @@ from pathlib import Path
 
 from winit import CLIENT_CONFIG, SIZE, WIDTH, HEIGHT, message, require
 from quickshell import LAYER, check_clock
+from nested import send_input
 from volumes import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -40,7 +41,30 @@ def dismiss(session, stream, overlay):
         require(time.monotonic() < deadline, "Could not dismiss Niri hotkey overlay")
 
 
-def exercise(cwd, frames, errors, compositor, panel, weston, image):
+def check_switch(session, stream):
+    left = WIDTH - 180
+    times = []
+    for i, color in enumerate(("899bfbff", "4fffb0ff", "899bfbff")):
+        if i:
+            send_input(session.seat, ((3, left + 27, 16), (1, 272, 1), (1, 272, 0),
+                                      (3, WIDTH // 2, HEIGHT // 2)))
+        for _ in range(24):
+            panel = next(stream)[:32 * WIDTH * 4]
+            rows = [panel[j:j + WIDTH * 4] for j in range(0, len(panel), WIDTH * 4)]
+            start = (left + (27 if i == 1 else 0)) * 4
+            pixels = sum(row[start:start + 108].count(bytes.fromhex(color)) for row in rows)
+            if pixels >= 180:
+                clock = [row[-480:].find(bytes.fromhex("b6dc50ff")) for row in rows]
+                require(max(clock) >= 0, "Missing clock after changing time format")
+                times.append(min(x for x in clock if x >= 0) // 4)
+                break
+        else:
+            raise ValueError("Pond switch did not reach the requested state")
+    require(min(times[0], times[2]) > times[1] + 8, "Pond switch failed to change the clock format")
+    print("PASS upstream Pond switch changed the clock to 12 hours and back", flush=True)
+
+
+def exercise(cwd, frames, errors, compositor, panel, weston, image, pond):
     config = CLIENT_CONFIG if image is None else None
     with desktop(compositor, cwd, config, frames, errors, image) as (session, niri):
         stream = captures(frames, niri)
@@ -55,6 +79,8 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image):
             check_clock((frame[:32 * WIDTH * 4] for frame in stream), WIDTH)
             require(session.request("Layers") == {"Layers": [LAYER]}, "Quickshell missing from top layer")
             print("PASS hosted Quickshell panel, monitor geometry and ticking clock", flush=True)
+            if pond:
+                check_switch(session, stream)
             with session.application(weston):
                 for _ in range(64):
                     event = message(events)
@@ -84,11 +110,12 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image):
 
 def run(mode, *args, image=None):
     require(mode in ("metal", "linux") and len(args) >= 3, "Expected renderer, Niri, Quickshell and Weston")
-    prefix = list(args[:-3])
+    pond = args[:1] == ("--pond",)
+    prefix = list(args[int(pond):-3])
     commands = [[*prefix, Path(path).resolve()] for path in args[-3:]]
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
-            exercise(cwd, frames, errors, *commands, image)
+            exercise(cwd, frames, errors, *commands, image, pond)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)
@@ -112,6 +139,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--image"]:
         require(len(sys.argv) >= 7, "Expected an image, renderer, Niri, Quickshell and Weston")
         path = Path(sys.argv[2])
+        require(path.is_file() and not path.is_symlink(), "Expected a regular Linux image")
         before = digest(path)
         with path.open("rb") as image:
             run(*sys.argv[3:], image=image)
