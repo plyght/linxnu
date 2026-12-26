@@ -11,6 +11,7 @@ from desktop_commands import bash_prompt, locked, type_line
 from desktop_session import HEIGHT, LAYER, WIDTH, captures, dismiss, require, send_input, triangle
 from egl_reports import check_buffers
 from foot import focused
+from keymap import await_panel
 from launch import desktop_clients
 from private_bus import session_bus
 from pty_bridge import terminal_socket
@@ -91,6 +92,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foo
         require(pointer(blank, WIDTH // 2, HEIGHT // 2), "Niri did not render the session cursor")
         with clients(session, root, bus, cwd, errors, bash, panel, foot) as (qs, shell):
             original = focused(session, qs, shell, "foot" if foot else "org.quickshell", 1)
+            await_panel(session, qs, [LAYER])
             background = bytes.fromhex("242424ff" if foot else "241810ff")
             if foot:
                 deadline = time.monotonic() + 45

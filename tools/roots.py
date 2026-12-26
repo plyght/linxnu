@@ -165,8 +165,17 @@ def stale_prefix(raw, start, data):
     address, = struct.unpack_from("<Q", raw, leaf + 48)
     generation, _, count, level = struct.unpack_from("<QQIB", raw, leaf + 80)
     table = leaf + 101 + 25 * count
-    if address != leaf or level or not count or table > start - 8:
+    if level or not count or table > start - 8:
         return 0
+    if address != leaf:
+        if not address or address % LEAF or address >= len(raw):
+            return 0
+        block = raw[leaf:leaf + LEAF]
+        other = raw.find(block, 0, leaf)
+        if other < 0:
+            other = raw.find(block, leaf + LEAF)
+        if other < 0 or other % LEAF:
+            return 0
     version, = struct.unpack_from("<Q", raw, start - 8)
     if not 0 < version <= generation or raw[pos:pos + len(data)] == data:
         return 0

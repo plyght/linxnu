@@ -7,18 +7,24 @@ from pathlib import Path
 
 import plan
 import unwind
-from desktop_packages import ELFS, PROGRAMS, ROOT
+from desktop_packages import AURORA, ELFS, IMAGE_COUNTS, PROGRAMS, ROOT
 from elf import closure, load, require
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "threads"))
 from emit import ThreadImage
 
-INDEX = "2ec1958643def34ea1871e8eaf026ff6f4d2db903a575aed2cbfd2f5022b77db"
+INDEX = ("4124d618fb8a0b59658a4e7ef44cbe86cafa2afb1102a8f9472a650a014f441c" if AURORA else
+         "2ec1958643def34ea1871e8eaf026ff6f4d2db903a575aed2cbfd2f5022b77db")
 INDEX_PATH = Path("build/desktop-index.json")
 
 
 def graph(program):
-    return closure(program, ROOT, ELFS, PROGRAMS)
+    images = closure(program, ROOT, ELFS, PROGRAMS)
+    if program == "niri":
+        from modules import extend
+        extend(images, [Path("usr/lib/libwayland-server.so.0")], [(ROOT, ELFS)])
+    require(len(images) == IMAGE_COUNTS[program], "unexpected desktop image count")
+    return images
 
 
 def index_bytes():

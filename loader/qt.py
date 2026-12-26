@@ -66,10 +66,10 @@ def stage(work, offline, source=None):
 
 def graph(work, with_pond=False):
     images = desktop.graph("quickshell")
-    require(len(images) == 95, "unexpected Quickshell image count")
+    count = len(images)
     images_on_disk = ELFS | pond.ELFS if with_pond else ELFS
     paths = modules.extend(images, list(images_on_disk), [(desktop.ROOT, desktop.ELFS), (work, images_on_disk)])
-    require(paths == [""] * 95 + ["/" + str(p) for p in images_on_disk], "unexpected Qt plugin dependencies")
+    require(paths == [""] * count + ["/" + str(p) for p in images_on_disk], "unexpected Qt plugin dependencies")
     return images, paths
 
 

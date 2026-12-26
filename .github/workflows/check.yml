@@ -378,6 +378,8 @@ jobs:
           test "$(uname -m)" = aarch64
           make -o build/kernel.s -o build/storage.s -o build/durability.s arm-programs arm-arch native-timers arm-threads arm-modules ARM_RUN= CC=gcc
   desktop-index:
+    env:
+      LINXNU_DESKTOP_PACKAGES: aurora
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -388,7 +390,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
           restore-keys: arch-linux-arm-v1-
       - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu gnupg qemu-user liblzo2-2 e2fsprogs
       - name: Verify signed packages and run the original Arch desktop tools
@@ -400,11 +402,14 @@ jobs:
         with:
           name: desktop-index
           path: |
+            build/arch-packages/aurora-alarm.asc
             build/desktop-index.json
             build/desktop-roots/*.json
             build/keymap.xkb
           retention-days: 1
   desktop-ui:
+    env:
+      LINXNU_DESKTOP_PACKAGES: aurora
     needs: [desktop-index, el1, programs, linux-root]
     strategy:
       fail-fast: false
@@ -419,7 +424,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
       - uses: actions/download-artifact@v7
         with:
           name: desktop-index
@@ -524,6 +529,8 @@ jobs:
           python3 -B tests/llvm_annotations.py
           python3 -B tests/installed.py build/ref-inspect build/ref-installed
   desktop:
+    env:
+      LINXNU_DESKTOP_PACKAGES: aurora
     needs: [desktop-index, el1, programs]
     strategy:
       fail-fast: false
@@ -538,7 +545,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
       - uses: actions/download-artifact@v7
         with:
           name: desktop-index

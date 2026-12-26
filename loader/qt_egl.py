@@ -147,8 +147,9 @@ def build(linux, offline, source):
         payload = assets.serialize({name: data for name, data in files.items() if Path(name) not in LIBRARIES},
                                    offsets)
         images = desktop.graph("quickshell")
+        count = len(images)
         paths = modules.extend(images, list(MODULES), [(desktop.ROOT, desktop.ELFS), (work, MODULES)])
-        require(paths == [""] * 95 + ["/" + str(p) for p in MODULES], "unexpected Qt EGL dependencies")
+        require(paths == [""] * count + ["/" + str(p) for p in MODULES], "unexpected Qt EGL dependencies")
         index.update(controls_index(images, work))
         qt.emit_assets(work, payload, offsets, linux, ARCHIVE, {PLUGIN: ("egl", len(files[str(PLUGIN)]))})
         plugin_offsets(paths, offsets)

@@ -69,9 +69,11 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
             restored = focused(session, qs, shell, "org.quickshell", 1)
             require(restored["id"] == original["id"], "Closing the application lost the terminal")
-            bash_prompt(stream, shell, qs)
-            type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && exit 43; exit 44')
-            require(shell.wait(timeout=40) == 43, "Bash lost the original Linux session")
+            bash_prompt(captures(frames, niri, fresh=True, latest=True), shell, qs)
+            type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && exit 43; exit 44',
+                      interval=0.05)
+            status = shell.wait(timeout=40)
+            require(status == 43, f"Bash account or working directory check exited with status {status}")
             print("PASS Pond search launched a Wayland client and restored the user's Bash window", flush=True)
 
 

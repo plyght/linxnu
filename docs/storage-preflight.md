@@ -82,6 +82,22 @@ No installed program runs during this check. The report counts matching
 commands, lists up to twelve mismatches and identifies the first failed
 graphical file when available. A version number alone cannot confirm a match.
 
+The desktop CI jobs use `LINXNU_DESKTOP_PACKAGES=aurora`. This selects
+[Aurora's signed December 26 snapshot](https://github.com/aurora-silicon/alarm-aurora/releases/tag/testing-20261226.3)
+for libinput, libpipewire and Mesa's libgbm. The other files come from the
+[pinned Arch Linux ARM packages](../loader/desktop_packages.json). Use a
+fresh project build directory and export this setting for each build step
+on Linux and macOS. The default without the setting is the Arch profile.
+Changing the build profile never installs packages on the Linux partition.
+
+The graphical file check accepts a library link only if its basename matches
+the versioned file from the package in the same directory. It also recognizes
+the Arch keyboard data link from `/usr/share/X11/xkb` to
+`/usr/share/xkeyboard-config-2`. The verifier opens the expected destination
+with further links and mount crossings disabled and checks the file contents.
+An updated package can still cause a mismatch. Keep the installed package
+and prepare a matching adapter before trying to start the desktop.
+
 Use `--check-desktop --foot` to require the installed terminal. A mismatch
 in a required program stops the launch. A mismatch in an optional command
 keeps it and its dependent apps out of the menu. A successful check covers

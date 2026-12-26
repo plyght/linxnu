@@ -1,12 +1,14 @@
 import hashlib
 import os
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
 
 from shared_root import CWD, DIGEST, call, check_digests, digest, root_image, session_owner, shared_root
+from session import client_env
 
 LOADER = Path(__file__).resolve().parents[1] / "loader"
 sys.path.insert(0, str(LOADER))
@@ -72,7 +74,7 @@ def verify(root, original="matching", *, user=None):
             peer.settimeout(timeout)
 
 
-def run(path, original, command, user=None):
+def run(path, original, command, user=None, *, redirected=False):
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
@@ -81,6 +83,12 @@ def run(path, original, command, user=None):
                     if session_owner(root, user) != (1100, 1101):
                         raise ValueError("Incorrect account with the private configuration")
                     root.shell.settimeout(20)
+                    for alias, name in ((b"libQt6Core.so.6", b"libQt6Core.so.6.12.1"),
+                                        (b"libxkbcommon.so.0", b"libxkbcommon.so.0.13.3")):
+                        library = b"/usr/lib/" + alias + b"\0"
+                        call(root.compositor, 437, CWD, 0o4000, 5, library, -40)
+                        if call(root.compositor, 78, CWD, 96, body=library, expected=len(name)) != name:
+                            raise ValueError("Wrong Arch library link")
                     call(root.shell, 56, CWD, body=b"installed-note\0")
                     data = b"existing home document\n"
                     if call(root.shell, 63, 0, 256, expected=len(data)) != data:
@@ -88,6 +96,13 @@ def run(path, original, command, user=None):
                     call(root.shell, 57)
                     call(root.shell, 56, CWD, 1, body=b"installed-note\0", expected=-30)
                 verify(root, original, user=user)
+                if redirected:
+                    fd = root.compositor.fileno()
+                    check = [*command[:-1], Path("build/root-winit").resolve(), "--check-root-fd", str(fd)]
+                    result = subprocess.run(check, pass_fds=[fd], cwd=cwd, env=client_env(), stdin=subprocess.DEVNULL,
+                                            capture_output=True, timeout=90)
+                    if not result.returncode or b"Unmatched desktop file /usr/lib/libinput.so.10\n" not in result.stderr:
+                        raise ValueError("Expected rejection of a renamed library with identical bytes")
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)
@@ -111,8 +126,13 @@ def variants(command):
     setting("etc/xdg/other.conf", b"unrelated\n")
     with tempfile.TemporaryDirectory(dir=BASE) as folder:
         path = Path(folder) / "ext4.img"
-        make_image("ext4", files, path, "@", 2 * BYTES)
-        run(path, "missing", command)
+        library = Path("usr/lib/libinput.so.10")
+        link = tarfile.TarInfo(library.as_posix())
+        link.type = tarfile.SYMTYPE
+        link.linkname = "libinput.so.10.other"
+        redirected = files | {library: (link, None), library.with_name(link.linkname): files[library]}
+        make_image("ext4", redirected, path, "@", 2 * BYTES)
+        run(path, "missing", command, redirected=True)
         setting("etc/xdg/niri/config.kdl", b"local-profile\n")
         setting("etc/xdg/quickshell/shell.qml", b"local-panel\n")
         setting("etc/fonts/fonts.conf", b"local-fonts\n")

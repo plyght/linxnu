@@ -1,0 +1,38 @@
+{
+  "aurora/libinput-1.33.1-1.2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libinput.so.10": [
+        "usr/lib/libinput.so.10.13.0",
+        528328,
+        "574b27f25810f9a9ce4debcaf3f7fc8624683199002fb5907d95ea85e3d935e9"
+      ]
+    },
+    "sha256": "7aa0e8ed1d21922def8c3d28af04e176203e84362b925c7b910dc585854ba628",
+    "signature_sha256": "26f35c07cd0cf97f3901e2c76d0333c34e426bdea9753c6530e0f69e1c8aa687",
+    "size": 223260
+  },
+  "aurora/libpipewire-1_1.6.12-1.2-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libpipewire-0.3.so.0": [
+        "usr/lib/libpipewire-0.3.so.0.1612.0",
+        986048,
+        "611a764aa5f568af5f3d54e082c04f44f74bc1b88bb3f8192cd6c2392eabc447"
+      ]
+    },
+    "sha256": "6000d7560b96b12bf18b76d3ce844086634697f8b5db7f9fcff655d2c055e97c",
+    "signature_sha256": "e53ff5b91a4cac566203bd8d2e12ae93b4f9b84ceed64ea318d90e22f4625549",
+    "size": 1342540
+  },
+  "aurora/mesa-aurora-1_27.0.0_devel.202612232225.6e98bc6c876-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libgbm.so.1": [
+        "usr/lib/libgbm.so.1.0.0",
+        67632,
+        "0c0a2562ce2b0b0282fe0c78abccdcd7c5d1a9da40d08a4e7c097aee04c13854"
+      ]
+    },
+    "sha256": "9127b0c68da2a2137ae5f317cf4e5b5f6167ff6e8f3fae84295b5a3e63682ee4",
+    "signature_sha256": "f103bb313ba0bbd78bad4c4d95f13ed1354cc5ea13a535e8ed0f0e2b5061b0ad",
+    "size": 11430500
+  }
+}

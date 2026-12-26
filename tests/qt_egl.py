@@ -9,6 +9,7 @@ from pathlib import Path
 from desktop_commands import locked, output_rows, type_line
 from desktop_session import CLIENT_CONFIG, LAYER, WIDTH, captures, check_clock, check_switch, desktop, dismiss, require
 from egl_reports import check_buffers
+from desktop_packages import AURORA
 from notifications import TOAST, area, wait_for
 from pond_calendar import check_calendar
 from private_bus import session_bus
@@ -155,7 +156,8 @@ def run(mode, *args):
             sys.stderr.buffer.write(log[:16384])
         require(not os.listdir(cwd), "An app wrote to its host working directory")
         if root:
-            require(b"Verified 97 Niri files" in log and b"Verified 216 Quickshell files" in log and
+            qt = b"Verified %d Quickshell files" % (215 if AURORA else 216)
+            require(b"Verified 97 Niri files" in log and qt in log and
                     len(re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)) == 1,
                     "Missing shared-root verification or clean unmount")
             print("PASS Pond panel and Bash shared one read-only root and rendered matching arithmetic")

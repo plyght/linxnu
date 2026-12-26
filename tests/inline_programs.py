@@ -92,6 +92,17 @@ class InlinePrograms(unittest.TestCase):
         self.assertEqual(self.recipes(image + suffix, files), legacy)
         self.assertIn(image + suffix, chunks(files, legacy))
 
+    def test_mirrored_prefix(self):
+        files = {SCRIPT: (None, SHELL)}
+        node = leaf(SHELL)
+        struct.pack_into("<Q", node, 48, LEAF)
+        image = node + bytes(LEAF) + node
+        entries = self.recipes(image, files)
+        self.assertIn(bytes(node[:BLOCK]), chunks(files, entries))
+        image[-1] ^= 1
+        entries = self.recipes(image, files)
+        self.assertNotIn(bytes(node[:BLOCK]), chunks(files, entries))
+
     def test_invalid_lengths(self):
         files = {SCRIPT: (None, SHELL)}
         entry = self.recipes(leaf(SHELL), files)[0]

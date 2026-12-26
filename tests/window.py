@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from winit import CLIENT_CONFIG, require
+from winit import CLIENT_CONFIG, CONFIG, require
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from session import desktop, endpoints
@@ -194,7 +194,7 @@ def refresh(session, read_mode):
 
 
 def resize(command, rate, image=None):
-    config = CLIENT_CONFIG if image is None else None
+    config = CONFIG + b"animations { off; }\n" if image is None else None
     sizes = ((1024, 768), (960, 640), (720, 480), (1024, 768))
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:

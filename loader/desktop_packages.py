@@ -17,10 +17,19 @@ ROOT = Path("build/desktop")
 PROGRAMS = {name: Path("usr/bin", name) for name in ("niri", "quickshell")}
 MANIFEST = Path(__file__).with_suffix(".json")
 PIN = "2c363915cda26181b487833311f98022f61161be6db4e79dec5ded3e68e0af90"
-REMOTE = re.compile(r"(core|extra)/[a-zA-Z0-9][a-zA-Z0-9_+.~:-]+-aarch64\.pkg\.tar\.xz")
+REMOTE = re.compile(r"(core|extra|aurora)/[a-zA-Z0-9][a-zA-Z0-9_+.~:-]+-aarch64\.pkg\.tar\.xz")
 MEMBER = re.compile(r"usr/(bin/(niri|quickshell)|lib/(libproxy/)?[a-zA-Z0-9]"
                     r"[a-zA-Z0-9_.+-]{0,95}\.so(\.[a-zA-Z0-9_.-]+)?)")
 DIGEST = re.compile("[0-9a-f]{64}")
+PROFILE = os.environ.get("LINXNU_DESKTOP_PACKAGES", "arch")
+AURORA = PROFILE == "aurora"
+AURORA_RELEASE = "https://github.com/aurora-silicon/alarm-aurora/releases/download/testing-20261226.3"
+AURORA_REPO = "https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/2757f4f54f369638af1f15d65ae035818ec5cdea"
+AURORA_KEY = "keys/aurora-alarm.asc"
+AURORA_FINGERPRINT = "A33623FB30665BEFAA0FFB6DE35EC749219B20F7"
+AURORA_KEY_HASH = "61958de67d68a099bb73075da94b244223d811a80e65edd512403a147734236d"
+AURORA_PIN = "ed280c6e35223cde50fb609fa6940cd1006d9b5c878028edb214db57f56e4b90"
+IMAGE_COUNTS = {"niri": 54, "quickshell": 94 if AURORA else 95}
 
 
 def require(ok, reason):
@@ -60,9 +69,25 @@ def validate(packages):
     return files
 
 
-DESKTOP = json.loads(checked(MANIFEST.read_bytes(), PIN, "desktop manifest"))
+def desktop_packages():
+    require(PROFILE in ("arch", "aurora"), "Use LINXNU_DESKTOP_PACKAGES=arch or aurora")
+    packages = json.loads(checked(MANIFEST.read_bytes(), PIN, "desktop manifest"))
+    if AURORA:
+        manifest = MANIFEST.with_name("aurora_packages.json")
+        additions = json.loads(checked(manifest.read_bytes(), AURORA_PIN, "Aurora manifest"))
+        for key, spec in additions.items():
+            original, = (k for k, item in packages.items() if item["members"].keys() == spec["members"].keys())
+            require(key.startswith("aurora/") and original.startswith("extra/"), "unexpected Aurora replacement")
+            del packages[original]
+            packages[key] = spec
+    return packages
+
+
+DESKTOP = desktop_packages()
 FILES = validate(DESKTOP)
 ELFS = {p: digest for p, (_, digest) in FILES.items()}
+ALIASES = {Path(name): Path(source) for spec in DESKTOP.values()
+           for name, (source, _, _) in spec["members"].items() if name != source}
 
 
 def regular(path, size, digest):
@@ -91,12 +116,18 @@ def download(work, remote, size, digest, offline):
         return target
     require(not offline, "missing cached file " + target.name)
     tmp = work / target.name
-    for mirror in MIRRORS:
+    if remote.startswith("aurora/"):
+        urls = [f"{AURORA_RELEASE}/{target.name}"]
+    elif remote == AURORA_KEY:
+        urls = [f"{AURORA_REPO}/{remote}"]
+    else:
+        urls = [f"{mirror}/{remote}" for mirror in MIRRORS]
+    for url in urls:
         result = subprocess.run([
             "curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
             "--max-redirs", "3", "--connect-timeout", "10", "--max-time", "60",
             "--retry", "1", "--retry-max-time", "60", "--max-filesize", str(size),
-            "-o", str(tmp), f"{mirror}/{remote}",
+            "-o", str(tmp), url,
         ], capture_output=True)
         if result.returncode:
             continue
@@ -119,18 +150,30 @@ def pins(key):
 def retrieve(work, key, offline):
     size, digest, signature = pins(key)
     return (download(work, key, size, digest, offline),
-            download(work, key + ".sig", 566, signature, offline))
+            download(work, key + ".sig", signature_size(key), signature, offline))
+
+
+def signature_size(key):
+    return 119 if key.startswith("aurora/") else 566
 
 
 def unpack(archive, members, stage):
     expected = {}
+    links = {}
     for path, (source, length, digest) in members.items():
         member_paths(path, source)
         require(source not in expected, "duplicate source")
         expected[source] = Path(path), length, digest
+        if source != path:
+            links[path] = Path(source).name
     found = set()
+    aliases = set()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r|xz") as stream:
         for member in stream:
+            if member.name in links:
+                require(member.name not in aliases and member.issym() and member.linkname == links[member.name],
+                        "invalid package library link " + member.name)
+                aliases.add(member.name)
             if member.name not in expected:
                 continue
             path, size, digest = expected[member.name]
@@ -147,7 +190,7 @@ def unpack(archive, members, stage):
             with target.open("xb") as out:
                 out.write(data)
             target.chmod(0o755 if path in PROGRAMS.values() else 0o644)
-    require(found == expected.keys(), "missing pinned package members")
+    require(found == expected.keys() and aliases == links.keys(), "missing pinned package members")
 
 
 def publish(stage):
@@ -179,7 +222,16 @@ def fetch(offline=False):
         def install(key, pair):
             size, digest, signature = pins(key)
             package = regular(pair[0], size, digest)
-            verify(work, key, package, regular(pair[1], 566, signature))
+            detached = regular(pair[1], signature_size(key), signature)
+            if key.startswith("aurora/"):
+                public_key = None
+                if not (work / "aurora.gpg").exists():
+                    path = download(work, AURORA_KEY, 433, AURORA_KEY_HASH, offline)
+                    public_key = regular(path, 433, AURORA_KEY_HASH)
+                verify(work, key, package, detached, keyring="aurora.gpg", signer=AURORA_FINGERPRINT,
+                       public_key=public_key)
+            else:
+                verify(work, key, package, detached)
             if key != KEYRING:
                 unpack(package, DESKTOP[key]["members"], stage)
 
@@ -195,7 +247,7 @@ def fetch(offline=False):
         publish(stage)
     for path in FILES:
         read(path)
-    print(f"Verified {len(FILES)} ARM64 files in {ROOT}")
+    print(f"Verified {len(FILES)} ARM64 files in {ROOT} for {PROFILE}")
 
 
 if __name__ == "__main__":

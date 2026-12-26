@@ -213,6 +213,35 @@ def root_files(profile, source, offline=False):
     return files
 
 
+def split_libraries(files):
+    import assets
+    import winit
+    from desktop_packages import ALIASES
+    result = files.copy()
+    for path, target in (ALIASES | {winit.WINDOW: Path(winit.MEMBER)}).items():
+        require(target not in result and path.parent == target.parent, "conflicting desktop library")
+        original, data = files[path]
+        require(original.isfile() and data, "missing desktop library")
+        link = tarfile.TarInfo(path.as_posix())
+        link.type = tarfile.SYMTYPE
+        link.linkname = target.name
+        member = tarfile.TarInfo(target.as_posix())
+        member.mode = original.mode
+        member.size = len(data)
+        result[path] = link, None
+        result[target] = member, data
+    for path in files:
+        if path.is_relative_to(assets.XKB_LINK):
+            target = assets.XKB_TARGET / path.relative_to(assets.XKB_LINK)
+            require(target not in result, "conflicting keyboard configuration")
+            result[target] = result.pop(path)
+    link = tarfile.TarInfo(assets.XKB_LINK.as_posix())
+    link.type = tarfile.SYMTYPE
+    link.linkname = "/" + assets.XKB_TARGET.as_posix()
+    result[assets.XKB_LINK] = link, None
+    return result
+
+
 def roots(create, profile="", source=None):
     folder = Path("build", profile + "-roots") if profile else FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -224,10 +253,11 @@ def roots(create, profile="", source=None):
             size *= 2 if kind == "ext4" else 4
         image = folder / (kind + ".img")
         allow_inline = bool(profile) and kind.startswith("btrfs")
+        contents = split_libraries(files) if kind == "btrfs-split" else files
         if create:
-            make_image(kind, files, image, "@", size)
-            describe(image, files, allow_inline, size)
-        materialize(image, files, allow_inline, size)
+            make_image(kind, contents, image, "@", size)
+            describe(image, contents, allow_inline, size)
+        materialize(image, contents, allow_inline, size)
         print("Verified signed Arch files for", kind)
 
 

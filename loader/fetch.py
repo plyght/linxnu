@@ -60,13 +60,14 @@ def members(data, names):
     return result
 
 
-def verify(work, package, data, signature):
+def verify(work, package, data, signature, *, keyring="arch.gpg", signer=SIGNER, public_key=None):
     gpg = ["gpg", "--no-options", "--batch", "--no-default-keyring", "--no-auto-key-retrieve",
            "--no-autostart", "--homedir", str(work)]
-    keys = work / "arch.gpg"
+    keys = work / keyring
     if package == KEYRING:
-        armored = members(data, [KEYFILE])[KEYFILE]
-        subprocess.run([*gpg, "--dearmor", "-o", str(keys)], input=armored, check=True)
+        public_key = members(data, [KEYFILE])[KEYFILE]
+    if public_key is not None:
+        subprocess.run([*gpg, "--dearmor", "-o", str(keys)], input=public_key, check=True)
     detached = work / "package.sig"
     detached.write_bytes(signature)
     result = subprocess.run([*gpg, "--keyring", str(keys), "--status-fd=1", "--verify", str(detached), "-"],
@@ -74,8 +75,8 @@ def verify(work, package, data, signature):
     lines = [line.split() for line in result.stdout.splitlines() if line.startswith(b"[GNUPG:] ")]
     signed = [line[2] for line in lines if len(line) > 2 and line[1] == b"VALIDSIG"]
     invalid = {b"EXPKEYSIG", b"EXPSIG", b"REVKEYSIG", b"BADSIG", b"ERRSIG"}
-    if result.returncode or signed != [SIGNER.encode()] or any(line[1] in invalid for line in lines):
-        raise ValueError("Invalid Arch Linux ARM signature for " + package)
+    if result.returncode or signed != [signer.encode()] or any(line[1] in invalid for line in lines):
+        raise ValueError("Invalid package signature for " + package)
     print("Verified", package, flush=True)
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import assets
 import qt
 import winit
-from desktop_packages import ELFS, regular, require
+from desktop_packages import ALIASES, ELFS, IMAGE_COUNTS, regular, require
 from elf import file_digests
 from fetch import checked, members
 
@@ -54,6 +54,7 @@ def include(files, work, offline=False, source=None):
 
 
 def manifest(out, linux, images, plugins, files):
+    aliases = ALIASES | {winit.WINDOW: Path(winit.MEMBER)}
     paths = {p.name: p for p in [*ELFS, *plugins]}
     require(len(paths) == len(ELFS) + len(plugins), "ambiguous desktop object")
     sources = {paths[e.name]: e.data for e in images}
@@ -72,6 +73,16 @@ def manifest(out, linux, images, plugins, files):
         name = "/" + path.as_posix()
         require(name.isascii() and len(name) < 96 and 0 < len(data) <= 32 << 20, "invalid root entry")
         print(f'.quad {len(data)},{mapped.get(path, 0)}\n.asciz "{name}"\n.space {95 - len(name)}', file=out)
+        member = ""
+        if path in aliases:
+            target = aliases[path]
+            require(path.parent == target.parent and path.is_relative_to("usr/lib") and path in mapped,
+                    "invalid library alias")
+            member = "/" + target.as_posix()
+        elif path.is_relative_to(assets.XKB_LINK):
+            member = "/" + (assets.XKB_TARGET / path.relative_to(assets.XKB_LINK)).as_posix()
+        require(member.isascii() and len(member) < 96, "invalid package member")
+        print(f'.asciz "{member}"\n.space {95 - len(member)}', file=out)
     print(".globl _lx_root_hashes\n_lx_root_hashes:", file=out)
     for data in sources.values():
         hashes = file_digests(data)
@@ -82,7 +93,7 @@ def manifest(out, linux, images, plugins, files):
 
 def emit(out, linux, files):
     images, _ = winit.graph()
-    require(len(images) == 59 and len(files) == 39, "unexpected Niri file set")
+    require(len(images) == IMAGE_COUNTS["niri"] + 5 and len(files) == 39, "unexpected Niri file set")
     manifest(out, linux, images, [winit.WINDOW], files)
     regular(assets.KEYMAP, 71416, assets.MAP_DIGEST)
     print(".p2align 3\n.globl _lx_keymap\n_lx_keymap:", file=out)

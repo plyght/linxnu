@@ -6,7 +6,7 @@
 
 enum {
     CWD = -100, OPENAT2 = 437, DIRECTORY = 0200000, NONBLOCK = 04000, NO_XDEV = 1,
-    NO_SYMLINKS = 4,
+    NO_SYMLINKS = 4, READLINKAT = 78, LINK_LOOP = 40,
     NO_SUID = 2, NO_DEV = 4, NO_EXEC = 8, NO_ATIME = 1024
 };
 
@@ -14,7 +14,7 @@ enum verification { VERIFY_LOCAL, VERIFY_REMOTE, VERIFY_PLUGIN };
 
 struct entry {
     uint64_t length, mapped;
-    char path[96];
+    char path[96], member[96];
 };
 
 int desktop_binding(size_t, size_t, const char *, size_t);
@@ -35,9 +35,39 @@ static long open_guest(syscall_fn call, const char *name, unsigned long flags) {
     return call(OPENAT2, args);
 }
 
+static int matches_link(syscall_fn call, const char *path, const char *target) {
+    char link[96];
+    long args[6] = {CWD, (long)path, (long)link, sizeof link};
+    long length = call(READLINKAT, args);
+    return length > 0 && length < (long)sizeof link && length == (long)strlen(target) &&
+           !memcmp(link, target, (size_t)length);
+}
+
+static long open_entry(syscall_fn call, const struct entry *entry) {
+    static const char xkb[] = "/usr/share/X11/xkb";
+    static const char keymap[] = "/usr/share/xkeyboard-config-2";
+    long fd = open_guest(call, entry->path, NONBLOCK);
+    if (fd != -LINK_LOOP || !entry->member[0]) return fd;
+    if (!memchr(entry->member, 0, sizeof entry->member)) return -LINK_LOOP;
+    if (!entry->mapped) {
+        if (strncmp(entry->path, xkb, sizeof xkb - 1) || entry->path[sizeof xkb - 1] != '/' ||
+            strncmp(entry->member, keymap, sizeof keymap - 1) ||
+            strcmp(entry->path + sizeof xkb - 1, entry->member + sizeof keymap - 1) ||
+            !matches_link(call, xkb, keymap)) return -LINK_LOOP;
+        return open_guest(call, entry->member, NONBLOCK);
+    }
+    if (strncmp(entry->path, "/usr/lib/", 9)) return -LINK_LOOP;
+    const char *base = strrchr(entry->path, '/') + 1;
+    size_t prefix = (size_t)(base - entry->path);
+    if (strncmp(entry->path, entry->member, prefix)) return -LINK_LOOP;
+    const char *target = entry->member + prefix;
+    if (strchr(target, '/') || !matches_link(call, entry->path, target)) return -LINK_LOOP;
+    return open_guest(call, entry->member, NONBLOCK);
+}
+
 static int verify(syscall_fn call, const struct entry *entry, const unsigned char *expected,
                   unsigned char *data, enum verification mode) {
-    long fd = open_guest(call, entry->path, NONBLOCK);
+    long fd = open_entry(call, entry);
     if (fd < 0) return -1;
     uint64_t stat[16] = {0};
     long args[6] = {fd, (long)stat};

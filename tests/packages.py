@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 import desktop_packages as desktop
 import unwind
-from elf import closure
+from desktop import graph
 from fetch import CACHE, KEYRING, verify
 
 
@@ -30,8 +30,8 @@ def archive(name, data, kind):
 class PackageTests(unittest.TestCase):
     def test_closure(self):
         observed = set()
-        for program, count in (("niri", 54), ("quickshell", 95)):
-            images = closure(program, desktop.ROOT, desktop.ELFS, desktop.PROGRAMS)
+        for program, count in desktop.IMAGE_COUNTS.items():
+            images = graph(program)
             self.assertEqual(len(images), count)
             self.assertEqual(images[0].name, program)
             observed.update(image.name for image in images)

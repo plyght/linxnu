@@ -23,7 +23,7 @@ KEYS = {c: start + i for start, row in (
 SHIFT = dict(zip('!@#$%^&*()_+:"<>?', "1234567890-=;',./"))
 
 
-def type_line(seat, line):
+def type_line(seat, line, *, interval=0):
     events = []
     for char in line + "\n":
         shifted = char.isupper() or char in SHIFT
@@ -33,6 +33,10 @@ def type_line(seat, line):
         events.extend(((1, code, 1), (1, code, 0)))
         if shifted:
             events.append((1, 42, 0))
+        if interval and char != "\n":
+            send_input(seat, events)
+            events.clear()
+            time.sleep(interval)
     send_input(seat, events)
 
 

@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
-from desktop_packages import ELFS
+from desktop_packages import ELFS, IMAGE_COUNTS
 from elf import Elf, dependency, require
 from fetch import checked
 from qt_egl import ARCHIVE, LIBRARIES, MODULES, PLUGINS, QMLDIRS
@@ -21,8 +21,9 @@ def main():
     data = ARCHIVE.read_bytes()
     table = ARCHIVE.with_suffix(".s").read_text().split("_lx_qt_offsets:\n")[1]
     offsets = [int(row.removeprefix(".quad ")) for row in table.splitlines()]
-    require(len(offsets) == 95 + len(MODULES) and not any(offsets[:95]), "Invalid Qt metadata table")
-    for path, offset in zip(MODULES, offsets[95:]):
+    count = IMAGE_COUNTS["quickshell"]
+    require(len(offsets) == count + len(MODULES) and not any(offsets[:count]), "Invalid Qt metadata table")
+    for path, offset in zip(MODULES, offsets[count:]):
         if path not in PLUGINS:
             require(not offset, "Unexpected Qt plugin metadata")
             continue
