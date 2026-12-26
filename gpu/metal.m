@@ -8,6 +8,11 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef LINXNU_WESTON_CLIENT
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include "bind.h"
 #ifdef WAYLAND_EGL
 #include "bridge.h"
@@ -153,17 +158,149 @@ int lx_metal_wait(id<MTLCommandBuffer> command, uint32_t token) {
     return 1;
 }
 
+#ifdef LINXNU_WESTON_CLIENT
+static id<MTLComputePipelineState> transfer_pipeline;
+static id<MTLCommandQueue> transfer_queue;
+static id<MTLBuffer> transfer_buffers[LX_SLOTS];
+static void *transfer_pixels[LX_SLOTS];
+static int checked[LX_SLOTS], initialized;
+static unsigned registered, verified, transferred, copied;
+
+static int start_transfer(void) {
+    if (initialized) return transfer_queue && transfer_queue.device.registryID == renderer_device.registryID;
+    initialized = 1;
+    const char *mode = getenv("LINXNU_METAL_SHM");
+    if (mode && !strcmp(mode,"cpu")) return 0;
+    NSString *code =
+        @"#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void export_bgra(texture2d<float,access::read> src [[texture(0)]],\n"
+        "                        device uchar4 *dst [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
+        "    uint w = src.get_width(), h = src.get_height();\n"
+        "    if (p.x >= w || p.y >= h) return;\n"
+        "    float4 pixel = src.read(uint2(p.x,h-1-p.y));\n"
+        "    dst[p.y*w+p.x] = uchar4(round(pixel.bgra*255.0f));\n"
+        "}\n";
+    NSError *error = nil;
+    id<MTLLibrary> library = [renderer_device newLibraryWithSource:code options:nil error:&error];
+    id<MTLFunction> kernel = [library newFunctionWithName:@"export_bgra"];
+    if (kernel) transfer_pipeline = [renderer_device newComputePipelineStateWithFunction:kernel error:&error];
+    if (!transfer_pipeline || transfer_pipeline.maxTotalThreadsPerThreadgroup < 64) {
+        fprintf(stderr,"Metal shared buffer pipeline unavailable: %s\n",
+                error ? error.localizedDescription.UTF8String : "unsupported threadgroup");
+        transfer_pipeline = nil;
+        return 0;
+    }
+    transfer_queue = [renderer_device newCommandQueue];
+    if (!transfer_queue) fputs("Metal shared buffer queue unavailable\n",stderr);
+    return transfer_queue != nil;
+}
+
+void lx_metal_register(void *pixels, int fd, size_t span) {
+    @autoreleasepool {
+        long page = sysconf(_SC_PAGESIZE);
+        if (!pixels || fd < 0 || !span || page <= 0 || span%(size_t)page ||
+            span > renderer_device.maxBufferLength) {
+            fputs("Invalid Metal shared buffer dimensions\n",stderr);
+            return;
+        }
+        if (!start_transfer()) return;
+        unsigned i = 0;
+        while (i < LX_SLOTS && transfer_pixels[i]) ++i;
+        if (i == LX_SLOTS) return;
+        void *alias = mmap(NULL,span,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+        if (alias == MAP_FAILED) {
+            perror("Metal shared buffer mapping");
+            return;
+        }
+        id<MTLBuffer> buffer = [renderer_device newBufferWithBytesNoCopy:alias length:span
+            options:MTLResourceStorageModeShared deallocator:^(void *address, NSUInteger length) {
+                munmap(address,length);
+            }];
+        if (!buffer) {
+            munmap(alias,span);
+            fputs("Metal rejected shared file mapping\n",stderr);
+            return;
+        }
+        if (buffer.contents != alias || buffer.length != span || buffer.storageMode != MTLStorageModeShared) {
+            fputs("Metal mapping did not preserve shared storage\n",stderr);
+            return;
+        }
+        transfer_buffers[i] = buffer;
+        transfer_pixels[i] = pixels;
+        checked[i] = 0;
+        ++registered;
+    }
+}
+
+void lx_metal_unregister(void *pixels) {
+    for (unsigned i=0; i<LX_SLOTS; ++i) {
+        if (transfer_pixels[i] != pixels) continue;
+        transfer_buffers[i] = nil;
+        transfer_pixels[i] = NULL;
+        break;
+    }
+}
+
+static int export_frame(unsigned i, size_t width, size_t height) {
+    @autoreleasepool {
+        id<MTLTexture> source = textures[0];
+        id<MTLBuffer> dest = transfer_buffers[i];
+        if (!source || source.width != width || source.height != height ||
+            source.device.registryID != transfer_queue.device.registryID ||
+            !dest || dest.length < width*height*4) return 0;
+        id<MTLCommandBuffer> command = [transfer_queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        if (!encoder) return 0;
+        [encoder setComputePipelineState:transfer_pipeline];
+        [encoder setTexture:source atIndex:0];
+        [encoder setBuffer:dest offset:0 atIndex:0];
+        [encoder dispatchThreadgroups:MTLSizeMake((width+7)/8,(height+7)/8,1)
+                 threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        [encoder endEncoding];
+        [command commit];
+        [command waitUntilCompleted];
+        return command.status == MTLCommandBufferStatusCompleted;
+    }
+}
+#endif
+
 int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, size_t height) {
     if (!selected || !output || !width || !height || IOSurfaceGetWidth(output) != width ||
         IOSurfaceGetHeight(output) != height || IOSurfaceGetPixelFormat(output) != 'BGRA') return 0;
     size_t stride = IOSurfaceGetBytesPerRow(output);
-    if (stride < width*4 || stride > IOSurfaceGetAllocSize(output)/height ||
-        IOSurfaceLock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess) return 0;
+    if (stride < width*4 || stride > IOSurfaceGetAllocSize(output)/height) return 0;
+#ifdef LINXNU_WESTON_CLIENT
+    unsigned slot = 0;
+    while (slot < LX_SLOTS && transfer_pixels[slot] != pixels) ++slot;
+    if (slot < LX_SLOTS) {
+        if (!export_frame(slot,width,height)) return 0;
+        ++transferred;
+        if (checked[slot] && !rgba) return 1;
+    } else ++copied;
+#endif
+    if (IOSurfaceLock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess) return 0;
     const unsigned char *base = IOSurfaceGetBaseAddress(output);
     int ok = base && (!rgba || matches(base,rgba,stride,width,height,0));
-    for (size_t y = 0; ok && y < height; ++y)
-        memcpy((unsigned char *)pixels+4*width*y,base+stride*(height-1-y),4*width);
-    return IOSurfaceUnlock(output,kIOSurfaceLockReadOnly,NULL) == kIOReturnSuccess && ok;
+    for (size_t y = 0; ok && y < height; ++y) {
+        unsigned char *dest = (unsigned char *)pixels+4*width*y;
+        const unsigned char *src = base+stride*(height-1-y);
+#ifdef LINXNU_WESTON_CLIENT
+        if (slot < LX_SLOTS) {
+            ok = !memcmp(dest,src,4*width);
+            continue;
+        }
+#endif
+        memcpy(dest,src,4*width);
+    }
+    if (IOSurfaceUnlock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess || !ok) return 0;
+#ifdef LINXNU_WESTON_CLIENT
+    if (slot < LX_SLOTS && !checked[slot]) {
+        checked[slot] = 1;
+        ++verified;
+    }
+#endif
+    return 1;
 }
 #else
 static int readback(const unsigned char *pixels) {
@@ -244,6 +381,17 @@ void lx_metal_retire(void) {
 
 int lx_metal_finish(void) {
     int ok = selected && output && lx_egl_ok();
+#ifdef LINXNU_WESTON_CLIENT
+    fprintf(stderr,"Weston Metal shared memory %u GPU transfers, %u CPU copies, %u/%u pools verified\n",
+            transferred,copied,verified,registered);
+    for (unsigned i=0; i<LX_SLOTS; ++i) {
+        if (transfer_pixels[i]) ok = 0;
+        transfer_buffers[i] = nil;
+    }
+    if (verified != registered || (!transferred && !copied)) ok = 0;
+    transfer_pipeline = nil;
+    transfer_queue = nil;
+#endif
     if (!ok) fprintf(stderr,"Metal Wayland render failed (EGL %#x)\n",egl_error());
     lx_metal_retire();
     return ok;

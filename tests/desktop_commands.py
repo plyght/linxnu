@@ -77,7 +77,7 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 commands = ("echo $BASH_VERSION", "niri --version", "python3.14 -ISB -c 'print(6*7)'",
                             "gawk 'NR==1' /etc/xdg/niri/config.kdl", "gawk 'NR==1' /etc/xdg/quickshell/shell.qml",
                             "echo 42", "echo 'workspace \"One\"'", "echo 'import Quickshell'",
-                            "test -d /tmp/quickshell/by-id && echo 42")
+                            "seq 42 42", "test -d /tmp/quickshell/by-id && echo 42")
                 for count, line in enumerate(commands, 1):
                     type_line(session.seat, line)
                     deadline = time.monotonic() + 42
@@ -90,7 +90,7 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                     require(len(lines) == count, f"Unexpected response for {line}")
                     print(f"PASS Linux keyboard command {line}", flush=True)
                 require(len({tuple(rows) for rows in lines[2:5]}) == 3 and lines[2:5] == lines[5:8]
-                        and lines[8] == lines[2],
+                        and lines[8] == lines[9] == lines[2],
                         "Rendered Python result or Linux configuration did not match")
                 send_input(session.seat, ((1, 103, 1), (1, 103, 0), (1, 28, 1), (1, 28, 0)))
                 deadline = time.monotonic() + 30

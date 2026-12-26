@@ -238,7 +238,10 @@ def dependency(elf, parent, name, catalog):
 
 def closure(program, root=ROOT, catalog=ELFS, programs=PROGRAMS):
     require(program in programs, "unapproved program")
-    entry = Path("usr/bin", program)
+    return resolve(Path("usr/bin", program), catalog, lambda path: load(root / path, catalog[path], root, catalog))
+
+
+def resolve(entry, catalog, read):
     objects = {}
     queue = [entry]
     size = 0
@@ -246,7 +249,7 @@ def closure(program, root=ROOT, catalog=ELFS, programs=PROGRAMS):
         if path in objects:
             continue
         require(path in catalog, "missing approved dependency " + str(path))
-        elf = load(root / path, catalog[path], root, catalog)
+        elf = read(path)
         if path == entry:
             require(elf.interp and elf.entry and not elf.soname, "invalid main executable")
             queue.append(Path("usr/lib", Path(elf.interp).name))

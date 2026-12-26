@@ -9,3 +9,14 @@ typedef long (*syscall_fn)(long, long *);
 typedef int (*exercise_fn)(linux_uname_fn, service_fn, syscall_fn);
 long linxnu_run(void *, unsigned long, void (*)(const char *,int),
                 unsigned long long (*)(void), exercise_fn);
+
+#ifdef LINXNU_ROOT
+struct volume_selection {
+    unsigned char id[16];
+    unsigned long parent, start, length;
+    unsigned int sector, kind;
+};
+#ifdef LINXNU_ATTACHED_TEST
+unsigned long linxnu_attachment(int, const struct volume_selection *);
+#endif
+#endif

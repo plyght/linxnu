@@ -26,7 +26,7 @@ def index_bytes():
         target = Path(tmp, "verified.elf")
         for path, digest in sorted(ELFS.items()):
             require(path.name not in index, "ambiguous desktop library name")
-            index[path.name] = plan.annotations(load(ROOT / path, digest, ROOT, ELFS), target)
+            index[path.name] = plan.annotations(load(ROOT / path, digest, ROOT, ELFS), target, embedded_data=True)
     encoded = (json.dumps(index, sort_keys=True, separators=(",", ":")) + "\n").encode()
     plan.distro.digest(encoded, INDEX, "desktop operand index")
     return encoded

@@ -23,6 +23,7 @@ build/lab.elf: $(OBJS) $(LKL)/lkl.o lab/layout.ld
 	$(LD) -T lab/layout.ld -Map=build/lab.map -o $@ $(OBJS) $(LKL)/lkl.o
 check: build/test-image | build
 	python3 -B tests/storage.py
+	python3 -B tests/attached.py
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/gate.c core/gate.c -o build/test-gate
 	./build/test-gate
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Icore tests/ramfs.c core/ramfs.c core/gate.c -o build/test-ramfs
@@ -60,6 +61,7 @@ build/kernel.s: build/payload.elf tools/macho.py build/probe.elf tests/hosted.py
 
 .PHONY: mac-check mac-display
 mac-check: | build
+	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST -fsyntax-only macos/attached.c macos/storage.c
 	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -DLINXNU_WINIT -DLINXNU_WINDOW -DWAYLAND_EGL -c macos/desktop.m -o build/desktop-window.o
@@ -177,6 +179,12 @@ DURABILITY_LKL ?= $(CURDIR)/vendor/linux-durability
 MAC_CC = xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror
 MAC_SH = macos/shell.c macos/address.c macos/ash_entry.S
 MAC_VOLUME = macos/storage.c core/partition.c lab/btrfs.c
+INSPECT = -DLINXNU_ROOT macos/inspect.c $(MAC_VOLUME)
+.PHONY: arm-inspect mac-inspect
+arm-inspect: build/ref-root.o
+	$(ARM_CC) $(INSPECT) build/ref-root.o -o build/ref-inspect
+mac-inspect:
+	$(MAC_CC) $(INSPECT) build/root.s -o build/inspect
 MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability
@@ -315,6 +323,15 @@ gpu-mac:
 
 THREADED_SH = -DLINXNU_THREADS -pthread macos/shell.c macos/address.c threads/runtime.c threads/entry.S
 BUNDLE_SH = $(ARCH_FLAGS) -DBUNDLE -DSESSION -DLINXNU_ROOT $(THREADED_SH) macos/process.c macos/vfs.c macos/exchange.c $(MAC_VOLUME)
+INSTALLED_IMAGE ?= build/desktop-roots/ext4.img
+INSTALLED_PROGRAMS ?=
+.PHONY: arm-installed mac-installed
+arm-installed: arm-inspect
+	python3 -B loader/installed.py --linux --prepare --runner "$(ARM_RUN)" --reader build/ref-inspect "$(INSTALLED_IMAGE)" $(INSTALLED_PROGRAMS) > build/ref-installed.log
+	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-installed.s build/ref-root.o $$(tail -1 build/ref-installed.log) -o build/ref-installed
+mac-installed: mac-inspect
+	python3 -B loader/installed.py --prepare "$(INSTALLED_IMAGE)" $(INSTALLED_PROGRAMS)
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/installed.s build/root.s -o build/installed
 .PHONY: arch-images mac-arch-root arm-arch-root
 arch-images: arch-packages
 	python3 -B loader/compose.py --images
@@ -473,11 +490,13 @@ mac-winit: mac-winit-plan build/keymap.xkb mac-weston-client
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/assets.s build/winit.s build/kernel.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/winit
 	python3 -B tests/winit.py metal build/winit build/weston-client
 	python3 -B tests/window.py metal build/winit
-.PHONY: arm-egl-session mac-egl-session
+.PHONY: arm-egl-session mac-egl-session mac-egl-transfer
 arm-egl-session: arm-winit arm-quickshell arm-weston-egl-client
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux --egl $(POND_TEST) $(WINIT_RUN) build/winit build/qs-client build/weston-egl-client
 mac-egl-session: mac-winit mac-quickshell mac-weston-egl-client
 	python3 -B tests/desktop_session.py metal --egl $(POND_TEST) build/winit build/qs-client build/weston-egl-client
+mac-egl-transfer: mac-winit mac-quickshell mac-weston-egl-client
+	python3 -B tests/metal_transfer.py $(POND_TEST) build/winit build/qs-client build/weston-egl-client
 .PHONY: arm-desktop-session mac-desktop-session arm-root-session mac-root-session
 arm-desktop-session: arm-winit arm-quickshell
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux $(POND_TEST) $(WINIT_RUN) build/winit build/qs-client build/weston-client
@@ -552,14 +571,19 @@ desktop-images: arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop $(POND_FILES) --images
 desktop-root-files: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop $(POND_FILES) --materialize
-mac-desktop-root: desktop-root-files
-	python3 -B loader/compose.py --desktop build/desktop-root.s
+mac-desktop-root: desktop-root-files mac-inspect
+	python3 -B loader/installed.py --desktop build/desktop-roots/ext4.img
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/desktop-root.s build/root.s -o build/desktop-root
 	python3 -B tests/desktop_root.py build/desktop-root
-arm-desktop-root: build/ref-root.o desktop-root-files
-	python3 -B loader/compose.py --desktop build/ref-desktop-root.s --linux > build/ref-desktop-root.log
+arm-desktop-root: build/ref-root.o desktop-root-files arm-inspect
+	python3 -B loader/installed.py --desktop --linux --runner "$(ARM_RUN)" --reader build/ref-inspect build/desktop-roots/ext4.img > build/ref-desktop-root.log
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
+
+.PHONY: mac-attached
+mac-attached: mac-desktop-root
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST macos/attached.c build/desktop-root.s build/root.s -framework CoreFoundation -framework IOKit -o build/attached-root
+	python3 -B tests/attached.py --run
 
 .PHONY: arm-persistence mac-persistence
 arm-persistence: arm-desktop-root build/ref-persistence.o

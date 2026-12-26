@@ -5,8 +5,8 @@ import tarfile
 from pathlib import Path
 
 from catalog import ROOT, ELFS, PROGRAMS, FILESYSTEM, PACKAGES, SHELL, PYTHON
-from elf import MAX_IMAGES, closure, file_digests, load, require
-from fetch import CACHE, checked
+from elf import MAX_IMAGES, NAME, closure, file_digests, load, require
+from fetch import CACHE, checked, members
 from plan import INDEX_PATH, INDEX, distro, emit
 from roots import BASE, BYTES, describe, make_image, materialize
 
@@ -17,6 +17,9 @@ PROGRAM_ORDER = ("bash",) + tuple(name for name in PROGRAMS if name != "bash")
 NAMES = {path.name: path for path in ELFS}
 FOLDER = Path("build/arch-roots")
 PROFILES = {"": (), "niri": ("niri",), "desktop": ("niri", "quickshell")}
+UTILITIES = ("basename", "cut", "date", "dirname", "env", "false", "head", "id", "mkdir", "printf",
+             "pwd", "readlink", "seq", "sort", "stat", "tail", "tee", "touch", "tr", "true", "uname",
+             "uniq", "wc", "whoami")
 
 
 def python_files():
@@ -49,6 +52,12 @@ def include_elf(files, path, data):
     member = tarfile.TarInfo(path.as_posix())
     member.mode = 0o755
     files[path] = member, data
+
+
+def utilities():
+    package, = (name for name in PACKAGES if name.startswith("core/coreutils-"))
+    raw = checked((CACHE / Path(package).name).read_bytes(), PACKAGES[package][0], package)
+    return members(raw, ["usr/bin/" + name for name in UTILITIES])
 
 
 def desktop_objects(profile):
@@ -104,6 +113,8 @@ def roots(create, profile="", source=None):
     if profile == "desktop":
         from root_ui import include
         include(files, BASE, source=source)
+        for name, data in utilities().items():
+            include_elf(files, Path(name), data)
     for kind in ("ext4", "btrfs-16"):
         size = BYTES
         if profile == "desktop":
@@ -117,7 +128,7 @@ def roots(create, profile="", source=None):
         print("Verified signed Arch files for", kind)
 
 
-def generate(path, linux, profile=""):
+def generate(path, linux, profile="", installed=None):
     require(len(NAMES) == len(ELFS), "duplicate catalog name")
     index = INDEX_PATH.read_bytes()
     distro.digest(index, INDEX, "Arch operand index")
@@ -138,6 +149,23 @@ def generate(path, linux, profile=""):
                 annotations[elf.name] = positions[elf.name]
         folder = Path("build", "objects-" + profile + "-root")
         folder.mkdir(exist_ok=True)
+    if installed:
+        import plan
+        files, additions = installed
+        for graph in additions:
+            for elf in graph:
+                source = files.paths[elf.name]
+                if elf.name in sources:
+                    require(sources[elf.name][1] == source, "ambiguous installed object")
+                    digest = ELFS.get(source) or desktop.ELFS.get(source)
+                    if digest:
+                        checked(elf.data, digest, elf.name)
+                else:
+                    sources[elf.name] = None, source
+                    annotations[elf.name] = plan.annotations(elf)
+            if graph[0].name not in PROGRAM_ORDER:
+                require(graph[0].name not in graphs, "duplicate desktop program")
+                graphs[graph[0].name] = graph
     objects = []
     ids = {}
     programs = []
@@ -148,16 +176,26 @@ def generate(path, linux, profile=""):
                 ids[elf.name] = len(objects)
                 args = elf, len(objects), linux, annotations[elf.name]
                 objects.append(desktop.DesktopImage(*args, folder) if profile else ThreadImage(*args))
-        layout = [ids[elf.name] for elf in graph]
-        require(layout[1] == 1 and len(objects) <= MAX_IMAGES, "unexpected interpreter or image count")
-        app = graph[0]
-        code = app.sections[".text"]
-        require(code[3] <= app.entry < code[3] + code[5], "entry outside .text")
-        programs.append([len(layout), app.entry, code[3], code[3] + code[5], *layout,
-                         *([0] * (MAX_IMAGES - len(layout)))])
-    modules = [(p, data) for p, (_, data) in python_files().items() if data]
+        programs.append(program_record(graph, ids))
+    modules = [(PROGRAM_ORDER.index("python3.14"), p, data) for p, (_, data) in python_files().items() if data]
+    files = [sources[obj.elf.name][1] for obj in objects]
+    write_bundle(path, linux, objects, programs, files, modules, bool(profile))
+
+
+def program_record(graph, ids):
+    layout = [ids[elf.name] for elf in graph]
+    require(layout[1] == 1 and len(ids) <= MAX_IMAGES, "unexpected interpreter or image count")
+    app = graph[0]
+    code = app.sections[".text"]
+    require(code[3] <= app.entry < code[3] + code[5], "entry outside .text")
+    return [len(layout), app.entry, code[3], code[3] + code[5], *layout,
+            *([0] * (MAX_IMAGES - len(layout)))]
+
+
+def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False):
+    require(len(files) == len(objects) and 0 < len(programs) <= MAX_IMAGES, "invalid program table")
     with path.open("w") as target:
-        emit(objects, linux, target, adjacent=bool(profile))
+        emit(objects, linux, target, adjacent=adjacent)
         print(".p2align 3\n.globl _bundle_count\n_bundle_count:\n.quad", len(programs), file=target)
         print(".globl _bundle_programs\n_bundle_programs:", file=target)
         for record in programs:
@@ -165,18 +203,21 @@ def generate(path, linux, profile=""):
         print(".globl _bundle_files\n_bundle_files:", file=target)
         hashes = bytearray()
         verified = 0
-        for obj in objects:
-            name = "/" + sources[obj.elf.name][1].as_posix()
-            require(len(name) < 80, "path too long")
+        for obj, source in zip(objects, files):
+            name = "/" + source.as_posix()
+            require(len(name) < 80 and all(NAME.fullmatch(part) for part in source.parts),
+                    "invalid program path")
             print(f'.quad {len(hashes)},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
             hashes.extend(file_digests(obj.elf.data))
             verified += len(obj.elf.data)
         print(".globl _bundle_extra_count\n_bundle_extra_count:\n.quad", len(modules), file=target)
         print(".globl _bundle_extras\n_bundle_extras:", file=target)
-        for p, data in modules:
+        for ordinal, p, data in modules:
             name = "/" + p.as_posix()
-            require(len(name) < 80, "path too long")
-            print(".quad", PROGRAM_ORDER.index("python3.14"), file=target)
+            require(len(name) < 80 and all(NAME.fullmatch(part.lstrip("_")) and
+                                          not part.startswith(".") for part in p.parts),
+                    "invalid module path")
+            print(".quad", ordinal, file=target)
             print(f'.quad {len(hashes)},{len(data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
             hashes.extend(file_digests(data))
             verified += len(data)

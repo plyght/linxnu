@@ -13,6 +13,10 @@
 
 typedef unsigned long word;
 
+#if defined(LINXNU_ATTACHED_TEST) && (!defined(__APPLE__) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST))
+#error Incompatible attached image test mode
+#endif
+
 extern long linxnu_volume(void *, word, void (*)(const char *, int), unsigned long long (*)(void),
                           const struct volume_source *, enum volume_format, exercise_fn)
                           __asm__("_linxnu_volume");
@@ -23,6 +27,11 @@ struct file {
     word size;
     word count;
     word transferred;
+#ifdef LINXNU_ATTACHED_TEST
+    struct volume_selection target;
+    int slice, failed;
+    word serial, verified;
+#endif
 #ifdef LINXNU_WRITE_TEST
     const struct stat *original;
     word writes;
@@ -73,14 +82,40 @@ static int sync_file(void *context) {
 }
 #endif
 
+static int read_exact(int fd, word pos, void *dst, word n) {
+    ssize_t rc;
+    do {
+        rc = pread(fd, dst, n, (off_t)pos);
+    } while (rc < 0 && errno == EINTR);
+    return rc < 0 || (word)rc != n ? -1 : 0;
+}
+
+#ifdef LINXNU_ATTACHED_TEST
+static int slice_read(struct file *file, word pos, unsigned char *dst, word n) {
+    unsigned char expected[4096];
+    if (file->failed || read_exact(file->slice, pos, dst, n)) return -1;
+    for (word i = 0; i < n; i += sizeof expected) {
+        word bytes = n - i > sizeof expected ? sizeof expected : n - i;
+        if (read_exact(file->fd, file->offset + pos + i, expected, bytes) ||
+            memcmp(dst + i, expected, bytes)) return -1;
+    }
+    file->verified++;
+    return 0;
+}
+#endif
+
 static int read_at(void *context, word pos, void *dst, word n) {
     struct file *file = context;
     if (!n || pos > file->size || n > file->size - pos || n > 16384) return -1;
-    ssize_t rc;
-    do {
-        rc = pread(file->fd, dst, n, (off_t)(file->offset + pos));
-    } while (rc < 0 && errno == EINTR);
-    if (rc < 0 || (word)rc != n) return -1;
+#ifdef LINXNU_ATTACHED_TEST
+    if (file->serial) {
+        if (slice_read(file, pos, dst, n)) {
+            file->failed = 1;
+            return -1;
+        }
+    } else
+#endif
+    if (read_exact(file->fd, file->offset + pos, dst, n)) return -1;
     file->count++;
     file->transferred += n;
     return 0;
@@ -118,13 +153,7 @@ static enum volume_format detect(struct file *file) {
 }
 
 #ifdef LINXNU_ROOT
-struct selection {
-    unsigned char id[16];
-    word parent, start, length;
-    unsigned int sector, kind;
-};
-
-static int read_selection(const char *number, struct selection *record) {
+static int read_selection(const char *number, struct volume_selection *record) {
     _Static_assert(sizeof *record == 48, "Unexpected partition selection layout");
     if (!*number || *number == '0' || strspn(number, "0123456789") != strlen(number)) return 0;
     errno = 0;
@@ -152,17 +181,29 @@ static int read_selection(const char *number, struct selection *record) {
 
 static int select_volume(struct file *file) {
     const char *table = getenv("LINXNU_SAMPLE_GPT");
+#ifdef LINXNU_ATTACHED_TEST
+    static const char prefix[] = "attached-v1:";
+    if (!table || strncmp(table, prefix, sizeof prefix - 1)) return 0;
+    const char *number = table + sizeof prefix - 1;
+    size_t digits = strspn(number, "0123456789");
+    if (!digits || *number == '0' || number[digits] != ':') return 0;
+    errno = 0;
+    long fd = strtol(number, NULL, 10);
+    if (errno || fd < 3 || fd > INT_MAX || fd == file->fd ||
+        !read_selection(number + digits + 1, &file->target) || file->target.parent != file->size) return 0;
+    file->slice = (int)fd;
+    unsigned int sector = file->target.sector;
+    const unsigned char *id = file->target.id;
+#else
     if (!table) return 1;
     unsigned int sector = !strcmp(table, "4096") ? 4096 : !strcmp(table, "512") ? 512 : 0;
     const unsigned char fixture_id[] = {
         0x81,0x34,0x5d,0x6c,0xab,0x21,0xcf,0x48,0x8f,0x03,0x00,0x45,0x9b,0x6a,0x63,0x4b
     };
-    struct volume_source disk = {.read = read_at, .context = file, .length = file->size};
-    struct volume_range area;
     const unsigned char *id = fixture_id;
 #ifdef LINXNU_ROOT
     static const char prefix[] = "selection-v1:";
-    struct selection record;
+    struct volume_selection record;
     int selected = !strncmp(table, prefix, sizeof prefix - 1);
     if (selected) {
         if (!read_selection(table + sizeof prefix - 1, &record) || record.parent != file->size) return 0;
@@ -170,11 +211,21 @@ static int select_volume(struct file *file) {
         id = record.id;
     }
 #endif
+#endif
+    struct volume_source disk = {.read = read_at, .context = file, .length = file->size};
+    struct volume_range area;
     if (!linux_partition(&disk, sector, id, &area)) return 0;
 #ifdef LINXNU_ROOT
     if (area.start > file->size || area.length > file->size - area.start) return 0;
+#ifdef LINXNU_ATTACHED_TEST
+    if (area.start != file->target.start || area.length != file->target.length ||
+        area.kind != file->target.kind) return 0;
+    file->serial = linxnu_attachment(file->slice, &file->target);
+    if (!file->serial) return 0;
+#else
     if (selected && (area.start != record.start || area.length != record.length ||
                      area.kind != record.kind)) return 0;
+#endif
 #endif
     file->offset = area.start;
     file->size = area.length;
@@ -237,11 +288,19 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
         result = -1;
 #endif
     if (mode == O_RDONLY && !same_file(&info, file.fd)) result = -1;
+#ifdef LINXNU_ATTACHED_TEST
+    if (file.failed || !file.verified || !file.serial ||
+        file.serial != linxnu_attachment(file.slice, &file.target)) result = -1;
+    if (file.slice && close(file.slice)) result = -1;
+#endif
 #ifndef LINXNU_ROOT
     if (flock(file.fd, LOCK_UN)) result = -1;
 #endif
     if (close(file.fd)) result = -1;
     if (result > 0) {
+#ifdef LINXNU_ATTACHED_TEST
+        fprintf(stderr, "PASS read-only attached image, %lu verified partition reads\n", file.verified);
+#endif
 #ifdef LINXNU_WRITE_TEST
         fprintf(stderr, "PASS %s %s, %lu writes, %lu syncs\n",
                 format == VOLUME_EXT4 ? "ext4" : "btrfs", action, file.writes, file.synced);

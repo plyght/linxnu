@@ -1,0 +1,135 @@
+#include "port.h"
+#include "../core/volume.h"
+#if !defined(__APPLE__) || !defined(LINXNU_ATTACHED_TEST) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST)
+#error The attached image verifier requires the macOS read-only root test
+#endif
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/disk.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/param.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <uuid/uuid.h>
+
+static int attachment_check(int ok, const char *stage) {
+    if (!ok) fprintf(stderr, "Attachment rejected at %s\n", stage);
+    return ok;
+}
+
+static int number(CFDictionaryRef props, CFStringRef key, uint64_t expected) {
+    CFNumberRef n = CFDictionaryGetValue(props, key);
+    int64_t value;
+    return n && CFGetTypeID(n) == CFNumberGetTypeID() && !CFNumberIsFloatType(n) &&
+           CFNumberGetValue(n, kCFNumberSInt64Type, &value) && value >= 0 && (uint64_t)value == expected;
+}
+
+static int text(CFDictionaryRef props, CFStringRef key, const char *expected) {
+    CFStringRef s = CFDictionaryGetValue(props, key);
+    char value[128];
+    return s && CFGetTypeID(s) == CFStringGetTypeID() &&
+           CFStringGetCString(s, value, sizeof value, kCFStringEncodingASCII) &&
+           CFStringGetLength(s) == (CFIndex)strlen(value) && !strcasecmp(value, expected);
+}
+
+static int test_image(io_registry_entry_t disk) {
+    IOOptionBits flags = kIORegistryIterateRecursively | kIORegistryIterateParents;
+    CFDictionaryRef protocol = IORegistryEntrySearchCFProperty(disk, kIOServicePlane,
+                                CFSTR("Protocol Characteristics"), NULL, flags);
+    CFTypeRef marker = IORegistryEntrySearchCFProperty(disk, kIOServicePlane,
+                        CFSTR("linxnu-image-test"), NULL, flags);
+    int ok = attachment_check(protocol && CFGetTypeID(protocol) == CFDictionaryGetTypeID() &&
+                   text(protocol, CFSTR("Physical Interconnect"), "Virtual Interface"), "protocol") &&
+             attachment_check(marker && CFEqual(marker, CFSTR("readonly")), "marker");
+    if (marker) CFRelease(marker);
+    if (protocol) CFRelease(protocol);
+    return ok;
+}
+
+static int unmounted(const char *parent) {
+    struct statfs *mounts = NULL;
+    int count = getmntinfo(&mounts, MNT_NOWAIT);
+    if (count <= 0 || !mounts) return 0;
+    size_t n = strlen(parent);
+    for (int i = 0; i < count; i++) {
+        const char *name = mounts[i].f_mntfromname;
+        if (!strncmp(name, "/dev/", 5)) name += 5;
+        if (*name == 'r') name++;
+        if (!strncmp(name, parent, n) && (!name[n] || name[n] == 's')) return 0;
+    }
+    return 1;
+}
+
+static int matches(CFDictionaryRef part, CFDictionaryRef disk, dev_t device,
+                   const char *name, const char *parent, const struct volume_selection *target) {
+    static const unsigned char order[] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+    uuid_t uuid;
+    uuid_string_t value;
+    for (unsigned int i = 0; i < sizeof uuid; i++) uuid[i] = target->id[order[i]];
+    uuid_unparse(uuid, value);
+    const char *kind = target->kind == PARTITION_DATA ? "0FC63DAF-8483-4772-8E79-3D69D8477DE4" :
+                       target->kind == PARTITION_ARM64_ROOT ? "B921B045-1DF0-41C3-AF44-4C6F280D3FAE" : NULL;
+    return kind && text(part, CFSTR("BSD Name"), name) && text(disk, CFSTR("BSD Name"), parent) &&
+           number(part, CFSTR("BSD Major"), major(device)) &&
+           number(part, CFSTR("BSD Minor"), minor(device)) &&
+           CFDictionaryGetValue(part, CFSTR("Whole")) == kCFBooleanFalse &&
+           CFDictionaryGetValue(disk, CFSTR("Whole")) == kCFBooleanTrue &&
+           CFDictionaryGetValue(part, CFSTR("Writable")) == kCFBooleanFalse &&
+           CFDictionaryGetValue(disk, CFSTR("Writable")) == kCFBooleanFalse &&
+           CFDictionaryGetValue(part, CFSTR("Leaf")) == kCFBooleanTrue &&
+           text(part, CFSTR("Content Hint"), kind) && text(part, CFSTR("UUID"), value) &&
+           number(part, CFSTR("Preferred Block Size"), target->sector) &&
+           number(disk, CFSTR("Preferred Block Size"), target->sector) &&
+           number(disk, CFSTR("Size"), target->parent) &&
+           number(part, CFSTR("Base"), target->start) && number(part, CFSTR("Size"), target->length);
+}
+
+unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
+    struct stat st, node;
+    int flags = fcntl(fd, F_GETFL);
+    char path[MAXPATHLEN], parent[32];
+    if (!geteuid() || flags < 0 || (flags & (O_ACCMODE | O_APPEND | O_EVTONLY)) != O_RDONLY ||
+        fstat(fd, &st) || !S_ISBLK(st.st_mode) || fcntl(fd, F_GETPATH, path) ||
+        strncmp(path, "/dev/disk", 9) || path[9] == '0' ||
+        lstat(path, &node) || !S_ISBLK(node.st_mode) || node.st_rdev != st.st_rdev ||
+        node.st_ino != st.st_ino || node.st_dev != st.st_dev) return 0;
+    const char *name = path + 5;
+    size_t n = 4 + strspn(name + 4, "0123456789");
+    if (n == 4 || n >= sizeof parent || name[n] != 's' || name[n + 1] < '1' || name[n + 1] > '9' ||
+        name[n + 1 + strspn(name + n + 1, "0123456789")]) return 0;
+    memcpy(parent, name, n);
+    parent[n] = 0;
+    CFMutableDictionaryRef match = IOBSDNameMatching(kIOMainPortDefault, 0, name);
+    if (!match) return 0;
+    io_service_t part = IOServiceGetMatchingService(kIOMainPortDefault, match);
+    if (!part) return 0;
+    io_registry_entry_t scheme = IO_OBJECT_NULL, disk = IO_OBJECT_NULL;
+    CFMutableDictionaryRef child = NULL, whole = NULL;
+    uint64_t blocks = 0, serial = 0;
+    uint32_t sector = 0, writable = 1;
+    int ok = attachment_check(IOObjectConformsTo(part, "IOMedia") &&
+                   !IORegistryEntryGetParentEntry(part, kIOServicePlane, &scheme) &&
+                   IOObjectConformsTo(scheme, "IOGUIDPartitionScheme") &&
+                   !IORegistryEntryGetParentEntry(scheme, kIOServicePlane, &disk) &&
+                   IOObjectConformsTo(disk, "IOMedia"), "ancestry") && test_image(disk) &&
+             attachment_check(!IORegistryEntryCreateCFProperties(part, &child, NULL, 0) && child &&
+                   !IORegistryEntryCreateCFProperties(disk, &whole, NULL, 0) && whole &&
+                   matches(child, whole, st.st_rdev, name, parent, target), "metadata") &&
+             attachment_check(unmounted(parent), "mounts") &&
+             attachment_check(!ioctl(fd, DKIOCGETBLOCKSIZE, &sector) && sector && sector == target->sector &&
+                   !ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) && blocks == target->length / sector &&
+                   !ioctl(fd, DKIOCISWRITABLE, &writable) && !writable, "geometry") &&
+             attachment_check(!IORegistryEntryGetRegistryEntryID(part, &serial), "identity");
+    if (whole) CFRelease(whole);
+    if (child) CFRelease(child);
+    if (disk) IOObjectRelease(disk);
+    if (scheme) IOObjectRelease(scheme);
+    IOObjectRelease(part);
+    return ok ? (unsigned long)serial : 0;
+}

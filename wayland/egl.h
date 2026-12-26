@@ -18,6 +18,10 @@ const uint32_t *lx_egl_capture(uint32_t);
 
 #ifdef __APPLE__
 int lx_metal_start(void);
+#ifdef LINXNU_WESTON_CLIENT
+void lx_metal_register(void *, int, size_t);
+void lx_metal_unregister(void *);
+#endif
 #ifdef LINXNU_WINIT
 int lx_metal_capture(uint32_t, uint32_t, uint32_t);
 #endif

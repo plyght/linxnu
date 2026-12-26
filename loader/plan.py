@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -17,45 +18,78 @@ INDEX = "e2356d16869fa91a16e9b026e52289f62ba263fb8a3c6a6f35aa27b820777f31"
 INDEX_PATH = Path("build/arch-index.json")
 
 
-def annotations(elf, path):
-    path.write_bytes(elf.data)
-    command = ["aarch64-linux-gnu-objdump", "-dz", "-M", "no-aliases", str(path)]
+def llvm_objdump():
+    if sys.platform == "darwin":
+        return ["xcrun", "llvm-objdump"]
+    tool = shutil.which("llvm-objdump")
+    return [tool] if tool else []
+
+
+def annotations(elf, path=None, *, embedded_data=False):
+    gnu = shutil.which("aarch64-linux-gnu-objdump")
+    llvm = llvm_objdump()
+    if llvm and (path is None or not gnu):
+        command = [*llvm, "-dz", "-M", "no-aliases", "-"]
+        source = subprocess.PIPE
+    else:
+        require(gnu, "Need llvm-objdump or aarch64-linux-gnu-objdump")
+        if path is None:
+            with tempfile.TemporaryDirectory() as work:
+                return annotations(elf, Path(work, "verified.elf"), embedded_data=embedded_data)
+        path.write_bytes(elf.data)
+        command = [gnu, "-dz", "-M", "no-aliases", str(path)]
+        source = None
+    with subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE) as proc:
+        if proc.stdin is not None:
+            with proc.stdin:
+                proc.stdin.write(elf.data)
+        result = read_annotations(elf, proc.stdout, embedded_data=embedded_data)
+        require(proc.wait() == 0, "disassembly failed")
+        return result
+
+
+def read_annotations(elf, lines, *, embedded_data=False):
     sections = {r[3]: (r[4] - r[3], r[3] + r[5]) for r in elf.sections.values() if r[2] & 4 and r[5]}
     count = sum(r[5] for r in elf.sections.values() if r[2] & 4)
     shadow = []
     calls = tls = words = 0
     cursor = end = shift = 0
-    pattern = re.compile(rb"^\s*([0-9a-f]+):\s+([0-9a-f]{8})\s+(.*)$")
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
-        for line in proc.stdout:
-            item = pattern.match(line)
-            if not item:
-                continue
-            pc, op = int(item[1], 16), int(item[2], 16)
-            if cursor == end:
-                require(pc in sections, "unknown disassembly section")
-                cursor = pc
-                shift, end = sections.pop(pc)
-            require(cursor == pc and struct.unpack_from("<I", elf.data, pc + shift)[0] == op,
-                    "disassembler mismatch")
-            cursor += 4
-            words += 1
-            if b"x18" not in line and b"w18" not in line and b"tpidr_el0" not in line and b"svc" not in line:
-                continue
-            asm = item[3].split(b"//", 1)[0].split(b" <", 1)[0].strip().decode("ascii")
-            refs = re.findall(r"\b[wx]18\b", asm)
-            if refs:
-                fields = [n for n in distro.register_fields(op) if (op >> n) & 31 == 18]
-                stack = distro.uses_stack(op)
-                require(len(fields) == len(refs) and ("sp" in asm) == stack and
-                        (op & 0xfe000000 != 0xd6000000 or op == 0xd63f0240),
-                        "unsupported platform register operation " + asm)
-                shadow.append(pc)
-            if "tpidr_el0" in asm:
-                tls += 1
-            if asm.startswith("svc"):
-                calls += 1
-        require(proc.wait() == 0, "disassembly failed")
+    pattern = re.compile(rb"^\s*([0-9a-f]+):\s+([0-9a-f]{8}|(?:[0-9a-f]{2}\s+){3}[0-9a-f]{2})\s+(.*)$")
+    for line in lines:
+        item = pattern.match(line)
+        if not item:
+            continue
+        pc = int(item[1], 16)
+        raw = item[2]
+        op = int(raw, 16) if len(raw) == 8 else int.from_bytes(bytes.fromhex(raw.decode("ascii")), "little")
+        if cursor == end:
+            require(pc in sections, "unknown disassembly section")
+            cursor = pc
+            shift, end = sections.pop(pc)
+        require(cursor == pc and struct.unpack_from("<I", elf.data, pc + shift)[0] == op,
+                "disassembler mismatch")
+        cursor += 4
+        words += 1
+        instruction = item[3].lower()
+        require(embedded_data or not instruction.startswith((b"<unknown>", b".inst", b".word")),
+                "unknown disassembled instruction")
+        call = op & 0xffe0001f == 0xd4000001
+        thread = op & ~31 in (0xd53bd040, 0xd51bd040)
+        if (not call and not thread and b"x18" not in instruction and b"w18" not in instruction and
+                b"tpidr_el0" not in instruction and b"svc" not in instruction):
+            continue
+        asm = instruction.split(b"//", 1)[0].split(b" <", 1)[0].strip().decode("ascii")
+        require(call == asm.startswith("svc") and thread == ("tpidr_el0" in asm), "disassembly operand mismatch")
+        refs = re.findall(r"\b[wx]18\b", asm)
+        if refs:
+            fields = [n for n in distro.register_fields(op) if (op >> n) & 31 == 18]
+            stack = distro.uses_stack(op)
+            require(len(fields) == len(refs) and ("sp" in asm) == stack and
+                    (op & 0xfe000000 != 0xd6000000 or op == 0xd63f0240),
+                    "unsupported platform register operation " + asm)
+            shadow.append(pc)
+        tls += thread
+        calls += call
     require(not sections and cursor == end and words * 4 == count, "incomplete disassembly")
     return sorted(shadow), calls, tls
 

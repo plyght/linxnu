@@ -35,7 +35,7 @@ def blocked(command, work, image, action="write", gpt=False):
         fds = []
         for _ in range(3):
             client, server = socket.socketpair()
-            client.close()
+            channels.enter_context(client)
             fds.append(channels.enter_context(server).fileno())
         env = root_env(image)
         if action:
@@ -48,13 +48,16 @@ def blocked(command, work, image, action="write", gpt=False):
                                 pass_fds=[image.fileno(), *fds], env=env, timeout=30,
                                 input=b"", capture_output=True, cwd=work)
         if result.returncode != 125 or result.stdout or b"PASS " in result.stderr:
-            raise ValueError("Unsafe filesystem descriptor accepted")
+            raise ValueError(f"Expected storage refusal 125, got {result.returncode}, "
+                             f"stdout bytes={len(result.stdout)}, success marker={b'PASS ' in result.stderr}")
 
 
 def guard(writer, reader, work, image, check):
-    blocked(writer, work, image)
-    os.unlink(image.name)
     before = digest(check.fileno())
+    blocked(writer, work, image)
+    if before != digest(check.fileno()):
+        raise ValueError("Rejected linked image was modified")
+    os.unlink(image.name)
     blocked(writer, work, check)
     blocked(writer, work, image, None)
     blocked(writer, work, image, "verify")

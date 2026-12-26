@@ -105,7 +105,7 @@ class SharedRoot(NamedTuple):
 
 
 @contextlib.contextmanager
-def shared_root(command, image, cwd, errors, selection=None):
+def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None):
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
         channels = []
         fds = []
@@ -124,7 +124,15 @@ def shared_root(command, image, cwd, errors, selection=None):
                 if pipe.write(payload) != len(payload):
                     raise OSError("Short Linux image selection")
             fds.append(selection_fd)
-        with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=root_env(image, selection_fd),
+        env = root_env(image, selection_fd)
+        if attached_fd is not None:
+            if (selection_fd is None or type(attached_fd) is not int or attached_fd < 3 or
+                    not stat.S_ISBLK(os.fstat(attached_fd).st_mode) or
+                    fcntl.fcntl(attached_fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
+                raise ValueError("Invalid read-only test partition")
+            env["LINXNU_SAMPLE_GPT"] = f"attached-v1:{attached_fd}:{selection_fd}"
+            fds.append(attached_fd)
+        with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
             services.close()
             try:

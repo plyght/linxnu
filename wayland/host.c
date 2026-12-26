@@ -733,13 +733,20 @@ int lx_frame_pool(size_t bytes, void **mapping) {
 #ifdef LINXNU_WESTON_CLIENT
     struct backing *file = files+APP_FILES;
     while (file < files+FILES && file->used) ++file;
-    if (file == files+FILES || !request_pool(file,(uint32_t)bytes,0)) return -1;
+    uint32_t reserve = 0;
+#ifdef __APPLE__
+    reserve = (uint32_t)((bytes+PAGE-1)&~(size_t)(PAGE-1));
+#endif
+    if (file == files+FILES || !request_pool(file,(uint32_t)bytes,reserve)) return -1;
 #else
     struct backing *file = files+FILES-1;
     if (file->used || file->mapping || ftruncate(file->fd,bytes)) return -1;
 #endif
     void *p = mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,file->fd,0);
     if (p == MAP_FAILED) return -1;
+#if defined(__APPLE__) && defined(LINXNU_WESTON_CLIENT)
+    lx_metal_register(p,file->fd,file->capacity);
+#endif
     file->used = 1;
     file->sealed = 3;
     file->size = file->mapped = bytes;
@@ -755,7 +762,11 @@ int lx_release_pool(int fd) {
 #else
     if (file != files+FILES-1) return -1;
 #endif
-    if (!file->mapping || munmap(file->mapping,file->mapped)) return -1;
+    if (!file->mapping) return -1;
+#if defined(__APPLE__) && defined(LINXNU_WESTON_CLIENT)
+    lx_metal_unregister(file->mapping);
+#endif
+    if (munmap(file->mapping,file->mapped)) return -1;
     handles[fd-HANDLE] = NULL;
     file->mapping = NULL;
     file->used = 0;

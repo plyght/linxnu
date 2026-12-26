@@ -1,0 +1,141 @@
+import argparse
+import contextlib
+import shlex
+import socket
+import struct
+import tempfile
+from pathlib import Path
+
+from compose import ThreadImage, UTILITIES, generate, program_record, write_bundle
+from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, require, resolve
+from plan import annotations
+from session import launch, root_env, root_image
+
+
+def receive(sock, size):
+    data = bytearray(size)
+    view = memoryview(data)
+    while view:
+        count = sock.recv_into(view)
+        require(count > 0, "Linux image reader disconnected")
+        view = view[count:]
+    return bytes(data)
+
+
+class Files:
+    def __init__(self, sock):
+        self.sock = sock
+        self.images = {}
+        self.paths = {}
+        self.bytes = 0
+
+    def read(self, path):
+        require(path.parts and not path.is_absolute() and all(NAME.fullmatch(p) for p in path.parts),
+                "invalid Linux image path")
+        name = ("/" + path.as_posix()).encode("ascii")
+        require(len(name) < 80, "Linux image path too long")
+        self.sock.sendall(struct.pack("<H", len(name)) + name)
+        size, = struct.unpack("<q", receive(self.sock, 8))
+        if size == -2:
+            return None
+        require(64 <= size <= MAX_FILE, "unexpected file type, mode or size")
+        return receive(self.sock, size)
+
+    def __contains__(self, path):
+        if path not in self.images:
+            data = self.read(path)
+            image = None
+            if data is not None:
+                require(path.name not in self.paths, "ambiguous installed library")
+                require(len(self.paths) < MAX_IMAGES, "too many installed objects")
+                image = Elf(path.name, data)
+                self.bytes += len(data)
+                require(self.bytes <= MAX_PLAN, "installed objects too large")
+                self.paths[path.name] = path
+            self.images[path] = image
+        return self.images[path] is not None
+
+    def programs(self, names):
+        require(len(set(names)) == len(names) and 0 < len(names) <= MAX_IMAGES,
+                "empty or duplicate program list")
+        require(all(NAME.fullmatch(name) for name in names), "expected program basenames")
+        graphs = []
+        for name in names:
+            graph = resolve(Path("usr/bin", name), self, self.images.__getitem__)
+            if not graphs:
+                require(self.read(Path("bin/sh")) == graph[0].data, "first program must match /bin/sh")
+                interp = Path(graph[0].interp[1:])
+                if self.paths[graph[1].name] != interp:
+                    require(self.read(interp) == graph[1].data, "interpreter paths disagree")
+            else:
+                require(graph[1] is graphs[0][1] and graph[0].interp == graphs[0][0].interp,
+                        "incompatible installed interpreters")
+            graphs.append(graph)
+        return graphs
+
+
+@contextlib.contextmanager
+def mounted(command, image):
+    client, server = socket.socketpair()
+    with client, server, tempfile.TemporaryFile() as errors, launch(
+            command, stdin=server, stdout=server, stderr=errors,
+            pass_fds=(image.fileno(),), env=root_env(image)) as process:
+        server.close()
+        client.settimeout(45)
+        try:
+            yield Files(client)
+        finally:
+            try:
+                client.sendall(b"\0\0")
+                client.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            client.close()
+            code = process.wait(timeout=30)
+        errors.seek(0)
+        require(code == 0 and errors.read(16384).count(b" unmounted, ") == 1,
+                "Linux image inspection failed to unmount cleanly")
+
+
+def prepare(files, graphs, path, linux):
+    objects, programs, sources = [], [], []
+    ids = {}
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        for graph in graphs:
+            for elf in graph:
+                if elf.name not in ids:
+                    ids[elf.name] = len(objects)
+                    positions = annotations(elf)
+                    objects.append(ThreadImage(elf, len(objects), linux, positions))
+                    sources.append(files.paths[elf.name])
+            programs.append(program_record(graph, ids))
+        target = Path(work) / "installed.s"
+        write_bundle(target, linux, objects, programs, sources)
+        target.replace(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Inspect ARM64 executables on a trusted read-only Linux image")
+    parser.add_argument("image", type=Path)
+    parser.add_argument("programs", nargs="*", default=["bash", "cat", *UTILITIES])
+    parser.add_argument("--reader", type=Path, default=Path("build/inspect"))
+    parser.add_argument("--runner", default="")
+    parser.add_argument("--linux", action="store_true")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--prepare", action="store_true")
+    actions.add_argument("--desktop", action="store_true")
+    args = parser.parse_args()
+    command = [*shlex.split(args.runner), args.reader.resolve()]
+    with root_image(args.image) as image, mounted(command, image) as files:
+        graphs = files.programs(args.programs)
+    print(f"Resolved {len(graphs)} commands, {len(files.paths)} distinct objects and {files.bytes} bytes")
+    if args.prepare:
+        output = Path("build/ref-installed.s" if args.linux else "build/installed.s")
+        prepare(files, graphs, output, args.linux)
+    elif args.desktop:
+        output = Path("build/ref-desktop-root.s" if args.linux else "build/desktop-root.s")
+        generate(output, args.linux, "desktop", (files, graphs))
+
+
+if __name__ == "__main__":
+    main()
