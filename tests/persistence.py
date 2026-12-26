@@ -94,7 +94,7 @@ def check_owner(peer, path, mode=None):
 
 
 def check_mounts(peer, writing):
-    for path, readonly in ((b"/", True), (b"/usr/bin", True), (b"/etc", True), (b"/tmp", False),
+    for path, readonly in ((b"/", True), (b"/usr/bin", True), (b"/etc", True), (b"/tmp", False), (b"/home", True),
                            (HOME, not writing)):
         call(peer, 56, CWD, 0o40000, body=path + b"\0")
         flags, = struct.unpack_from("<Q", call(peer, 44), 80)
@@ -103,7 +103,7 @@ def check_mounts(peer, writing):
             raise ValueError(f"Unexpected Linux mount mode at {path!r}")
 
 
-def session(service, bash, work, image, writing, *, desktop_saved=False):
+def session(service, bash, work, image, writing, *, desktop_saved=False, split=False):
     with tempfile.TemporaryFile() as errors:
         try:
             with shared_root(service, image, work, errors, user="linxnu") as root:
@@ -113,6 +113,12 @@ def session(service, bash, work, image, writing, *, desktop_saved=False):
                     raise ValueError("Unexpected Linux session owner")
                 check_mounts(root.compositor, writing)
                 check_owner(root.panel, HOME + b"\0", 0o40700)
+                if split:
+                    original = b"existing home document\n"
+                    call(root.compositor, 56, CWD, 0, 0, HOME + b"/installed-note\0")
+                    if call(root.compositor, 63, 0, 256, expected=len(original)) != original:
+                        raise ValueError("Missing document on the installed home subvolume")
+                    call(root.compositor, 57)
                 if writing:
                     with fork_connection(root.shell) as link, command_terminal(
                             bash, root._replace(shell=link), work, errors) as (pty, process):
@@ -190,10 +196,15 @@ def check_documents(kind, fd, graphical):
                 raise ValueError(f"debugfs could not verify {name}")
     else:
         with tempfile.TemporaryDirectory() as target:
-            pattern = "^/(|@(|/home(|/linxnu(|/(" + "|".join(expected) + ")))))$"
+            split = kind == "btrfs-split"
+            if split:
+                expected["installed-note"] = b"existing home document\n"
+            names = "|".join(expected)
+            pattern = ("^/(|home(|/linxnu(|/(" + names + "))))$" if split else
+                       "^/(|@(|/home(|/linxnu(|/(" + names + ")))))$")
             subprocess.run(["btrfs", "restore", "--path-regex", pattern, source, target],
                            pass_fds=(fd,), check=True, timeout=60)
-            home = Path(target, "@", "home", "linxnu")
+            home = Path(target, "" if split else "@", "home", "linxnu")
             if {path.name: path.read_bytes() for path in home.iterdir()} != expected:
                 raise ValueError("btrfs restore could not verify saved documents")
     print(f"PASS Linux filesystem tools read {len(expected)} saved documents directly from {kind}", flush=True)
@@ -211,7 +222,7 @@ def test(kind, writer, reader, *desktop):
             os.fsync(image.fileno())
             guard(writer, reader, work, image, check)
             service = ["/usr/bin/env", "LINXNU_DURABILITY=write", *writer]
-            session(service, reader, work, image, True)
+            session(service, reader, work, image, True, split=kind == "btrfs-split")
             if desktop:
                 save_desktop(work, image, service, reader, *desktop)
             image.close()
@@ -220,7 +231,7 @@ def test(kind, writer, reader, *desktop):
                 raise ValueError("No change after a successful write")
             check_filesystem(kind.split("-")[0], check.fileno())
             check_documents(kind, check.fileno(), bool(desktop))
-            session(reader, reader, work, check, False, desktop_saved=bool(desktop))
+            session(reader, reader, work, check, False, desktop_saved=bool(desktop), split=kind == "btrfs-split")
             if digest(check.fileno()) != changed or os.listdir(work) or digest(original.fileno()) != initial:
                 raise ValueError("Unexpected change to the fixture, host directory or read-only volume")
         print(f"PASS {kind} user documents, ownership and permissions verified after read-only remount", flush=True)
@@ -233,5 +244,5 @@ if __name__ == "__main__":
     if len(args) < count:
         raise SystemExit("Expected writer and reader with optional Niri, Quickshell and dbus-daemon")
     commands = [[*args[:-count], Path(binary).resolve()] for binary in args[-count:]]
-    for variant in ("ext4", "btrfs-16"):
+    for variant in ("ext4", "btrfs-16", "btrfs-split"):
         test(variant, *commands)

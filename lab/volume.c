@@ -177,6 +177,9 @@ static int mount_volume(enum volume_format format, int readonly) {
 #endif
 
 static int unmount_volume(void) {
+#ifdef LINXNU_ROOT
+    if (unmount_linux_home()) return error("unmount Linux home", -1);
+#endif
     long rc = call(UMOUNT, (long)"/sample", 0, 0, 0, 0);
     return rc ? error("unmount volume", rc) : 0;
 }

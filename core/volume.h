@@ -56,6 +56,7 @@ static inline int root_size_valid(volume_word bytes) {
 }
 
 int mount_linux_root(enum volume_format);
+int unmount_linux_home(void);
 #ifdef LINXNU_PERSISTENCE
 int mount_test_root(void);
 #endif

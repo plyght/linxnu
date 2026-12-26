@@ -171,12 +171,13 @@ def roots(create, profile="", source=None):
     folder = Path("build", profile + "-roots") if profile else FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     files = root_files(profile, source)
-    for kind in ("ext4", "btrfs-16"):
+    variants = ("ext4", "btrfs-16", "btrfs-split") if profile == "desktop" else ("ext4", "btrfs-16")
+    for kind in variants:
         size = BYTES
         if profile == "desktop":
-            size *= 4 if kind == "btrfs-16" else 2
+            size *= 2 if kind == "ext4" else 4
         image = folder / (kind + ".img")
-        allow_inline = bool(profile) and kind == "btrfs-16"
+        allow_inline = bool(profile) and kind.startswith("btrfs")
         if create:
             make_image(kind, files, image, "@", size)
             describe(image, files, allow_inline, size)

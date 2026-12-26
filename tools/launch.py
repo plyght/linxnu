@@ -97,7 +97,7 @@ def running(session, notice, compositor, panel, shell):
 @contextlib.contextmanager
 def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False,
                 app_egl=False, selected=False, user=None):
-    if filesystem not in ("ext4", "btrfs-16"):
+    if filesystem not in ("ext4", "btrfs-16", "btrfs-split"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
     service = BUILD / ("selected-desktop" if selected else "desktop-root")
@@ -187,7 +187,7 @@ def main():
     mode.add_argument("--window", action="store_false", dest="fullscreen")
     mode.add_argument("--fullscreen", action="store_true")
     parser.set_defaults(fullscreen=True)
-    parser.add_argument("--filesystem", choices=("ext4", "btrfs-16"), default="ext4")
+    parser.add_argument("--filesystem", choices=("ext4", "btrfs-16", "btrfs-split"), default="ext4")
     parser.add_argument("--user", help="Select a regular Linux account from the image, for example linxnu")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash on a private PTY")

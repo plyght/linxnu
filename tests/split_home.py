@@ -1,0 +1,94 @@
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from roots import BYTES, archive, split_home
+from session import root_env
+from durability import digest
+
+
+def prepare(root, files, variant):
+    options = split_home(root, files)
+    table = root / "root/etc/fstab"
+    text = table.read_text()
+    system, home, _, _ = text.splitlines(True)
+    if variant == "compressed":
+        options.extend(("--compress", "zstd:1"))
+    elif variant == "foreign":
+        other = text.splitlines()[2].split()[0]
+        table.write_text(system + other + home[home.index(" "):])
+    elif variant == "shared":
+        table.write_text(text.replace("subvol=home", "subvol=root"))
+    elif variant == "traversal":
+        table.write_text(text.replace("subvol=home", "subvol=../home"))
+    elif variant == "options":
+        table.write_text(text.replace("subvol=home", "subvol=home,rw"))
+    elif variant == "duplicate":
+        table.write_text(text + home)
+    elif variant == "duplicate-root":
+        table.write_text(text + system)
+    elif variant == "comment":
+        table.write_text("# local mounts\n\n" + text.replace(" ", "\t") + "none none swap defaults 0 0\n")
+    elif variant == "hidden":
+        (root / "root/home/note").write_text("already here")
+    elif variant == "symlink":
+        table.rename(table.with_suffix(".actual"))
+        table.symlink_to("fstab.actual")
+    elif variant == "mount-link":
+        target = root / "root/home"
+        target.rmdir()
+        target.symlink_to("tmp")
+    elif variant == "directory":
+        table.unlink()
+        table.mkdir()
+    elif variant == "missing":
+        table.unlink()
+    elif variant == "empty":
+        table.write_text("")
+    elif variant == "oversized":
+        table.write_text(text + "#" * 16384)
+    elif variant == "nul":
+        table.write_text(text + "\0")
+    elif variant == "ordinary":
+        options = options[:-2]
+    elif variant != "original":
+        raise ValueError(variant)
+    return options
+
+
+def verify(command, files, variant, accept):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder, "contents")
+        image = Path(folder, "test.img")
+        options = prepare(root, files, variant)
+        with image.open("xb") as output:
+            output.truncate(2 * BYTES)
+        subprocess.run(["mkfs.btrfs", "-q", "-s", "4096", "-n", "16384", "-d", "single", "-m", "dup",
+                        "--rootdir", root, *options, image], check=True, stdout=subprocess.DEVNULL, timeout=30)
+        with image.open("rb") as handle:
+            before = digest(handle.fileno())
+            result = subprocess.run(command, env=root_env(handle), pass_fds=(handle.fileno(),),
+                                    input=b"\0\0", capture_output=True, timeout=30)
+            if (result.returncode != (0 if accept else 125) or result.stdout or
+                    (b"PASS btrfs unmounted" in result.stderr) != accept or digest(handle.fileno()) != before):
+                raise ValueError(f"Unexpected split home result for {variant}: {result.returncode}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit("Expected an ARM64 filesystem reader")
+    files = archive()
+    for path in (Path("home"), Path("home/linxnu")):
+        member = tarfile.TarInfo(path.as_posix())
+        member.type = tarfile.DIRTYPE
+        member.mode = 0o755
+        files[path] = member, None
+    for case in ("original", "compressed", "comment"):
+        verify(sys.argv[1:], files, case, True)
+    for case in ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
+                 "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary"):
+        verify(sys.argv[1:], files, case, False)
+    print("PASS 3 verified Btrfs layouts and 15 unsafe or unsupported layouts refused, all images unchanged")

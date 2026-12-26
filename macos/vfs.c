@@ -840,8 +840,9 @@ static int directory_mounts(void) {
             sscanf(separator + 3, "%15s %*s %2s", type, mode) != 2 ||
             (strcmp(mode, "ro") && strcmp(mode, "rw"))) continue;
         if (!strcmp(target, "/") && (!strcmp(type, "ext4") || !strcmp(type, "btrfs"))) ++roots;
-        else if (strcmp(type, "ramfs") || (strcmp(target, "/tmp") && strcmp(target, "/run") &&
-                 strcmp(target, "/dev") && strcmp(target, "/dev/shm"))) continue;
+        else if ((strcmp(type, "btrfs") || strcmp(target, "/home")) &&
+                 (strcmp(type, "ramfs") || (strcmp(target, "/tmp") && strcmp(target, "/run") &&
+                  strcmp(target, "/dev") && strcmp(target, "/dev/shm")))) continue;
         int len = snprintf(line, sizeof line, "%u %u %u:%u / %s %s - %s %u:%u %s\n",
                            id, parent, major, minor, target, flags, type, major, minor, mode);
         failed = len <= 0 || len >= (int)sizeof line || call(64, fd, (long)line, len, 0, 0) != len;
@@ -975,15 +976,27 @@ static int read_account(void) {
     return close_linux(fd) || status;
 }
 
-static long open_home(slot flags) {
-    slot how[] = {DIRECTORY, 0, flags | NO_SYMLINKS};
-    return call(OPENAT2, CWD, (long)account.home, (long)how, sizeof how, 0);
+static long open_home(slot flags, int *split) {
+    slot how[] = {DIRECTORY, 0, NO_XDEV | NO_SYMLINKS};
+    long parent = call(OPENAT2, CWD, (long)"/home", (long)how, sizeof how, 0);
+    if (split) *split = parent == -18;
+    if (parent == -18) {
+        how[2] = NO_SYMLINKS;
+        parent = call(OPENAT2, CWD, (long)"/home", (long)how, sizeof how, 0);
+    }
+    if (parent < 0) return -1;
+    how[2] = flags | NO_SYMLINKS;
+    long fd = call(OPENAT2, parent, (long)account.name, (long)how, sizeof how, 0);
+    if (!close_linux(parent)) return fd;
+    if (fd >= 0) close_linux(fd);
+    return -1;
 }
 
 #ifdef LINXNU_PERSISTENCE
 static int prepare_test_home(struct runtime *fs) {
     if (strcmp(account.name, "linxnu") || account.uid != 1100 || account.gid != 1101) return -1;
-    long fd = open_home(NO_XDEV);
+    int split;
+    long fd = open_home(NO_XDEV, &split);
     if (fd < 0) return -1;
     unsigned stat[32] = {0};
     long rc = call(80, fd, (long)stat, 0, 0, 0);
@@ -991,8 +1004,8 @@ static int prepare_test_home(struct runtime *fs) {
         rc = call(55, fd, account.uid, account.gid, 0, 0) || call(52, fd, 0700, 0, 0, 0);
     }
     if (close_linux(fd) || rc || attach(fs, account.home, account.home, NULL, BIND) ||
-        read_only("/", SAFE | NO_DEV)) return -1;
-    fd = open_home(0);
+        (split && read_only("/home", SAFE | NO_DEV)) || read_only("/", SAFE | NO_DEV)) return -1;
+    fd = open_home(0, NULL);
     if (fd < 0) return -1;
     unsigned bound[32] = {0};
     rc = call(80, fd, (long)bound, 0, 0, 0);
@@ -1009,9 +1022,9 @@ static int enter_account(void) {
         single(174, 0) != uid || single(175, 0) != uid ||
         single(176, 0) != gid || single(177, 0) != gid) return -1;
 #ifdef LINXNU_PERSISTENCE
-    long home = open_home(0);
+    long home = open_home(0, NULL);
 #else
-    long home = open_home(NO_XDEV);
+    long home = open_home(NO_XDEV, NULL);
 #endif
     if (home < 0) return -1;
     long rc = single(50, home);

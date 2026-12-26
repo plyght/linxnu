@@ -8,7 +8,8 @@ enum {
     EMPTY_PATH = 0x1000, STAT_BASIC = 0x7ff, REGULAR = 0100000,
     NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, BENEATH = 8, IN_ROOT = 16,
     READ_ONLY = 1, NO_SUID = 2, NO_DEV = 4, NO_EXEC = 8, NO_ATIME = 1024,
-    SUBVOL_INFO = 0x81f8943c, ROOT_REFS = 0xd000943d, LOOKUP_USER = 0xd000943e,
+    GETDENTS64 = 61, FS_INFO = 0x8400941f, SUBVOL_INFO = 0x81f8943c,
+    ROOT_REFS = 0xd000943d, LOOKUP_USER = 0xd000943e,
     TOP_LEVEL = 5, ROOT_LIMIT = 64, ELF_LIMIT = 16 << 20, PATH_LIMIT = 4096
 };
 
@@ -156,6 +157,115 @@ static int tree_id(long fd, word expected) {
     return call(IOCTL, fd, SUBVOL_INFO, (long)info, 0, 0) >= 0 && info[0] == expected;
 }
 
+static word home_id;
+static int home_mounted;
+static char device_uuid[42];
+
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+static int device_name(long fd, char *name) {
+    word info[128] = {0};
+    if (call(IOCTL, fd, FS_INFO, (long)info, 0, 0) || info[1] != 1) return -1;
+    const unsigned char *bytes = (const unsigned char *)(info + 2);
+    const char digits[] = "0123456789abcdef";
+    for (int i = 0; i < 5; ++i) *name++ = "UUID="[i];
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) *name++ = '-';
+        *name++ = digits[bytes[i] >> 4];
+        *name++ = digits[bytes[i] & 15];
+    }
+    *name = 0;
+    return 0;
+}
+
+static int home_layout(char *data, word size, const char *device) {
+    unsigned roots = 0, homes = 0;
+    int valid = 1;
+    for (word i = 0; i < size; ++i)
+        if (!data[i]) return -1;
+    data[size] = 0;
+    for (char *line = data; *line;) {
+        char *row = line;
+        while (*line && *line != '\n') ++line;
+        if (*line) *line++ = 0;
+        const char *field[6];
+        unsigned count = 0;
+        for (;;) {
+            while (*row == ' ' || *row == '\t' || *row == '\r') ++row;
+            if (!*row || *row == '#') break;
+            if (count == 6) return -1;
+            field[count++] = row;
+            while (*row && *row != ' ' && *row != '\t' && *row != '\r') ++row;
+            if (*row) *row++ = 0;
+        }
+        if (!count) continue;
+        if (count < 2) return -1;
+        int home = same(field[1], "/home");
+        if (!home && !same(field[1], "/")) {
+            if (!same(field[1], "/boot") && !same(field[1], "/boot/efi") &&
+                !same(field[1], "none")) return -1;
+            continue;
+        }
+        if (home) ++homes;
+        else ++roots;
+        if (count != 6 || !same(field[0], device) || !same(field[2], "btrfs") ||
+            !same(field[3], home ? "subvol=home,compress=zstd:1" : "subvol=root,compress=zstd:1") ||
+            !same(field[4], "0") || !same(field[5], "0")) valid = 0;
+    }
+    if (!homes) return 0;
+    return valid && roots == 1 && homes == 1 ? 1 : -1;
+}
+
+static word direct_child(long top, const char *name) {
+    long fd = open_inside(top, name, 1);
+    if (fd < 0) return 0;
+    word info[63] = {0};
+    unsigned char stat[256];
+    int valid = call(IOCTL, fd, SUBVOL_INFO, (long)info, 0, 0) >= 0 &&
+                info[0] >= 256 && info[33] == TOP_LEVEL && info[34] == 256 &&
+                !call(STATX, fd, (long)"", EMPTY_PATH, STAT_BASIC, (long)stat) &&
+                little(stat + 32, 8) == 256;
+    return !close_file(fd) && valid ? info[0] : 0;
+}
+
+static int empty_directory(long fd) {
+    unsigned char data[512];
+    for (unsigned batch = 0; batch < 3; ++batch) {
+        long bytes = call(GETDENTS64, fd, (long)data, sizeof data, 0, 0);
+        if (bytes <= 0) return bytes == 0;
+        for (long i = 0; i < bytes;) {
+            if (bytes - i < 24) return 0;
+            long length = (long)little(data + i + 16, 2);
+            if (length < 24 || length > bytes - i || data[i + 19] != '.' ||
+                (data[i + 20] && (data[i + 20] != '.' || data[i + 21]))) return 0;
+            i += length;
+        }
+    }
+    return 0;
+}
+
+static int find_home(long top, struct root root) {
+    static char data[16385];
+    word sibling = root.id >= 256 && direct_child(top, "root") == root.id ? direct_child(top, "home") : 0;
+    word how[] = {NONBLOCK, 0, NO_XDEV | BENEATH | NO_SYMLINKS};
+    long fd = call(OPENAT2, root.fd, (long)"etc/fstab", (long)how, sizeof how, 0);
+    if (fd == -2) return sibling ? -1 : 0;
+    if (fd < 0) return -1;
+    unsigned char stat[256];
+    int valid = !call(STATX, fd, (long)"", EMPTY_PATH, STAT_BASIC, (long)stat) &&
+                (little(stat + 28, 2) & 0170000) == REGULAR;
+    word size = valid ? little(stat + 40, 8) : sizeof data;
+    valid = size < sizeof data && read_file(fd, data, size, 0);
+    if (close_file(fd) || !valid || device_name(top, device_uuid)) return -1;
+    int layout = home_layout(data, size, device_uuid);
+    if (layout < 0 || !!sibling != layout || (sibling && sibling == root.id)) return -1;
+    home_id = sibling;
+    return 0;
+}
+
 static int children(struct root *roots, unsigned index, unsigned *used) {
     static struct references refs;
     static struct lookup item;
@@ -198,6 +308,7 @@ static int discover(word top, word *selected) {
     if (fd < 0) return -1;
     roots[0] = (struct root){fd, top};
     unsigned used = 1, matches = 0;
+    unsigned chosen = 0;
     int status = 0;
     for (unsigned i = 0; i < used; ++i) {
         if (top && children(roots, i, &used)) {
@@ -211,15 +322,17 @@ static int discover(word top, word *selected) {
         }
         if (match) {
             *selected = roots[i].id;
+            chosen = i;
             ++matches;
         }
     }
+    if (!status && top && matches == 1) status = find_home(fd, roots[chosen]);
     for (unsigned i = 0; i < used; ++i)
         if (close_file(roots[i].fd)) status = -1;
     return matches == 1 ? status : -1;
 }
 
-static long mount_id(word id, int writable) {
+static long mount_id(word id, int writable, const char *path) {
     static char options[16384] = "rescue=nologreplay,subvolid=";
     static char ext4[16384] = "noload";
     char *args = id ? options : ext4;
@@ -243,17 +356,40 @@ static long mount_id(word id, int writable) {
         while (n) args[pos++] = digits[--n];
         args[pos] = 0;
     }
-    return call(MOUNT, (long)"/volume", (long)"/sample", (long)(id ? "btrfs" : "ext4"),
+    return call(MOUNT, (long)"/volume", (long)path, (long)(id ? "btrfs" : "ext4"),
                 flags, (long)args);
 }
 
+int unmount_linux_home(void) {
+    if (home_mounted && call(UMOUNT, (long)"/sample/home", 0, 0, 0, 0)) return -1;
+    home_mounted = 0;
+    return 0;
+}
+
+static int attach_home(long root, word selected, int writable) {
+    if (!home_id) return 0;
+    long target = open_inside(root, "home", 1);
+    if (target < 0) return -1;
+    int empty = tree_id(target, selected) && empty_directory(target);
+    if (close_file(target) || !empty) return -1;
+    if (mount_id(home_id, writable, "/sample/home")) return -1;
+    home_mounted = 1;
+    long fd = call(OPENAT, CWD, (long)"/sample/home", DIRECTORY, 0, 0);
+    if (fd < 0) return -1;
+    char device[sizeof device_uuid];
+    int valid = tree_id(fd, home_id) && !device_name(fd, device) && same(device, device_uuid);
+    return close_file(fd) || !valid;
+}
+
 static int checked_mount(word selected, int writable) {
-    if (mount_id(selected, writable)) return -1;
+    if (mount_id(selected, writable, "/sample")) return -1;
     long fd = call(OPENAT, CWD, (long)"/sample", DIRECTORY, 0, 0);
     if (fd >= 0) {
-        int valid = (!selected || tree_id(fd, selected)) && identify(fd) == 1;
+        int valid = (!selected || tree_id(fd, selected)) && identify(fd) == 1 &&
+                    !attach_home(fd, selected, writable);
         if (!close_file(fd) && valid) return 0;
     }
+    if (unmount_linux_home()) return -1;
     call(UMOUNT, (long)"/sample", 0, 0, 0, 0);
     return -1;
 }
@@ -272,7 +408,8 @@ int mount_test_root(void) {
 int mount_linux_root(enum volume_format format) {
     word top = format == VOLUME_BTRFS ? TOP_LEVEL : 0;
     word selected = 0;
-    if (mount_id(top, 0)) return -1;
+    home_id = 0;
+    if (home_mounted || mount_id(top, 0, "/sample")) return -1;
     int status = discover(top, &selected);
     if (status || top != selected) {
         if (call(UMOUNT, (long)"/sample", 0, 0, 0, 0) || status || !selected ||

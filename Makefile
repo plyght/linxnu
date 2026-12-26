@@ -200,6 +200,10 @@ INSPECT = -DLINXNU_ROOT macos/inspect.c $(MAC_VOLUME)
 .PHONY: arm-inspect mac-inspect
 arm-inspect: build/ref-root.o
 	$(ARM_CC) $(INSPECT) build/ref-root.o -o build/ref-inspect
+.PHONY: arm-home-layout
+arm-home-layout: arm-inspect
+	sh tools/roots.sh
+	python3 -B tests/split_home.py $(ARM_RUN) build/ref-inspect
 mac-inspect:
 	$(MAC_CC) $(INSPECT) build/root.s -o build/inspect
 

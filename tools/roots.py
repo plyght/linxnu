@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import uuid
 from pathlib import Path, PurePosixPath
 
 from distro import PROGRAMS as ALPINE
@@ -95,6 +96,24 @@ def install_image(source, destination):
         os.close(fd)
 
 
+def split_home(root, files):
+    populate(root / "root", files)
+    (root / "home").mkdir()
+    (root / "home").chmod(0o755)
+    (root / "root/home/linxnu").rename(root / "home/linxnu")
+    (root / "home/linxnu/installed-note").write_bytes(b"existing home document\n")
+    (root / "home/linxnu/installed-note").chmod(0o644)
+    filesystem = str(uuid.uuid4())
+    efi = uuid.uuid4().hex[:8].upper()
+    (root / "root/etc/fstab").write_text(
+        f"UUID={filesystem} / btrfs subvol=root,compress=zstd:1 0 0\n"
+        f"UUID={filesystem} /home btrfs subvol=home,compress=zstd:1 0 0\n"
+        f"UUID={uuid.uuid4()} /boot ext4 defaults 0 2\n"
+        f"UUID={efi[:4]}-{efi[4:]} /boot/efi vfat umask=0077 0 2\n")
+    (root / "root/etc/fstab").chmod(0o644)
+    return ["-U", filesystem, "--subvol", "rw:root", "--subvol", "rw:home"]
+
+
 def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
     require(image_size in (BYTES, 2 * BYTES, 4 * BYTES), "unexpected image size")
     unit = 16384 if kind.endswith("16") else 4096
@@ -108,15 +127,20 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
                             "-d", root, image, str(image_size // unit)], check=True)
             subprocess.run(["e2fsck", "-fn", image], check=True)
         else:
-            roots = [subvolume] if kind.startswith("btrfs") else [subvolume, "second"]
-            options = []
-            for name in roots:
-                populate(root / name, files)
-                options += ["--subvol", "rw:" + name]
+            split = kind == "btrfs-split"
+            if split:
+                options = split_home(root, files)
+            else:
+                roots = [subvolume] if kind.startswith("btrfs") else [subvolume, "second"]
+                options = []
+                for name in roots:
+                    populate(root / name, files)
+                    options += ["--subvol", "rw:" + name]
             with image.open("xb") as f:
                 f.truncate(image_size)
             subprocess.run(["mkfs.btrfs", "-q", "-s", str(unit), "-n", "16384", "-d", "single",
-                            "-m", "single", "--csum", "crc32c", "--rootdir", root, *options, image],
+                            "-m", "dup" if split else "single", "--csum", "crc32c", "--rootdir", root,
+                            *options, image],
                            check=True)
             subprocess.run(["btrfs", "check", "--readonly", "--check-data-csum", image], check=True)
         require(image.stat().st_size == image_size, "unexpected test size")

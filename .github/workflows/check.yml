@@ -206,7 +206,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu e2fsprogs liblzo2-2 flex bison bc libelf-dev libssl-dev
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user e2fsprogs liblzo2-2 flex bison bc libelf-dev libssl-dev
       - name: Check 4 KiB and 16 KiB filesystems with the Alpine release
         run: |
           . tools/fixtures.sh
@@ -225,6 +225,10 @@ jobs:
           aarch64-linux-gnu-nm -u vendor/linux-root/lkl.o > build/root-symbols
           grep linxnu_volume_read build/root-symbols
           if grep -E 'linxnu_volume_(write|sync|writable)$' build/root-symbols; then exit 1; fi
+      - name: Verify Aurora root and home selection on disposable Btrfs images
+        run: |
+          . tools/fixtures.sh
+          make -o build/root.s arm-home-layout
       - uses: actions/upload-artifact@v6
         with:
           name: root-data
