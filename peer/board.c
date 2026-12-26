@@ -32,6 +32,7 @@ static word secret;
 struct fixture {
     struct channel link;
     word mode, online[2], checked, stopped[2], stall[2];
+    char trace[LAST+1];
 };
 #define M ((struct fixture *)MAIL)
 #define LINK (&M->link)
@@ -150,7 +151,8 @@ static void worker(void) {
         if (phase_of(t)==OWNED && load(&M->checked)==generation(t)) {
             verify_file();
             CHECK(page[0]==secret);
-            console(me()==A ? "A" : "B",1);
+            CHECK(generation(t)<=LAST);
+            M->trace[generation(t)]=me()==A ? 'A' : 'B';
             publish(&M->checked,generation(t)+1);
             if (generation(t)==LAST) park();
         }
@@ -188,6 +190,12 @@ void arrival(ticket grant) {
     worker();
 }
 
+static void print_trace(word count) {
+    CHECK(count<=sizeof M->trace && load(&M->checked)==count);
+    puts_host("CPU 2 file checks: ");
+    console(M->trace,(int)count);
+}
+
 // Exercise timeout after release. Both anchors must continue executing,
 // with neither reclaiming the page or treating a timeout as CPU arrival.
 static void stalled(ticket t) {
@@ -200,6 +208,7 @@ static void stalled(ticket t) {
     if (me()==A) {
         while (!load(&M->stall[B])) {}
         CHECK(observe(LINK)==t);
+        print_trace(2);
         puts_host(M->mode==1 ? "\nPASS stalled after release, both peers live, no reclaim\n" :
                                 "\nPASS stalled after claim, both peers live, no reclaim\n");
     }
@@ -215,7 +224,7 @@ void control(word cpu) {
         volatile unsigned *uart=(void *)UART;
         uart[12]=0x301; // enable PL011 TX/RX on the test board
         while (!load(&M->online[B])) {}
-        puts_host("EL1 peers online, two Linux ramfs instances\nCPU 2 file checks: ");
+        puts_host("EL1 peers online, two Linux ramfs instances\n");
     }
     publish(&M->online[me()],1);
     while (!load(&M->online[A]) || !load(&M->online[B])) {}
@@ -253,6 +262,7 @@ void control(word cpu) {
     publish(&M->stopped[me()],1);
     if (me()==A) {
         while (!load(&M->stopped[B])) {}
+        print_trace(LAST+1);
         puts_host("\nPASS 64 refusals, 64 CPU and page transfers, 129 file checks, both halted\n");
     }
     park();
