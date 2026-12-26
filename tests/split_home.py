@@ -32,6 +32,14 @@ def prepare(root, files, variant):
         table.write_text(text + system)
     elif variant == "comment":
         table.write_text("# local mounts\n\n" + text.replace(" ", "\t") + "none none swap defaults 0 0\n")
+    elif variant == "removable":
+        table.write_text(text + "/dev/cdrom /media/cdrom iso9660 noauto,ro 0 0\n")
+    elif variant == "nested":
+        table.write_text(text + "LABEL=other /home/linxnu ext4 defaults 0 0\n")
+    elif variant == "alias":
+        table.write_text(text + home.replace(" /home ", " /mnt/../home "))
+    elif variant == "escaped":
+        table.write_text(text + home.replace(" /home ", " /h\\157me "))
     elif variant == "hidden":
         (root / "root/home/note").write_text("already here")
     elif variant == "symlink":
@@ -86,9 +94,10 @@ if __name__ == "__main__":
         member.type = tarfile.DIRTYPE
         member.mode = 0o755
         files[path] = member, None
-    for case in ("original", "compressed", "comment"):
+    for case in ("original", "compressed", "comment", "removable"):
         verify(sys.argv[1:], files, case, True)
     for case in ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
-                 "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary"):
+                 "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary",
+                 "nested", "alias", "escaped"):
         verify(sys.argv[1:], files, case, False)
-    print("PASS 3 verified Btrfs layouts and 15 unsafe or unsupported layouts refused, all images unchanged")
+    print("PASS 4 verified Btrfs layouts and 18 unsafe or unsupported layouts refused, all images unchanged")

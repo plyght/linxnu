@@ -181,6 +181,23 @@ static int device_name(long fd, char *name) {
     return 0;
 }
 
+static int unrelated_target(const char *target) {
+    if (same(target, "none") || same(target, "swap")) return 1;
+    if (*target != '/') return 0;
+    for (const char *path = target; *path;) {
+        const char *part = ++path;
+        while (*path && *path != '/') {
+            if (*path == '\\') return 0;
+            ++path;
+        }
+        word n = (word)(path - part);
+        if (!n || (n == 1 && part[0] == '.') || (n == 2 && part[0] == '.' && part[1] == '.')) return 0;
+        if (part == target + 1 && n == 4 && part[0] == 'h' && part[1] == 'o' &&
+            part[2] == 'm' && part[3] == 'e') return 0;
+    }
+    return 1;
+}
+
 static int home_layout(char *data, word size, const char *device) {
     unsigned roots = 0, homes = 0;
     int valid = 1;
@@ -205,8 +222,7 @@ static int home_layout(char *data, word size, const char *device) {
         if (count < 2) return -1;
         int home = same(field[1], "/home");
         if (!home && !same(field[1], "/")) {
-            if (!same(field[1], "/boot") && !same(field[1], "/boot/efi") &&
-                !same(field[1], "none")) return -1;
+            if (!unrelated_target(field[1])) return -1;
             continue;
         }
         if (home) ++homes;
