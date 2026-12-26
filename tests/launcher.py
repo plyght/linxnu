@@ -59,6 +59,14 @@ def check_log(log, fullscreen, filesystem):
     print(f"PASS AppKit {'fullscreen' if fullscreen else 'window'} with Linux Bash, verified {width}x{height} drawable and {filesystem}")
 
 
+def check_timing(log):
+    from window import pacing_report
+    counts = re.findall(rb"^Metal submitted (\d+), shown (\d+), dropped \d+, unreported \d+, "
+                        rb"idle ticks (\d+), no drawable (\d+)$", log, re.MULTILINE)
+    require(len(counts) == 1, "Missing fullscreen timing counts")
+    pacing_report(log, *map(int, counts[0]))
+
+
 def check(fullscreen):
     filesystem = "btrfs-16" if fullscreen else "ext4"
     root = BUILD / "desktop-roots" / (filesystem + ".img")
@@ -74,11 +82,7 @@ def check(fullscreen):
     require(digest(root) == before and log.count(b" unmounted, ") == 1, "Unclean Linux filesystem shutdown")
     check_log(log, fullscreen, filesystem)
     if fullscreen:
-        from window import pacing_report
-        counts = re.findall(rb"^Metal submitted (\d+), shown (\d+), dropped \d+, unreported \d+, "
-                            rb"idle ticks (\d+), no drawable (\d+)$", log, re.MULTILINE)
-        require(len(counts) == 1, "Missing fullscreen timing counts")
-        pacing_report(log, *map(int, counts[0]))
+        check_timing(log)
     else:
         require(b"Pacing display links" not in log, "Idle pacing measurement active by default")
 

@@ -7,7 +7,7 @@ import time
 from desktop_commands import locked, type_line
 from egl_commands import LAYER, exercise, focused, require
 from launch import BUILD, MetalUnavailable, metal_buffers, running, workstation
-from launcher import check_log, wait_window
+from launcher import check_log, check_timing, wait_window
 from session import root_image
 from volumes import digest
 
@@ -62,12 +62,12 @@ def check(log, metal):
     print(f"PASS {total} Metal exports and imports, {size} bytes, {pools} pools, no CPU buffer copies")
 
 
-def headless(path, commands, metal):
+def headless(path, commands, metal, *, queued=False):
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
             with root_image(path) as image:
                 before = digest(path)
-                exercise(cwd, image, frames, errors, *commands, foot=False)
+                exercise(cwd, image, frames, errors, *commands, foot=False, queued=queued)
                 locked(path)
             require(before == digest(path) and not os.listdir(cwd), "Session modified the image or host")
             check(os.pread(errors.fileno(), 1 << 20, 0), metal)
@@ -85,7 +85,8 @@ def fullscreen():
                 original = wait_window(state, errors, True)
                 type_line(session.seat, "weston-simple-egl && exit 23; exit 24")
                 app = focused(session, panel, shell, "org.freedesktop.weston.simple-egl", 2)
-                for _ in range(6):
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
                     require(running(*state) and session.request("Layers") == {"Layers": [LAYER]},
                             "Lost the panel or fullscreen desktop during animation")
                 session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
@@ -101,6 +102,7 @@ def fullscreen():
                     time.sleep(0.02)
             log = os.pread(errors.fileno(), 1 << 20, 0)
             check_log(log, True, "btrfs-16")
+            check_timing(log)
             check(log, True)
             require(digest(path) == before, "Fullscreen session modified the image")
         finally:
@@ -119,9 +121,14 @@ def run(args):
                           LINXNU_METAL_UPLOAD="verify", LINXNU_METAL_PIPELINE="1")
     with metal_buffers(metal):
         apps = ("root-winit", "root-qs-egl", "desktop-egl" if metal else "ref-desktop-egl", "dbus-daemon")
-        headless(BUILD / "desktop-roots" / "ext4.img", [[*args, BUILD / app] for app in apps], metal)
+        commands = [[*args, BUILD / app] for app in apps]
+        path = BUILD / "desktop-roots" / "ext4.img"
+        headless(path, commands, metal)
         if metal:
+            os.environ["LINXNU_PACING"] = "1"
             fullscreen()
+        else:
+            headless(path, commands, metal, queued=True)
 
 
 if __name__ == "__main__":

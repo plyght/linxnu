@@ -7,7 +7,10 @@ static void cadence(void) {
     struct lx_pacing p = {
         .ticks = 8,
         .links = {0,8000,16000,24000,32000,40000,48000,56000},
-        .handoffs = {1000,20000,24000,40000}
+        .handoffs = {1000,20000,24000,40000},
+        .encoded = {3000,21000,25000,44000},
+        .completed = {5000,23000,27000,46000},
+        .gpu = {800,0,500,900}
     };
     unsigned long long shown[] = {8000,0,32000,50000};
     struct lx_pacing_report r;
@@ -24,6 +27,9 @@ static void cadence(void) {
         "Pacing display links 8, sampled 8, changed 2, held 4, unknown 2\n"
         "Pacing link intervals 6 samples, p50 8000 us, p95 8000 us, p99 8000 us, longest 8000 us\n"
         "Pacing Linux handoff intervals 3 samples, p50 16000 us, p95 19000 us, p99 19000 us, longest 19000 us\n"
+        "Pacing handoff to encoding 4 samples, p50 1000 us, p95 4000 us, p99 4000 us, longest 4000 us\n"
+        "Pacing handoff to command completion 4 samples, p50 3000 us, p95 6000 us, p99 6000 us, longest 6000 us\n"
+        "Pacing Metal GPU duration 3 samples, p50 800 us, p95 900 us, p99 900 us, longest 900 us\n"
         "Pacing handoff to presentation 3 samples, p50 8000 us, p95 10000 us, p99 10000 us, longest 10000 us\n"));
     assert(!fclose(out));
 }
@@ -32,12 +38,17 @@ static void missing(void) {
     struct lx_pacing p = {
         .ticks = 10,
         .links = {2,3,4,5,8,9,11,14,18,19},
-        .handoffs = {1,4,7,14,16}
+        .handoffs = {1,4,7,14,16},
+        .encoded = {2,0,6,15,16},
+        .completed = {0,12,8,14,19},
+        .gpu = {3,1,1,2,2}
     };
     unsigned long long shown[] = {2,ULLONG_MAX,9,13,18};
     struct lx_pacing_report r;
     lx_pacing_measure(&p,shown,5,&r);
     assert(!r.changed && r.held == 3 && r.unknown == 7 && r.latency.count == 3);
+    assert(r.encoding.count == 3 && r.completion.count == 1 && r.completion.samples[0] == 3);
+    assert(r.gpu.count == 1 && r.gpu.samples[0] == 2);
     shown[1] = 0;
     shown[3] = 18;
     lx_pacing_measure(&p,shown,5,&r);
@@ -55,6 +66,9 @@ static void wrap(void) {
     unsigned count = HISTORY*2+13;
     for (unsigned i = 0; i < count; ++i) {
         p.handoffs[i%HISTORY] = i*2+1;
+        p.encoded[i%HISTORY] = i*2+1;
+        p.completed[i%HISTORY] = i*2+3;
+        p.gpu[i%HISTORY] = i+1;
         shown[i%HISTORY] = i*2+2;
         p.links[p.ticks++%HISTORY] = i*2+1;
         p.links[p.ticks++%HISTORY] = i*2+2;
@@ -63,6 +77,8 @@ static void wrap(void) {
     lx_pacing_measure(&p,shown,count,&r);
     assert(r.changed == HISTORY/2 && r.held == HISTORY/2-1 && r.unknown == 1);
     assert(r.latency.count == HISTORY && r.linux_frames.count == HISTORY-1 && r.display.count == HISTORY-1);
+    assert(r.encoding.count == HISTORY && r.completion.count == HISTORY && r.gpu.count == HISTORY);
+    assert(r.gpu.samples[0] == count-HISTORY+1 && r.gpu.samples[HISTORY-1] == count);
     for (unsigned i = 0; i < HISTORY-1; ++i) {
         assert(r.display.samples[i] == 1 && r.latency.samples[i] == 1 && r.linux_frames.samples[i] == 2);
     }

@@ -242,6 +242,10 @@ def closure(program, root=ROOT, catalog=ELFS, programs=PROGRAMS):
     return resolve(Path("usr/bin", program), catalog, lambda path: load(root / path, catalog[path], root, catalog))
 
 
+def mapped_size(elf):
+    return ((elf.rx[5] + PAGE - 1) & -PAGE) + ((elf.end - elf.base + PAGE - 1) & -PAGE)
+
+
 def resolve(entry, catalog, read):
     objects = {}
     queue = [entry]
@@ -257,8 +261,7 @@ def resolve(entry, catalog, read):
         else:
             require(elf.soname == path.name, "unexpected SONAME")
         objects[path] = elf
-        size += (elf.rx[5] + PAGE - 1) & -PAGE
-        size += (elf.end - elf.base + PAGE - 1) & -PAGE
+        size += mapped_size(elf)
         require(len(objects) <= MAX_IMAGES and size <= MAX_PLAN, "dependency plan too large")
         queue.extend(dependency(elf, path.parent, name, catalog) for name in elf.needed)
     return list(objects.values())

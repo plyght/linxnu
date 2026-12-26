@@ -8,7 +8,7 @@ from desktop_session import captures
 from nested import send_input
 from quickshell import LAYER
 from session import desktop
-from winit import CLIENT_CONFIG, WIDTH, require
+from winit import CLIENT_CONFIG, HEIGHT, WIDTH, require
 
 
 def indicator(stream, index, occupied=False, width=WIDTH):
@@ -27,6 +27,16 @@ def indicator(stream, index, occupied=False, width=WIDTH):
         if fill[index - 1] > 300 and fill[2 - index] < 32 and (dots >= 6 if occupied else dots == 0):
             return frame
     raise ValueError(f"Pond missed workspace {index}, occupied={occupied}, fill={fill}, dots={dots}")
+
+
+def switch_by_click(session, stream, first_occupied):
+    for index in (2, 1, 2, 1):
+        x = 178 + 26 * (index - 1)
+        send_input(session.seat, ((3, x, 16), (1, 272, 1), (1, 272, 0), (3, WIDTH - 3, HEIGHT // 2)))
+        indicator(stream, index, occupied=first_occupied and index == 1)
+        active, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["is_focused"]]
+        require(active["idx"] == index, f"Pond click did not activate workspace {index}")
+    print("PASS four clicks on Pond workspace buttons changed Niri focus and the active indicator", flush=True)
 
 
 def exercise(cwd, frames, errors, compositor, panel, weston):
@@ -48,6 +58,7 @@ def exercise(cwd, frames, errors, compositor, panel, weston):
             indicator(stream, 2)
             session.request({"Action": {"FocusWorkspace": {"reference": {"Index": 1}}}})
             indicator(stream, 1)
+            switch_by_click(session, stream, False)
             require(qs.poll() is None and session.request("Layers") == {"Layers": [LAYER]},
                     "Pond lost its layer")
         require(session.request("Layers") == {"Layers": []}, "Pond survived exit")

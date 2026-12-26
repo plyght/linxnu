@@ -14,6 +14,7 @@ struct mapped_image {
 static struct mapped_image images[MAX_IMAGES];
 static struct library_fd { struct mapped_image *image; word pos; } files[MAX_IMAGES];
 static word active_count;
+static int libraries_ready;
 #ifdef LINXNU_MODULES
 extern const word glibc_initial __asm__("_glibc_initial");
 extern const char glibc_paths[][96] __asm__("_glibc_paths");
@@ -55,6 +56,7 @@ static int glibc_init(int argc, char **argv) {
             strncmp(glibc_paths[i], "/usr/lib/", 9)) return 0;
 #endif
 #endif
+    libraries_ready = 0;
     for (word i = 0; i < active_count; ++i) {
         struct mapped_image *m = &images[i];
         word index = i;
@@ -97,6 +99,7 @@ static int glibc_init(int argc, char **argv) {
 
 #ifdef BUNDLE
 static int active_range(word p, word n, int write_access) {
+    if (p > (word)ash_data_end || p < (write_access ? (word)ash_data : (word)ash_text)) return 0;
     for (word i = 0; i < active_count; ++i) {
         const struct mapped_image *m = &images[i];
         if ((m->state & HAVE_RX) && !write_access && inside(p, n, m->text, m->spec->code_size)) return 1;
@@ -121,6 +124,7 @@ static word *glibc_stack(unsigned char *top) {
 #ifdef LINXNU_QT
         "LC_CTYPE=C.utf8",
         qt_streams[STREAM_NIRI] >= 0 ? "NIRI_SOCKET=/tmp/linxnu-niri" : NULL,
+        qt_streams[STREAM_ACTIONS] >= 0 ? "LINXNU_NIRI_ACTIONS=/tmp/linxnu-actions" : NULL,
         qt_streams[STREAM_SHELL] >= 0 ? "LINXNU_SHELL=/tmp/linxnu-shell" : NULL,
         qt_terminal ? "LINXNU_TERMINAL=1" : NULL,
 #ifdef LINXNU_POND
@@ -170,7 +174,7 @@ static word *glibc_stack(unsigned char *top) {
 #endif
 
 static int glibc_readonly(word p, word n) {
-    if (!n) return 0;
+    if (!n || p >= (word)ash_data_end || (p < (word)ash_data && n <= (word)ash_data - p)) return 0;
     for (word i = 0; i < active_count; ++i) {
         const struct mapped_image *m = &images[i];
         if ((m->state & SEALED) && p < m->data + m->spec->relro &&
@@ -228,6 +232,7 @@ static long open_image(int i) {
     for (word k = 0; k < MAX_IMAGES; ++k) {
         if (files[k].image) continue;
         files[k] = (struct library_fd){&images[i], 0};
+        libraries_ready = 0;
         return FILE_BASE + (long)k;
     }
     return -24;
@@ -343,6 +348,7 @@ static int module_call(const word *r, long *result) {
             free(module_data[i]);
             module_data[i] = NULL;
             m->state = 0;
+            libraries_ready = 0;
             *result = 0;
             return 1;
         }
@@ -455,7 +461,7 @@ static int glibc_call(const word *r, long *result) {
             arc4random_buf((void *)r[0], r[1]);
             *result = (long)r[1];
         }
-    } else if (glibc_complete()) {
+    } else if (libraries_ready || (libraries_ready = glibc_complete())) {
         return 0;
     } else if (nr == 48 && (int)fd == -100 && glibc_path(r[1], "/etc/ld.so.preload")) {
         *result = -2;

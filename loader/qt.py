@@ -5,6 +5,7 @@ from pathlib import Path
 
 import assets
 import desktop
+import egl_client
 import modules
 import plan
 import pond
@@ -18,7 +19,7 @@ CTYPE = "usr/lib/locale/C.utf8/LC_CTYPE"
 CONFIG = "etc/xdg/quickshell/shell.qml"
 ARCHIVE = Path("build/qt-assets.bin")
 DIGEST = "1685784f41d8cd6eeb23eb46ff8b2cb876c5a7e73bd771d406eb6d674325ad6e"
-POND_DIGEST = "fc26eacbf79a4f630c15e0da3607c5950c7cb90cdbb095bdd9d828ff71763a12"
+POND_DIGEST = "47740b8ce8bc68eaaae0d0f389e07d9db3a5ae161616c4352eab23eb0944463c"
 PLUGINS = {
     "libqwayland.so": ("platform", 67936, "517b0c096209b17b0b8bb94562954e774c9bad77c130629087a767c156c8cab1"),
     "libxdg-shell.so": ("shell", 199768, "1e28c7339d85c420cdbc98b775c0c6fd0e4076679a1b3e0aa1a32764e5c9afa2"),
@@ -89,6 +90,21 @@ def emit_assets(work, payload, offsets, linux, archive=ARCHIVE, extra=None):
     source.replace(archive.with_suffix(".s"))
 
 
+def activate_keyboard(images):
+    image = images["libQt6WaylandClient.so.6"]
+    prefix = "_ZN15QtWaylandClient15QWaylandDisplay"
+    functions = {name[len(prefix):]: address for name, section, address in egl_client.symbols(image)
+                 if section and name.startswith(prefix)}
+    activate = functions.get("21handleWindowActivatedEPNS_14QWaylandWindowE")
+    update = functions.get("17handleWaylandSyncEv")
+    require(activate and update and activate + 0xe8 <= image.rx[5] and update + 8 <= image.rx[5],
+            "missing Qt Wayland activation handlers")
+    pc = activate + 0xe4
+    require(pc not in image.refs and image.at("4I", pc - 12) == (0xb00005a1, 0xf943bc21, 0xaa1403e0, 0xd63f0020)
+            and image.at("2I", update) == (0xa9bd7bfd, 0x910003fd), "unexpected Qt Wayland activation sequence")
+    image.adapt_site(pc, ["blr x1", "mov x0,x20", f"bl {image.text}+{update}"])
+
+
 def build(linux, offline, source=None):
     encoded = desktop.INDEX_PATH.read_bytes()
     checked(encoded, desktop.INDEX, "desktop operand index")
@@ -103,6 +119,7 @@ def build(linux, offline, source=None):
     folder = Path("build/objects-qt")
     folder.mkdir(exist_ok=True)
     objects = [desktop.DesktopImage(e, i, linux, index[e.name], folder) for i, e in enumerate(images)]
+    activate_keyboard({obj.elf.name: obj for obj in objects})
     with Path("build/qt.s").open("w") as out:
         plan.emit(objects, linux, out, adjacent=True)
         plan.emit_paths(paths, out)

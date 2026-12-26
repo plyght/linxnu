@@ -1,6 +1,7 @@
 import contextlib
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -56,7 +57,33 @@ def clients(session, root, bus, cwd, errors, bash, panel, foot):
             raise
 
 
-def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foot):
+@contextlib.contextmanager
+def stopped(panel):
+    panel.send_signal(signal.SIGSTOP)
+    try:
+        state = os.waitid(os.P_PID, panel.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+        require(state.si_code == os.CLD_STOPPED and state.si_status == signal.SIGSTOP, "Qt did not stop")
+        yield
+    finally:
+        panel.send_signal(signal.SIGCONT)
+
+
+def queued_shortcut(session, panel, shell, original):
+    active, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["is_focused"]]
+    require(active["idx"] == 1 and active["id"] == original["workspace_id"], "Unexpected initial workspace")
+    send_input(session.seat, ((1, 29, 1), (1, 87, 1), (1, 87, 0), (1, 29, 0)))
+    deadline = time.monotonic() + 30
+    while not any(ws["idx"] == 2 and ws["is_focused"] for ws in session.request("Workspaces")["Workspaces"]):
+        require(time.monotonic() < deadline and panel.poll() is None and shell.poll() is None,
+                "Niri did not process the shortcut after the queued command")
+        time.sleep(0.02)
+    session.request({"Action": {"FocusWorkspace": {"reference": {"Index": 1}}}})
+    require(focused(session, panel, shell, "org.quickshell", 1)["id"] == original["id"],
+            "Lost the original Bash window")
+
+
+def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foot, queued=False):
+    require(not queued or (sys.platform == "linux" and not foot), "Expected the Linux Qt focus test")
     with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
@@ -87,16 +114,22 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foo
                     break
             require(len(widths) >= 2, "Missing animated OpenGL ES triangle or pointer beside Bash")
             require(session.request("Layers") == {"Layers": [LAYER]}, "Pond disappeared during launch")
-            session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
-            if not foot:
-                restored = focused(session, qs, shell, "org.quickshell", 1)
-                require(original["id"] == restored["id"], "Bash window changed")
-                stream = captures(frames, niri, fresh=True)
-                bash_prompt(stream, shell, qs, submitted=True, empty=blank[:4])
-                type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
+            with stopped(qs) if queued else contextlib.nullcontext():
+                session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
+                if not foot:
+                    restored = focused(session, qs, shell, "org.quickshell", 1)
+                    require(original["id"] == restored["id"], "Bash window changed")
+                    if not queued:
+                        stream = captures(frames, niri, fresh=True)
+                        bash_prompt(stream, shell, qs, submitted=True, empty=blank[:4])
+                    type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
+                    if queued:
+                        queued_shortcut(session, qs, shell, original)
             status = shell.wait(timeout=45)
             require(status == (0 if foot else 23), f"Unexpected exit after OpenGL ES client ({status})")
             require(niri.poll() is None and qs.poll() is None, "Shell exit stopped desktop")
+            if queued:
+                print("PASS Bash received the command queued while Qt was stopped across focus changes")
 
 
 def run(path, *args):

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from desktop_session import WIDTH, captures, dismiss, send_input
-from pond_workspace import indicator
+from pond_workspace import indicator, switch_by_click
 from private_bus import session_bus
 from quickshell import LAYER
 from session import command_stream, desktop, root_image, shared_root
@@ -136,6 +136,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, client
                         break
                 check(bus, client, cwd, errors, session, stream, qs, channel)
                 switch_from_bash(channel, session, stream)
+                switch_by_click(session, stream, True)
                 channel.close()
                 require(shell.poll() is None and niri.poll() is None, "Desktop exited during notifications")
         require(b"org.freedesktop.Notifications" not in call(bus, client, cwd, errors, "DBus", "ListNames"),

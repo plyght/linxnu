@@ -334,6 +334,8 @@ class Desktop:
                 parent.settimeout(45)
                 extra = (child.fileno(),)
                 args.extend(["--ipc-fd", str(child.fileno())])
+                if channels and "niri" in channels:
+                    channels = dict(channels, actions=stack.enter_context(self.connection()))
                 for name, stream in (channels or {}).items():
                     if stream.fileno() < 3 or stream.fileno() in extra:
                         raise ValueError("Invalid or repeated Quickshell stream")
@@ -361,6 +363,8 @@ class Desktop:
                 ipc, = endpoints(parent, b"Q", 1)
                 stack.enter_context(ipc)
                 parent.close()
+                if channels and "actions" in channels:
+                    channels["actions"].close()
             yield process
             if shell and process.poll() is None:
                 ipc.sendall(b"\x01")

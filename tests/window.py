@@ -22,8 +22,12 @@ def pacing_report(log, submitted, shown, idle, timeouts):
     require(ticks == submitted + idle + timeouts and changed + held + unknown == sampled == min(ticks, 512),
             "Inconsistent display link counts")
     require(changed <= max(0, shown-1) and (shown or not held), "No presented drawable for link samples")
+    retained = min(submitted, 512)
     for name, lower, upper in ((b"link intervals", changed + held, min(ticks, 512)-1),
                                (b"Linux handoff intervals", 1, min(submitted, 512)-1),
+                               (b"handoff to encoding", retained, retained),
+                               (b"handoff to command completion", retained, retained),
+                               (b"Metal GPU duration", 0, retained),
                                (b"handoff to presentation", 0, min(shown, 512))):
         rows = re.findall(rb"^Pacing " + name + rb" (\d+) samples"
                           rb"(?:, p50 (\d+) us, p95 (\d+) us, p99 (\d+) us, longest (\d+) us)?$", log, re.MULTILINE)

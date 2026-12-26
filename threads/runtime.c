@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 typedef unsigned long word;
-enum { PAGE = 16384, THREADS = 16, STACK_LIMIT = 32 << 20 };
+enum { PAGE = 16384, THREADS = 64, STACK_LIMIT = 32 << 20 };
 
 static thread_range valid;
 static thread_call forward_call;
@@ -350,7 +350,7 @@ static int busy(word low, word high) {
 }
 
 static long change_memory(const word *r) {
-    if (r[1] <= 1ul << 30) {
+    if (r[1] <= ULONG_MAX - (PAGE - 1)) {
         word length = page_end(r[1]);
         if (r[0] <= ULONG_MAX - length && busy(r[0], r[0] + length)) return -16;
     }
@@ -440,6 +440,39 @@ static long signal_mask(const word *r) {
     return 0;
 }
 
+static long affinity(const word *r) {
+    if (!r[1] || r[1] % sizeof(word)) return -22;
+    struct thread *target = NULL;
+    int id = (int)r[0];
+    if (!id || id == (int)self->tid) target = self;
+    else if (id == (int)leader->tid) target = leader;
+    else {
+        for (int i = 0; i < THREADS; ++i)
+            if (!children[i].finished && id == (int)children[i].tid) target = &children[i];
+        if (!target) return -3;
+    }
+    word mask[16] = {0};
+#ifdef __APPLE__
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n <= 0 || (word)n > sizeof mask * CHAR_BIT) return -22;
+    for (long cpu = 0; cpu < n; ++cpu) mask[cpu / 64] |= 1ul << (cpu % 64);
+#else
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    int error = pthread_getaffinity_np(target->pthread, sizeof cpus, &cpus);
+    if (error) return error == ESRCH ? -3 : -22;
+    _Static_assert(sizeof cpus <= sizeof mask, "CPU mask capacity");
+    memcpy(mask, &cpus, sizeof cpus);
+#endif
+    word words = sizeof mask / sizeof *mask;
+    while (words && !mask[words - 1]) --words;
+    word bytes = words * sizeof(word);
+    if (!bytes || r[1] < bytes) return -22;
+    if (!valid(r[2], bytes, 1)) return -14;
+    memcpy((void *)r[2], mask, bytes);
+    return (long)bytes;
+}
+
 static long syscall_locked(const word *r, const struct frame *frame) {
     switch (r[8]) {
     case 93: return (long)(r[0] & 255);
@@ -464,6 +497,7 @@ static long syscall_locked(const word *r, const struct frame *frame) {
         memcpy((void *)r[1], values, 16);
         return 0;
     }
+    case 123: return affinity(r);
     case 135: return signal_mask(r);
     case 172: return getpid();
     case 178: return (long)self->tid;
@@ -496,6 +530,7 @@ static long process_call(struct frame *frame) {
     long rc = forward_call(args);
     if (args[8] == 220 && !rc) {
         self->tid = (word)getpid();
+        self->pthread = pthread_self();
         self->clear = args[0] & 0x200000 ? args[4] : 0;
     }
     if (args[8] == 221 && rc == LONG_MIN) frame->x[8] = 93;
@@ -545,7 +580,7 @@ long thread_run(word *sp, thread_range check, thread_call service, int old, stru
     counts = (struct thread_stats){0};
     exiting = 0;
     legacy = old;
-    struct thread main_context = {.tid = (word)getpid(), .sigmask = inherited_mask};
+    struct thread main_context = {.tid = (word)getpid(), .sigmask = inherited_mask, .pthread = pthread_self()};
     self = leader = &main_context;
     long rc = enter_thread(self, (word)sp, NULL);
     pthread_mutex_lock(&lock);

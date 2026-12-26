@@ -411,7 +411,7 @@ static int present(void *context, const struct lx_frame *frame) {
         [self releaseImage:-1];
         return;
     }
-    [_metrics watch:drawable handoff:_handoff];
+    [_metrics watch:drawable handoff:_handoff command:command];
     CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
     _view.viewport = size;
     BOOL matched = _check && size.width == drawable.texture.width && size.height == drawable.texture.height;

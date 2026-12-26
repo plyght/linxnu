@@ -29,7 +29,7 @@ static int bus_fd = -1, bus_pid;
 #include "qt_files.h"
 static int qt_control = -1;
 static int qt_terminal;
-static int qt_streams[STREAM_COUNT] = {-1, -1, -1};
+static int qt_streams[STREAM_COUNT] = {-1, -1, -1, -1};
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
 #include "disposition.h"
@@ -787,10 +787,12 @@ int main(int argc, char **argv) {
         if (argc < 3 || (qt_control = desktop_channel(argv[2])) < 0 || qt_control == bus_fd) return 64;
         argc -= 2;
         argv += 2;
-        while (argc >= 2 && (!strcmp(argv[1], "--niri-fd") || !strcmp(argv[1], "--shell-fd") ||
+        while (argc >= 2 && (!strcmp(argv[1], "--niri-fd") || !strcmp(argv[1], "--actions-fd") ||
+                             !strcmp(argv[1], "--shell-fd") ||
                              !strcmp(argv[1], "--terminal-fd"))) {
             if (!strcmp(argv[1], "--terminal-fd")) qt_terminal = 1;
-            int i = !strcmp(argv[1], "--niri-fd") ? STREAM_NIRI : STREAM_SHELL;
+            int i = !strcmp(argv[1], "--niri-fd") ? STREAM_NIRI :
+                    !strcmp(argv[1], "--actions-fd") ? STREAM_ACTIONS : STREAM_SHELL;
             int fd = argc < 3 ? -1 : desktop_channel(argv[2]);
             if (fd < 0 || fd == qt_control || fd == bus_fd || qt_streams[i] >= 0) return 64;
             for (int j = 0; j < STREAM_COUNT; ++j) if (qt_streams[j] == fd) return 64;
@@ -798,6 +800,7 @@ int main(int argc, char **argv) {
             argc -= 2;
             argv += 2;
         }
+        if (qt_streams[STREAM_ACTIONS] >= 0 && qt_streams[STREAM_NIRI] < 0) return 64;
     }
 #endif
 #ifdef LINXNU_WINIT

@@ -4,10 +4,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 typedef unsigned long word;
 enum {
-    PAGE = 16384, MAX_RANGES = 4096, MAP_BUDGET = 1 << 30,
+    PAGE = 16384, MAX_RANGES = 4096, FILE_LIMIT = 1 << 30,
     HEAP_LIMIT = 256 << 20, MOVE_LIMIT = 64 << 20, GROW_LIMIT = 1 << 20
 };
 
@@ -20,6 +23,22 @@ static struct region regions[MAX_RANGES + 2], heap;
 static size_t count;
 static word used, current_break;
 static unsigned char heap_access[HEAP_LIMIT / PAGE];
+
+word memory_capacity(void) {
+    static word capacity;
+    if (capacity) return capacity;
+    word bytes = 0;
+#ifdef __APPLE__
+    size_t size = sizeof bytes;
+    if (sysctlbyname("hw.memsize", &bytes, &size, NULL, 0) || size != sizeof bytes) bytes = 0;
+#else
+    long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && size > 0 && pages <= LONG_MAX / size) bytes = (word)pages * size;
+#endif
+    if (bytes < PAGE || bytes > LONG_MAX / 2) bytes = 1ul << 30;
+    capacity = bytes & ~(word)(PAGE - 1);
+    return capacity;
+}
 
 static word round_up(word n) {
     return (n + PAGE - 1) & ~(word)(PAGE - 1);
@@ -115,7 +134,7 @@ static void merge(size_t index) {
 }
 
 static long allocate(word n, word access, unsigned file_copy) {
-    if (count >= MAX_RANGES || n > MAP_BUDGET - used) return -12;
+    if (count >= MAX_RANGES || n > memory_capacity() - used) return -12;
     struct region r;
     word extra = n < GROW_LIMIT ? n : GROW_LIMIT;
     if (!reserve(&r, n + extra)) return -12;
@@ -132,7 +151,7 @@ static long allocate(word n, word access, unsigned file_copy) {
 }
 
 long memory_file(word length) {
-    if (!length || length > MAP_BUDGET) return -22;
+    if (!length || length > FILE_LIMIT) return -22;
     return allocate(round_up(length), 3, 1);
 }
 
@@ -188,7 +207,7 @@ static long change(word p, word n, word access, int unmap) {
 }
 
 static long resize(word p, word old, word length, word flags) {
-    if (!length || length > MAP_BUDGET || flags & ~1ul) return -22;
+    if (!length || length > memory_capacity() || flags & ~1ul) return -22;
     word n = round_up(length);
     size_t i = locate(p);
     if (i == count || p < regions[i].start || p + old > regions[i].end) return -14;
@@ -197,8 +216,9 @@ static long resize(word p, word old, word length, word flags) {
         long rc = change(p + n, old - n, 0, 1);
         return rc ? rc : (long)p;
     }
-    if (n - old > MAP_BUDGET - used) return -12;
+    if (n - old > memory_capacity() - used) return -12;
     struct region *r = &regions[i];
+    if (r->file_copy && n > FILE_LIMIT) return -12;
     unsigned access = r->access;
     if (p + old == r->end && r->last - r->end >= n - old + PAGE) {
         if (mprotect((void *)r->end, n - old, protection(access))) return -12;
@@ -245,7 +265,7 @@ long memory_call(const word *r) {
         if (access != 4 || p % PAGE) return -22;
         if (!n) return 0;
     } else if (nr != 215 && nr != 216 && nr != 222 && nr != 226) return -38;
-    if (!n || n > MAP_BUDGET) return -22;
+    if (!n || n > memory_capacity()) return -22;
     n = round_up(n);
     if (nr == 222) {
         if (access & ~3ul) return -13;

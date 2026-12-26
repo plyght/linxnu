@@ -45,6 +45,7 @@ def resources(work, offline, source):
 
 def prepare(objects):
     images = {o.elf.name: o for o in objects}
+    qt.activate_keyboard(images)
     egl_client.bootstrap(images)
     egl_client.export(images["libQt6Gui.so.6"], {
         "_ZN14QSurfaceFormatC1Ev": "qt_init_format",

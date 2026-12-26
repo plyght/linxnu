@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from compose import UTILITIES, utilities
 from elf import require
 from installed import mounted, root_image
+from program_selection import exercise
 
 SCRIPT = rb"""set -eu -o pipefail
 /bin/sh -c 'echo child'
@@ -90,6 +91,7 @@ def inspect(reader, work, image, extra):
 
 
 def test(reader, command):
+    exercise()
     extra = utilities()
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder) / "work"

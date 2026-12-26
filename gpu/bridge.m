@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import "bridge.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -143,19 +144,39 @@ static void presentation(const unsigned long long *times, unsigned long long sub
     @synchronized (self) { ++_timeouts; }
 }
 - (void)watch:(id<MTLDrawable>)drawable {
-    [self watch:drawable handoff:0];
+    [self watch:drawable handoff:0 command:nil];
 }
 - (void)displayLink:(double)time {
     @synchronized (self) {
         _pacing.links[_pacing.ticks++%HISTORY] = lx_microseconds(time);
     }
 }
-- (void)watch:(id<MTLDrawable>)drawable handoff:(double)time {
+- (void)watch:(id<MTLDrawable>)drawable handoff:(double)time command:(id<MTLCommandBuffer>)command {
     unsigned long long index;
     @synchronized (self) {
         index = _submitted++;
         _times[index%HISTORY] = ULLONG_MAX;
         _pacing.handoffs[index%HISTORY] = lx_microseconds(time);
+        _pacing.encoded[index%HISTORY] = time ? lx_microseconds(CACurrentMediaTime()) : 0;
+        _pacing.completed[index%HISTORY] = 0;
+        _pacing.gpu[index%HISTORY] = 0;
+    }
+    if (time && command) {
+        dispatch_group_enter(_pending);
+        [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+            unsigned long long done = lx_microseconds(CACurrentMediaTime());
+            if (finished.status == MTLCommandBufferStatusCompleted) {
+                double start = finished.GPUStartTime, end = finished.GPUEndTime;
+                @synchronized (self) {
+                    if (self->_submitted-index <= HISTORY) {
+                        self->_pacing.completed[index%HISTORY] = done;
+                        if (start > 0 && end > start)
+                            self->_pacing.gpu[index%HISTORY] = lx_microseconds(end-start);
+                    }
+                }
+            }
+            dispatch_group_leave(self->_pending);
+        }];
     }
     dispatch_group_enter(_pending);
     [drawable addPresentedHandler:^(id<MTLDrawable> frame) {

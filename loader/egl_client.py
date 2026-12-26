@@ -48,13 +48,17 @@ def bind(images, objects, libraries):
     return slots
 
 
-def programs(objects, records):
+def needs_egl(images):
     required = {"libEGL.so.1", "libGLESv2.so.2", "libwayland-client.so.0", "libwayland-egl.so.1"}
+    return required <= {image.name for image in images}
+
+
+def programs(objects, records):
     clients = []
     mask = []
     for record in records:
         graph = [objects[i] for i in record[4:4 + record[0]]]
-        active = required <= {obj.elf.name for obj in graph}
+        active = needs_egl(obj.elf for obj in graph)
         mask.append(int(active))
         if active:
             clients.append(graph[0])

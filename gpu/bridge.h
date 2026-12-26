@@ -13,7 +13,7 @@ int lx_metal_wait(id<MTLCommandBuffer>,uint32_t);
 
 @interface LXMetrics : NSObject
 - (void)watch:(id<MTLDrawable>)drawable;
-- (void)watch:(id<MTLDrawable>)drawable handoff:(double)time;
+- (void)watch:(id<MTLDrawable>)drawable handoff:(double)time command:(id<MTLCommandBuffer>)command;
 - (void)displayLink:(double)time;
 - (void)idle;
 - (void)timeout;

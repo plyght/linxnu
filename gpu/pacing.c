@@ -6,6 +6,7 @@ enum { HISTORY = 512 };
 
 struct lx_pacing {
     unsigned long long ticks, links[HISTORY], handoffs[HISTORY];
+    unsigned long long encoded[HISTORY], completed[HISTORY], gpu[HISTORY];
 };
 
 struct lx_intervals {
@@ -16,6 +17,7 @@ struct lx_intervals {
 struct lx_pacing_report {
     unsigned changed, held, unknown;
     struct lx_intervals display, linux_frames, latency;
+    struct lx_intervals encoding, completion, gpu;
 };
 
 static int compare_time(const void *left, const void *right) {
@@ -57,6 +59,14 @@ static void lx_pacing_measure(const struct lx_pacing *p, const unsigned long lon
             r->linux_frames.samples[r->linux_frames.count++] = ready-previous;
         if (ready && t != ULLONG_MAX && t >= ready)
             r->latency.samples[r->latency.count++] = t-ready;
+        unsigned long long encoded = p->encoded[i%HISTORY], done = p->completed[i%HISTORY];
+        if (ready && encoded >= ready) {
+            r->encoding.samples[r->encoding.count++] = encoded-ready;
+            if (done >= encoded) {
+                r->completion.samples[r->completion.count++] = done-ready;
+                if (p->gpu[i%HISTORY]) r->gpu.samples[r->gpu.count++] = p->gpu[i%HISTORY];
+            }
+        }
         previous = ready;
     }
     previous = 0;
@@ -101,5 +111,8 @@ static void lx_pacing_print(FILE *log, const struct lx_pacing *p, const unsigned
             p->ticks,r.changed+r.held+r.unknown,r.changed,r.held,r.unknown);
     lx_distribution(log,"link intervals",&r.display);
     lx_distribution(log,"Linux handoff intervals",&r.linux_frames);
+    lx_distribution(log,"handoff to encoding",&r.encoding);
+    lx_distribution(log,"handoff to command completion",&r.completion);
+    lx_distribution(log,"Metal GPU duration",&r.gpu);
     lx_distribution(log,"handoff to presentation",&r.latency);
 }

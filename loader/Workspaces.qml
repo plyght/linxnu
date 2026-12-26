@@ -52,8 +52,20 @@ Card {
                 height: 24
                 radius: width / 2
                 color: modelData.isFocused ? Theme.colors.accent : "transparent"
-                Accessible.role: Accessible.Indicator
+                function activate() {
+                    if (switcher.enabled)
+                        NiriMsg.focusWorkspace(modelData.id)
+                }
+                Accessible.role: Accessible.Button
                 Accessible.name: "Workspace " + modelData.idx + (modelData.isFocused ? ", focused" : "")
+                Accessible.onPressAction: activate()
+                MouseArea {
+                    id: switcher
+                    anchors.fill: parent
+                    enabled: !!Quickshell.env("LINXNU_NIRI_ACTIONS") && !chip.modelData.isFocused
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: chip.activate()
+                }
                 Text {
                     anchors.centerIn: parent
                     text: chip.modelData.idx

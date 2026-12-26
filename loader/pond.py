@@ -55,6 +55,15 @@ def event_model(data):
         first = data.index(start)
         last = data.index(end, first + len(start))
         data = data[:first] + data[last:]
+    for before, after in (
+        (b'path: Quickshell.env("NIRI_SOCKET")', b'path: Quickshell.env("LINXNU_NIRI_ACTIONS")'),
+        (b"    id: moveTimeout\n    interval: 1500", b"    id: moveTimeout\n    interval: 30000"),
+        (b"    moveSocket.connected = true;", b"    if (moveSocket.connected) _nextMoveAction();\n"
+                                           b"    else moveSocket.connected = true;"),
+        (b"    moveSocket.connected = false;", b"    if (!success) moveSocket.connected = false;"),
+    ):
+        require(data.count(before) == 1, "unexpected Pond action socket")
+        data = data.replace(before, after)
     require(b"execDetached" not in data and b"Process {" not in data, "unexpected process in Pond model")
     return data
 
@@ -152,7 +161,7 @@ def components(root):
 def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
-                                                        2536, "1e1258104c86156b6683175471a6f745aaca3a573e52307c85db5ffa89fdc9a7")
+                                                        3065, "9778b3c6682fbf83a745b9a69de0bc2580d52f2f93b73e37251594ca4ab17944")
     files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),
                                                            2609, "bf01e96840ae8d67c39b9f3c892ab91b38dbe31e4a3e2b0c6c30c3c0b6aea564")
     module = str(PLUGIN.parent / "qmldir")

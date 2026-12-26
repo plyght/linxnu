@@ -1,6 +1,11 @@
 .PHONY: format-check lint typecheck quality blood-quality check-pool check-scripts check-input-flow
 
 check: check-pool check-scripts check-input-flow
+.PHONY: check-loader-calls
+check: check-loader-calls
+check-loader-calls: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/loader_calls.c -o build/test-loader-calls
+	./build/test-loader-calls
 .PHONY: check-pacing
 check: check-pacing
 check-pacing: | build

@@ -7,9 +7,16 @@ import tempfile
 from pathlib import Path
 
 from compose import BUS_CLIENTS, ThreadImage, UTILITIES, generate, program_record, write_bundle
-from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, require, resolve
+from egl_client import needs_egl
+from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, mapped_size, require, resolve
 from plan import annotations
 from session import launch, root_handles, root_image
+
+MAX_REQUESTS = 4095
+
+
+class ReaderError(ValueError):
+    pass
 
 
 def receive(sock, size):
@@ -17,7 +24,8 @@ def receive(sock, size):
     view = memoryview(data)
     while view:
         count = sock.recv_into(view)
-        require(count > 0, "Linux image reader disconnected")
+        if count <= 0:
+            raise ReaderError("Linux image reader disconnected")
         view = view[count:]
     return bytes(data)
 
@@ -31,11 +39,17 @@ class Files:
         self.paths = {}
         self.bytes = 0
         self.names = None
+        self.requests = 0
+
+    def request(self, name):
+        require(self.requests < MAX_REQUESTS, "Linux image reader request limit reached")
+        self.requests += 1
+        self.sock.sendall(struct.pack("<H", len(name)) + name)
+        return struct.unpack("<q", receive(self.sock, 8))[0]
 
     def inventory(self):
         if self.names is None:
-            self.sock.sendall(b"\x08\0/usr/bin")
-            size, = struct.unpack("<q", receive(self.sock, 8))
+            size = self.request(b"/usr/bin")
             require(0 <= size <= 1 << 20, "invalid executable directory size")
             data = receive(self.sock, size)
             items = data.decode("ascii").split("\0")
@@ -54,11 +68,17 @@ class Files:
                 "invalid Linux image path")
         name = ("/" + path.as_posix()).encode("ascii")
         require(len(name) < 80, "Linux image path too long")
-        self.sock.sendall(struct.pack("<H", len(name)) + name)
-        size, = struct.unpack("<q", receive(self.sock, 8))
+        size = self.request(name)
         if size == -2:
             return None
-        require(0 < size <= MAX_FILE, "unexpected file type, mode or size")
+        if size < 0:
+            reason = {-8: "short read or unsupported file header", -13: "access, file type, mode, size or read budget",
+                      -18: "path crosses a mount", -20: "invalid directory", -40: "invalid symbolic link"}
+            if size not in reason:
+                raise ReaderError(f"Linux image reader failed for {path} with status {size}")
+            raise ValueError(f"{path} ({reason[size]}, reader status {size})")
+        if not 0 < size <= MAX_FILE:
+            raise ReaderError("invalid file size from Linux image reader")
         data = receive(self.sock, size)
         require(size >= 64 or (path.parent == Path("usr/bin") and data.startswith(b"#!")), "short ELF image")
         return data
@@ -76,10 +96,33 @@ class Files:
                 else:
                     require(path.name not in self.paths, "ambiguous installed library")
                     require(len(self.paths) < MAX_IMAGES, "too many installed objects")
-                    image = Elf(path.name, data)
+                    try:
+                        image = Elf(path.name, data)
+                    except ValueError as error:
+                        raise ValueError(f"{path} ({error})") from error
                     self.paths[path.name] = path
             self.images[path] = image
         return self.images[path] is not None
+
+    def command(self, name, names, first, scripts):
+        path = Path("usr/bin", name)
+        if path not in self:
+            require(first and path in self.script_data, "missing installed executable " + name)
+            data = self.script_data[path]
+            if data.split(b"\n", 1)[0][2:].lstrip().startswith(b"/usr/bin/env"):
+                require("env" in names, "include env with installed env scripts")
+            scripts[path] = data
+            return None
+        graph = resolve(path, self, self.images.__getitem__)
+        if first is None:
+            require(self.read(Path("bin/sh")) == graph[0].data, "first program must match /bin/sh")
+            interp = Path(graph[0].interp[1:])
+            if self.paths[graph[1].name] != interp:
+                require(self.read(interp) == graph[1].data, "interpreter paths disagree")
+        else:
+            require(graph[1] is first[1] and graph[0].interp == first[0].interp,
+                    "incompatible installed interpreters")
+        return graph
 
     def programs(self, names):
         require(len(set(names)) == len(names) and 0 < len(names) <= MAX_IMAGES,
@@ -88,26 +131,53 @@ class Files:
         graphs = []
         scripts = {}
         for name in names:
-            path = Path("usr/bin", name)
-            if path not in self:
-                require(graphs and path in self.script_data, "missing installed executable " + name)
-                data = self.script_data[path]
-                if data.split(b"\n", 1)[0][2:].lstrip().startswith(b"/usr/bin/env"):
-                    require("env" in names, "include env with installed env scripts")
-                scripts[path] = data
-                continue
-            graph = resolve(path, self, self.images.__getitem__)
-            if not graphs:
-                require(self.read(Path("bin/sh")) == graph[0].data, "first program must match /bin/sh")
-                interp = Path(graph[0].interp[1:])
-                if self.paths[graph[1].name] != interp:
-                    require(self.read(interp) == graph[1].data, "interpreter paths disagree")
-            else:
-                require(graph[1] is graphs[0][1] and graph[0].interp == graphs[0][0].interp,
-                        "incompatible installed interpreters")
-            graphs.append(graph)
+            graph = self.command(name, names, graphs[0] if graphs else None, scripts)
+            if graph:
+                graphs.append(graph)
         self.scripts = scripts
         return graphs
+
+    def select(self, limit, required=(), linux=False):
+        require(1 <= limit <= MAX_IMAGES, "invalid command limit")
+        require(not self.images, "selection needs a fresh image reader")
+        require(len(set(required)) == len(required), "duplicate required command")
+        names = ["bash", *(name for name in required if name != "bash")]
+        require(len(names) <= limit, "required commands exceed the selection limit")
+        available = self.inventory()
+        for name in names:
+            require(name in available, "required command missing from inventory " + name)
+        graphs = self.programs(names)
+        bundle = Bundle(linux, adjacent=True)
+
+        def include(graph):
+            require(not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
+            size = sum(mapped_size(obj.elf) for obj in bundle.objects)
+            size += sum(mapped_size(elf) for elf in graph if elf.name not in bundle.ids)
+            require(size <= MAX_PLAN, "combined ELF mapping limit reached")
+            bundle.add(graph)
+
+        for graph in graphs:
+            include(graph)
+        excluded = {}
+        for name in sorted(set(available) - set(names), key=lambda item: (item != "env", item)):
+            if len(names) == limit:
+                excluded[name] = "command limit reached"
+                continue
+            if self.requests == MAX_REQUESTS:
+                excluded[name] = "Linux image reader request limit reached"
+                continue
+            saved = self.images.copy(), self.paths.copy(), self.script_data.copy(), self.scripts.copy(), self.bytes
+            try:
+                graph = self.command(name, names, graphs[0], self.scripts)
+                if graph:
+                    include(graph)
+                names.append(name)
+            except ReaderError:
+                raise
+            except ValueError as error:
+                self.images, self.paths, self.script_data, self.scripts, self.bytes = saved
+                excluded[name] = str(error)
+        return bundle, excluded
 
 
 @contextlib.contextmanager
@@ -143,21 +213,36 @@ def reader(command, handles, evidence=None, *, report=None):
                 "Linux image inspection failed to unmount cleanly")
 
 
-def prepare(files, graphs, path, linux):
-    objects, programs, sources = [], [], []
-    ids = {}
-    with tempfile.TemporaryDirectory(dir=path.parent) as work:
-        for graph in graphs:
-            for elf in graph:
-                if elf.name not in ids:
-                    ids[elf.name] = len(objects)
-                    positions = annotations(elf)
-                    objects.append(ThreadImage(elf, len(objects), linux, positions))
-                    sources.append(files.paths[elf.name])
-            programs.append(program_record(graph, ids))
-        target = Path(work) / "installed.s"
-        write_bundle(target, linux, objects, programs, sources, scripts=files.scripts.items())
-        target.replace(path)
+class Bundle:
+    def __init__(self, linux, *, adjacent=False):
+        self.linux = linux
+        self.adjacent = adjacent
+        self.objects = []
+        self.programs = []
+        self.ids = {}
+
+    def add(self, graph):
+        ids = self.ids.copy()
+        pending = []
+        for elf in graph:
+            if elf.name not in ids:
+                ids[elf.name] = len(ids)
+                try:
+                    pending.append(ThreadImage(elf, ids[elf.name], self.linux, annotations(elf)))
+                except ValueError as error:
+                    raise ValueError(f"{elf.name} ({error})") from error
+        record = program_record(graph, ids)
+        self.ids = ids
+        self.objects.extend(pending)
+        self.programs.append(record)
+
+    def write(self, files, path):
+        sources = [files.paths[obj.elf.name] for obj in self.objects]
+        with tempfile.TemporaryDirectory(dir=path.parent) as work:
+            target = Path(work) / "installed.s"
+            write_bundle(target, self.linux, self.objects, self.programs, sources,
+                         adjacent=self.adjacent, scripts=files.scripts.items())
+            target.replace(path)
 
 
 def main():
@@ -167,17 +252,23 @@ def main():
     parser.add_argument("--reader", type=Path, default=Path("build/inspect"))
     parser.add_argument("--runner", default="")
     parser.add_argument("--linux", action="store_true")
-    parser.add_argument("--discover", action="store_true", help="Resolve eligible ARM64 programs and shell scripts in /usr/bin")
-    parser.add_argument("--list", action="store_true", help="List candidate names without preparing any code")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--discover", action="store_true", help="Resolve eligible ARM64 programs and shell scripts in /usr/bin")
+    modes.add_argument("--list", action="store_true", help="List candidate names without preparing any code")
+    modes.add_argument("--select", metavar="COUNT", type=int,
+                       help="Check adaptation of up to COUNT commands including Bash and any required names")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true")
     actions.add_argument("--desktop", action="store_true")
-    args = parser.parse_args()
-    if args.list and (args.programs or args.prepare or args.desktop or args.discover):
+    args = parser.parse_intermixed_args()
+    if args.list and (args.programs or args.prepare or args.desktop):
         parser.error("--list only accepts an image and reader options")
     if args.discover and args.programs:
         parser.error("use --discover or supply program names")
-    if not args.programs and not args.discover and not args.list:
+    if args.select is not None:
+        if args.desktop or not 1 <= args.select <= MAX_IMAGES:
+            parser.error(f"--select accepts 1 to {MAX_IMAGES} standalone commands")
+    elif not args.programs and not args.discover and not args.list:
         args.programs = ["bash", "cat", *UTILITIES]
         if args.desktop:
             from clients import CLIENTS
@@ -189,12 +280,24 @@ def main():
             for name in files.inventory():
                 print(name)
             return
-        graphs = files.discovered() if args.discover else files.programs(args.programs)
+        if args.select is not None:
+            bundle, excluded = files.select(args.select, args.programs, args.linux)
+            count = len(bundle.programs)
+        else:
+            graphs = files.discovered() if args.discover else files.programs(args.programs)
+            count = len(graphs)
+    if args.select is not None:
+        for name in files.names:
+            print(f"Excluded {name} ({excluded[name]})" if name in excluded else f"Selected {name}")
     scripts = "1 script" if len(files.scripts) == 1 else f"{len(files.scripts)} scripts"
-    print(f"Resolved {len(graphs)} commands, {scripts}, {len(files.paths)} distinct ELF objects and {files.bytes} bytes")
+    print(f"Resolved {count} commands, {scripts}, {len(files.paths)} distinct ELF objects and {files.bytes} bytes")
     if args.prepare:
         output = Path("build/ref-installed.s" if args.linux else "build/installed.s")
-        prepare(files, graphs, output, args.linux)
+        if args.select is None:
+            bundle = Bundle(args.linux)
+            for graph in graphs:
+                bundle.add(graph)
+        bundle.write(files, output)
     elif args.desktop:
         output = Path("build/ref-desktop-root.s" if args.linux else "build/desktop-root.s")
         generate(output, args.linux, "desktop", (files, graphs))

@@ -267,10 +267,23 @@ static void pressure(void) {
     CHECK(memory_valid(p + (i - 2) * P, P, 0));
     CHECK(protect(p, 8194 * P, 1) == 0 && memory_valid(p, 8194 * P, 0));
     CHECK(unmap(p, 8194 * P) == 0);
-    p = mapping(1024ul * M, 0);
-    CHECK(discard(p, P) == 0);
-    CHECK(call(222, 0, P, 3, 0x22, ~0ul, 0) < 0);
-    CHECK(unmap(p, 1024ul * M) == 0);
+    word limit = memory_capacity();
+    CHECK(limit >= 128 * M && !(limit % P));
+    word length = limit < 2048ul * M ? limit : 2048ul * M;
+    p = mapping(length, 0);
+    CHECK(call(222, 0, limit - length + P, 3, 0x22, ~0ul, 0) == -12);
+    CHECK(call(222, 0, limit + 1, 3, 0x22, ~0ul, 0) < 0);
+    CHECK(memory_file(1024ul * M + 1) < 0);
+    CHECK(protect(p, P, 3) == 0 && protect(p + length - P, P, 3) == 0);
+    *(unsigned char *)p = 43;
+    *(unsigned char *)(p + length - 1) = 91;
+    CHECK(!memory_valid(p + P, P, 1) && memory_valid(p + length - 1, 1, 1));
+    word step = (word)sysconf(_SC_PAGESIZE);
+    word live = resident(p, length, step);
+    CHECK(live < 8 * M);
+    CHECK(discard(p + length - P, P) == 0 && *(unsigned char *)(p + length - 1) == 0);
+    CHECK(*(unsigned char *)p == 43 && unmap(p, length) == 0);
+    printf("Host-sized mapping limit=%lu sparse=%lu resident=%lu\n", limit, length, live);
     memory_reset();
 }
 

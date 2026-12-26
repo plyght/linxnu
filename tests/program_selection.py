@@ -1,0 +1,114 @@
+import contextlib
+import io
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+from compose import utilities
+from elf import ELFS, ROOT, load, require
+from installed import Files, MAX_REQUESTS, ReaderError
+
+
+class Inventory:
+    def __init__(self, entries):
+        self.data = entries
+        self.requests = []
+        self.reply = io.BytesIO()
+
+    def sendall(self, packet):
+        name = packet[2:].decode("ascii")
+        require(not self.reply.read() and len(name) == struct.unpack_from("<H", packet)[0], "Bad reader packet")
+        self.requests.append(name)
+        if name == "/usr/bin":
+            data = b"".join(path[9:].encode("ascii") + b"\0" for path in self.data if path.startswith("/usr/bin/"))
+        else:
+            data = self.data.get(name, -2)
+        if isinstance(data, int):
+            self.reply = io.BytesIO(struct.pack("<q", data))
+        else:
+            self.reply = io.BytesIO(struct.pack("<q", len(data)) + data)
+
+    def recv_into(self, view):
+        return self.reply.readinto(view[:32768])
+
+
+def rejected(action, message, kind=ValueError):
+    try:
+        action()
+    except kind as error:
+        require(message in str(error), f"Unexpected rejection {error}")
+        return
+    raise AssertionError(f"Expected rejection {message}")
+
+
+def exercise():
+    source = {"/" + str(path): load(ROOT / path, digest).data for path, digest in ELFS.items()}
+    source["/bin/sh"] = source["/usr/bin/bash"]
+    source["/lib/ld-linux-aarch64.so.1"] = source["/usr/lib/ld-linux-aarch64.so.1"]
+    app = Path("usr/bin/cat")
+    cat = load(ROOT / app, ELFS[app])
+    relocation = bytearray(cat.data)
+    struct.pack_into("<I", relocation, cat.sections[".rela.dyn"][4] + 8, 1)
+    source.update({
+        "/usr/bin/env": utilities()["usr/bin/env"],
+        "/usr/bin/a-bad": b"x" * 64,
+        "/usr/bin/a-dependency": cat.data.replace(b"libc.so.6", b"libz.so.9"),
+        "/usr/bin/a-rela": bytes(relocation),
+        "/usr/bin/a-script": b"#!/usr/bin/env bash\nexit 12\n",
+        "/usr/bin/a-status": -13,
+    })
+    source.update({f"/usr/bin/z{n}": cat.data for n in range(512)})
+    rejected(Files(Inventory(source)).discovered, "empty or duplicate program list")
+    rejected(lambda: Files(Inventory(source)).select(1, ("cat",)), "exceed the selection limit")
+    rejected(lambda: Files(Inventory(source)).select(2, ("no-such-command",)), "missing from inventory")
+    rejected(lambda: Files(Inventory(source)).select(2, ("a-dependency",)), "missing approved dependency")
+    rejected(lambda: Files(Inventory({**source, "/bin/sh": cat.data})).select(1), "must match /bin/sh")
+    for reverse in (False, True):
+        reader = Inventory(dict(reversed(source.items())) if reverse else source)
+        files = Files(reader)
+        bundle, excluded = files.select(5, ("lua",), linux=not reverse)
+        names = [bundle.objects[record[4]].elf.name for record in bundle.programs]
+        require(names == ["bash", "lua", "env", "cat"] and list(files.scripts) == [Path("usr/bin/a-script")],
+                "Wrong priority or script selection")
+        require(set(files.inventory()) - excluded.keys() == set(names) | {"a-script"}, "Unreported candidate")
+        require("ET_DYN" in excluded["a-bad"] and "libz.so.9" in excluded["a-dependency"] and
+                "unsupported RELA" in excluded["a-rela"] and "status -13" in excluded["a-status"],
+                "Wrong exclusion reason")
+        require(all(excluded[f"z{n}"] == "command limit reached" for n in range(512)) and
+                not any(path.startswith("/usr/bin/z") for path in reader.requests), "Unbounded command reads")
+        require(len(files.paths) == len(bundle.objects) == len(bundle.ids) and
+                all(bundle.ids[obj.elf.name] == i for i, obj in enumerate(bundle.objects)) and
+                files.bytes == sum(len(obj.elf.data) for obj in bundle.objects) + sum(map(len, files.scripts.values())),
+                "Rejected command polluted the bundle")
+        require(reader.requests.count("/usr/lib/libc.so.6") == 1 and
+                reader.requests.count("/usr/bin") == 1, "Accepted objects or directory read twice")
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            output = Path(folder, "commands.s")
+            bundle.write(files, output)
+            data = output.read_bytes()
+            require(data.index(b"\nLsite_img0_") < data.index(b"\n.globl _distro_ld\n") and
+                    b"/usr/bin/a-script" in data and b"/usr/bin/a-rela" not in data,
+                    "Adapters separated from code or the wrong commands were emitted")
+    small = {name: data for name, data in source.items() if not name.startswith("/usr/bin/") or name == "/usr/bin/bash"}
+    rejected(Files(Inventory({**small, "/usr/bin/a-bad": b"x" * 64})).discovered, "ET_DYN")
+    rejected(lambda: Files(Inventory({**small, "/usr/bin/error": -5})).select(2), "status -5", ReaderError)
+    rejected(lambda: Files(Inventory({**small, "/usr/bin/short": 0})).select(2), "invalid file size", ReaderError)
+    rejected(lambda: Files(Inventory({**small, "/usr/bin/broken": 12})).select(2), "disconnected", ReaderError)
+    reader = Inventory({**small, **{f"/usr/bin/missing{i}": -2 for i in range(4200)}})
+    files = Files(reader)
+    bundle, excluded = files.select(2)
+    require(len(reader.requests) == MAX_REQUESTS and len(excluded) == 4200 and len(bundle.programs) == 1 and
+            any("request limit" in message for message in excluded.values()), "Lost reader termination budget")
+    large = bytearray(cat.data)
+    struct.pack_into("<Q", large, 64 + 56 * cat.ph.index(cat.rw) + 40, 32 << 20)
+    roomy = {**small, "/usr/bin/cat": cat.data, **{f"/usr/bin/a{i}": bytes(large) for i in range(8)}}
+    bundle, excluded = Files(Inventory(roomy)).select(10)
+    require(excluded == {"a7": "combined ELF mapping limit reached"} and len(bundle.programs) == 9 and
+            "cat" in bundle.ids, "A large mapping prevented a smaller compatible program from fitting")
+    print("PASS bounded ARM64 command selection, adaptation failures, stable priorities and complete exclusion reports")
+
+
+if __name__ == "__main__":
+    exercise()

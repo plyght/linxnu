@@ -1,4 +1,5 @@
 import mmap
+import os
 import shutil
 import sys
 import tempfile
@@ -11,6 +12,15 @@ set -eu
 echo begin
 python3.14 -I -B -S -c '
 import _thread as t, posix as os
+affinity = os.sched_getaffinity(0)
+assert affinity and os.sched_getaffinity(os.getpid()) == affinity
+print("allowed", *sorted(affinity), flush=True)
+try:
+    os.sched_getaffinity(2147483647)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError("foreign process visible")
 path = "/usr/lib/os-release"
 fd = os.open(path, os.O_RDONLY)
 initial = os.pread(fd, 100, 0)
@@ -26,6 +36,7 @@ local.id = -1
 def job(i):
     local.id = i
     try:
+        assert os.sched_getaffinity(t.get_native_id()) == affinity == os.sched_getaffinity(os.getpid())
         alias = os.dup(fd)
         data = os.read(alias, 5)
         assert os.pread(alias, 4, 0) == b"NAME"
@@ -44,6 +55,7 @@ try:
     for lock in ready:
         assert lock.acquire(timeout=5)
     assert len(seen) == count and local.id == -1
+    assert all(os.sched_getaffinity(tid) == affinity for tid, _ in seen.values())
     assert len({t.get_native_id()} | {item[0] for item in seen.values()}) == count + 1
     assert sorted(item[1] for item in seen.values()) == sorted(initial[p:p+5] for p in range(5,25,5))
     assert os.lseek(fd, 0, 1) == 25
@@ -68,6 +80,25 @@ finally:
 assert errors == [11, 16, 30]
 assert os.read(fd, 6) == initial[25:31]
 print("workers", count, "shared", os.lseek(fd, 0, 1), "fork exec write", *errors, flush=True)
+gate = t.allocate_lock()
+gate.acquire()
+waiting = [t.allocate_lock() for _ in range(20)]
+for lock in waiting:
+    lock.acquire()
+def pause(lock):
+    lock.release()
+    with gate:
+        pass
+tasks = []
+try:
+    for lock in waiting:
+        tasks.append(t.start_joinable_thread(lambda lock=lock: pause(lock)))
+    assert all(lock.acquire(timeout=5) for lock in waiting)
+    print("concurrent", len(tasks), flush=True)
+finally:
+    gate.release()
+    for task in tasks:
+        task.join()
 pid = os.fork()
 if not pid:
     os.execv("/usr/bin/dash", ["dash", "-c", "echo child"])
@@ -93,7 +124,9 @@ os._exit(23)
 echo joined
 """
 EXPECTED = b"""begin
+allowed %s
 workers 4 shared 31 fork exec write 11 16 30
+concurrent 20
 child
 42
 resumed
@@ -104,13 +137,16 @@ joined
 
 
 def test(command):
+    cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else range(os.cpu_count())
+    expected = EXPECTED % b" ".join(str(cpu).encode() for cpu in cpus)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         cwd = root / "work"
         cwd.mkdir()
         for kind in ("ext4", "btrfs-16"):
-            used = session(command, cwd, BASE / (kind + ".img"), 0, SCRIPT, EXPECTED)
-            print(f"PASS {kind} shared offsets, four native threads, fork and exec after join, {used} bytes")
+            used = session(command, cwd, BASE / (kind + ".img"), 0, SCRIPT, expected)
+            print(f"PASS {kind} shared offsets, 20 concurrent workers, CPU mask {list(cpus)}, "
+                  f"fork and exec after join, {used} bytes")
         image = root / "mutated.img"
         denied = b'python3.14 -I -B -S -c "print(42)"\n'
         change(image, "lib/libpython3.14.so.1.0")
