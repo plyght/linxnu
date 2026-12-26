@@ -7,7 +7,7 @@ import fetch
 import modules
 import plan
 from catalog import PACKAGES
-from desktop_packages import DESKTOP
+from desktop_packages import DESKTOP, WAYLAND_SERVER
 from elf import require
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wayland"))
@@ -41,7 +41,7 @@ def connect(egl):
 
 def graph():
     images = desktop.graph("niri")
-    entries = [CLIENT, WINDOW, EGL, Path("usr/lib/libwayland-cursor.so.0")]
+    entries = [WAYLAND_SERVER, CLIENT, WINDOW, EGL, Path("usr/lib/libwayland-cursor.so.0")]
     paths = modules.extend(images, entries, [(desktop.ROOT, desktop.ELFS), (ROOT, {WINDOW: DIGEST})])
     return images, paths
 

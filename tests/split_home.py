@@ -17,6 +17,8 @@ def prepare(root, files, variant):
     system, home, _, _ = text.splitlines(True)
     if variant == "compressed":
         options.extend(("--compress", "zstd:1"))
+    elif variant == "block-group-tree":
+        options.extend(("--compress", "zstd:1", "-O", "block-group-tree"))
     elif variant == "foreign":
         other = text.splitlines()[2].split()[0]
         table.write_text(system + other + home[home.index(" "):])
@@ -94,10 +96,10 @@ if __name__ == "__main__":
         member.type = tarfile.DIRTYPE
         member.mode = 0o755
         files[path] = member, None
-    for case in ("original", "compressed", "comment", "removable"):
+    for case in ("original", "compressed", "block-group-tree", "comment", "removable"):
         verify(sys.argv[1:], files, case, True)
     for case in ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
                  "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary",
                  "nested", "alias", "escaped"):
         verify(sys.argv[1:], files, case, False)
-    print("PASS 4 verified Btrfs layouts and 18 unsafe or unsupported layouts refused, all images unchanged")
+    print("PASS 5 verified Btrfs layouts and 18 unsafe or unsupported layouts refused, all images unchanged")

@@ -6,7 +6,7 @@ from pathlib import Path
 import assets
 import qt
 import winit
-from desktop_packages import ALIASES, ELFS, IMAGE_COUNTS, regular, require
+from desktop_packages import ALIASES, ELFS, regular, require
 from elf import file_digests
 from fetch import checked, members
 
@@ -93,7 +93,7 @@ def manifest(out, linux, images, plugins, files):
 
 def emit(out, linux, files):
     images, _ = winit.graph()
-    require(len(images) == IMAGE_COUNTS["niri"] + 5 and len(files) == 39, "unexpected Niri file set")
+    require(len(images) == 59 and len(files) == 39, "unexpected Niri file set")
     manifest(out, linux, images, [winit.WINDOW], files)
     regular(assets.KEYMAP, 71416, assets.MAP_DIGEST)
     print(".p2align 3\n.globl _lx_keymap\n_lx_keymap:", file=out)

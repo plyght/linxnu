@@ -21,8 +21,9 @@ from volumes import digest, table
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
+from desktop_packages import AURORA, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, mounted, reader
-from media import BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, report_lines, summary
+from media import BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, inspection_report, report_lines
 
 VOLUMES = ("ext4", "btrfs-16")
 FIXTURE = BUILD / "fixture-inspect"
@@ -35,11 +36,15 @@ def commands():
 
 
 def check_summary(files):
-    result = summary(files)
+    result = inspection_report(files)
     names = commands()
     require(files.inventory() == tuple(sorted(names)), "Unexpected set of installed commands")
+    count = 122 if AURORA else 123
+    require((WAYLAND_SERVER.name in files.paths) == (not AURORA), "Unexpected Wayland server dependency")
     require(result == [f"Found {len(names)} eligible commands in /usr/bin.", "Resolved bash, niri, quickshell, foot.",
-                       "Read 123 distinct ELF files. No installed programs were started."],
+                       f"Read {count} distinct ELF files. No installed programs were started.",
+                       f"The six profile-specific libraries match LINXNU_DESKTOP_PACKAGES={PROFILE}.",
+                       "Run the full desktop check with that build before launch."],
             f"Unexpected command inventory or dependencies {result!r}")
 
 
@@ -81,6 +86,13 @@ def images(command):
                 check_summary(files)
             require(digest(path) == before, "Image changed during inspection")
         print(f"PASS {kind} resolved desktop dependencies without executing installed programs")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "mismatch.img"
+        shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)
+        change(path, "lib/libinput.so.10")
+        with root_image(path) as image, mounted(command, image) as files:
+            require(matching_profile(files) is None, "Suggested a build for a changed input library")
+        print("PASS changed libinput matched no desktop profile")
 
 
 def probe(binary, fd, selection):

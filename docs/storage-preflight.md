@@ -82,13 +82,38 @@ No installed program runs during this check. The report counts matching
 commands, lists up to twelve mismatches and identifies the first failed
 graphical file when available. A version number alone cannot confirm a match.
 
+The `--inspect` report also compares the six libraries that vary between
+builds. It suggests a profile only if all six match and lists any missing
+eligible Bash, Niri or Quickshell commands. Use `--check-desktop` with a
+matching build to check the remaining required files before launching.
+
 The desktop CI jobs use `LINXNU_DESKTOP_PACKAGES=aurora`. This selects
 [Aurora's signed December 26 snapshot](https://github.com/aurora-silicon/alarm-aurora/releases/tag/testing-20261226.3)
-for libinput, libpipewire and Mesa's libgbm. The other files come from the
-[pinned Arch Linux ARM packages](../loader/desktop_packages.json). Use a
-fresh project build directory and export this setting for each build step
-on Linux and macOS. The default without the setting is the Arch profile.
-Changing the build profile never installs packages on the Linux partition.
+for libinput, libpipewire and Mesa's libgbm, plus Arch Linux ARM zlib 1.4
+and systemd-libs 263. The other files come from the
+[pinned Arch Linux ARM packages](../loader/desktop_packages.json).
+Use a fresh project build directory and export the same setting for each
+build step on Linux and macOS. The default is `arch`. Changing the build
+profile never installs packages on the Linux partition.
+
+The [Arch minimal installer](https://github.com/aurora-silicon/alarm-aurora/releases/tag/payload-arch-minimal-51664456842)
+uses systemd-libs 262.3 and a Btrfs block group tree. The read-only Linux
+reference build read the original filesystem, ran Bash and Python and
+verified the full image digest after unmount. With `aurora-262`, all 93
+of the 117 desktop files present on the image matched. The other 24 were
+absent, including Niri and Quickshell. This image alone cannot start the
+desktop.
+
+To build with `LINXNU_DESKTOP_PACKAGES=aurora-262`, start from the verified
+installer's regular `root.img` file. After preparing `build/root.s` on macOS,
+run `make mac-inspect` and then
+`python3 -B loader/installed.py --aurora-libs path/to/root.img`.
+On Linux use `make arm-inspect` and add
+`--reader build/ref-inspect --runner qemu-aarch64` to the Python command.
+Omit the runner on ARM64. This checks the library names, sizes and pinned
+digests for libsystemd and libudev. Only after clean unmount does it cache
+those two files in `build/aurora-262/`. Each build directory needs these
+inputs. A different version stops the import.
 
 The graphical file check accepts a library link only if its basename matches
 the versioned file from the package in the same directory. It also recognizes

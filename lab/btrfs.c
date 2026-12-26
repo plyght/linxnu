@@ -10,7 +10,8 @@ enum {
     COMPAT = 172, COMPAT_RO = 180, INCOMPAT = 188, CSUM_TYPE = 196, LOG_LEVEL = 200,
     DEVICE_ID = 201, DEVICE_SIZE = 209, DEVICE_USED = 217, DEVICE_SECTOR = 233,
     DEVICE_TYPE = 237, DEVICE_UUID = 267, DEVICE_FSID = 283,
-    WRITTEN = 1, FREE_SPACE_TREE = 3, BASE_FEATURES = 0x361, DEFAULT_SUBVOL = 2, ZSTD = 1 << 4
+    WRITTEN = 1, FREE_SPACE_TREE = 3, BLOCK_GROUP_TREE = 1 << 3,
+    BASE_FEATURES = 0x361, DEFAULT_SUBVOL = 2, ZSTD = 1 << 4
 };
 
 static unsigned long le(const unsigned char *p, unsigned n) {
@@ -51,6 +52,7 @@ static int valid_primary(const unsigned char *primary, unsigned long bytes) {
     if (le(primary + BYTENR, 8) != BTRFS_PRIMARY || le(primary + CSUM_TYPE, 2) ||
         !checksum(primary)) return 0;
     static const unsigned char zero[16];
+    unsigned long compat_ro = le(primary + COMPAT_RO, 8);
     unsigned long features = le(primary + INCOMPAT, 8);
     unsigned long sector = le(primary + SECTOR, 4);
     unsigned long optional = ZSTD;
@@ -58,6 +60,9 @@ static int valid_primary(const unsigned char *primary, unsigned long bytes) {
     if ((sector != 4096 && sector != 16384) || bytes % sector ||
         le(primary + ROOT, 8) % sector || le(primary + CHUNK_ROOT, 8) % sector) return 0;
     optional |= DEFAULT_SUBVOL;
+#ifndef LINXNU_WRITE_TEST
+    compat_ro &= ~(unsigned long)BLOCK_GROUP_TREE;
+#endif
 #else
     if (sector != 4096) return 0;
 #endif
@@ -75,7 +80,7 @@ static int valid_primary(const unsigned char *primary, unsigned long bytes) {
            equal(primary + FSID, primary + DEVICE_FSID, 16) &&
            le(primary + DEVICE_SECTOR, 4) == sector &&
            le(primary + NODE, 4) == 16384 && le(primary + STRIPE, 4) == sector &&
-           !le(primary + COMPAT, 8) && le(primary + COMPAT_RO, 8) == FREE_SPACE_TREE &&
+           !le(primary + COMPAT, 8) && compat_ro == FREE_SPACE_TREE &&
            (features & ~optional) == BASE_FEATURES;
 }
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from desktop_packages import matching_profile
 from elf import require
 from installed import reader
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
@@ -56,10 +57,25 @@ def summary(files):
     return result
 
 
+def inspection_report(files):
+    result = summary(files)
+    required = [name for name in ("bash", "niri", "quickshell") if name not in files.inventory()]
+    profile = matching_profile(files)
+    if profile:
+        result.append(f"The six profile-specific libraries match LINXNU_DESKTOP_PACKAGES={profile}.")
+    else:
+        result.append("No desktop profile matches all six library files. Leave the installation unchanged.")
+    if required:
+        result.append("Desktop unavailable. Missing eligible commands include " + ", ".join(required) + ".")
+    elif profile:
+        result.append("Run the full desktop check with that build before launch.")
+    return result
+
+
 def inspect(uid):
     with selected(uid) as (fd, selection), reader(
             [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED) as files:
-        result = summary(files)
+        result = inspection_report(files)
     return result
 
 

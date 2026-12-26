@@ -340,6 +340,7 @@ def main():
     parser.add_argument("--runner", default="")
     parser.add_argument("--linux", action="store_true")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--aurora-libs", action="store_true", help="Cache two pinned Aurora 262 libraries for the build")
     modes.add_argument("--discover", action="store_true", help="Resolve eligible ARM64 programs and scripts in /usr/bin")
     modes.add_argument("--list", action="store_true", help="List candidate names without preparing any code")
     modes.add_argument("--select", metavar="COUNT", type=int,
@@ -348,6 +349,16 @@ def main():
     actions.add_argument("--prepare", action="store_true")
     actions.add_argument("--desktop", action="store_true")
     args = parser.parse_intermixed_args()
+    command = [*shlex.split(args.runner), args.reader.resolve()]
+    if args.aurora_libs:
+        if args.programs or args.prepare or args.desktop or args.linux:
+            parser.error("--aurora-libs only accepts a regular image and reader options")
+        from desktop_packages import base_libraries, cache_libraries
+        with root_image(args.image) as image, mounted(command, image) as files:
+            libraries = base_libraries(files)
+        cache_libraries(libraries)
+        print("Verified both Aurora systemd 262.3 libraries in build/aurora-262.")
+        return
     if args.list and (args.programs or args.prepare or args.desktop):
         parser.error("--list only accepts an image and reader options")
     if args.discover and args.programs:
@@ -361,7 +372,6 @@ def main():
             from clients import CLIENTS
             args.programs.extend(BUS_CLIENTS)
             args.programs.extend(CLIENTS)
-    command = [*shlex.split(args.runner), args.reader.resolve()]
     with root_image(args.image) as image, mounted(command, image) as files:
         if args.list:
             for name in files.inventory():

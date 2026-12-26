@@ -28,6 +28,17 @@ def archive(name, data, kind):
 
 
 class PackageTests(unittest.TestCase):
+    def test_profiles(self):
+        profiles = {name: desktop.desktop_packages(name)[1] for name in desktop.PROFILES}
+        current = profiles["aurora"]
+        base = profiles["aurora-262"]
+        arch = profiles["arch"]
+        self.assertEqual(current.keys(), base.keys())
+        self.assertEqual(current.keys(), arch.keys())
+        self.assertEqual({p for p in current if current[p] != base[p]}, set(desktop.BASE_LIBS))
+        self.assertEqual(len({p for p in current if current[p] != arch[p]}), 4)
+        self.assertEqual(len({p for p in arch if arch[p] != base[p]}), 6)
+
     def test_closure(self):
         observed = set()
         for program, count in desktop.IMAGE_COUNTS.items():
@@ -35,8 +46,8 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(len(images), count)
             self.assertEqual(images[0].name, program)
             observed.update(image.name for image in images)
-        self.assertEqual(len(observed), len(desktop.ELFS))
-        self.assertEqual(observed, {path.name for path in desktop.ELFS})
+        self.assertEqual(desktop.WAYLAND_SERVER.name in observed, not desktop.AURORA)
+        self.assertEqual(observed | {desktop.WAYLAND_SERVER.name}, {path.name for path in desktop.ELFS})
         self.assertIn(Path("usr/lib/libproxy/libpxbackend-1.0.so"), desktop.ELFS)
         for name in desktop.ELFS:
             self.assertEqual(hashlib.sha256(desktop.read(name)).hexdigest(), desktop.ELFS[name])

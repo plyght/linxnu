@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -22,14 +23,23 @@ MEMBER = re.compile(r"usr/(bin/(niri|quickshell)|lib/(libproxy/)?[a-zA-Z0-9]"
                     r"[a-zA-Z0-9_.+-]{0,95}\.so(\.[a-zA-Z0-9_.-]+)?)")
 DIGEST = re.compile("[0-9a-f]{64}")
 PROFILE = os.environ.get("LINXNU_DESKTOP_PACKAGES", "arch")
-AURORA = PROFILE == "aurora"
+PROFILES = ("arch", "aurora", "aurora-262")
+AURORA = PROFILE in PROFILES[1:]
 AURORA_RELEASE = "https://github.com/aurora-silicon/alarm-aurora/releases/download/testing-20261226.3"
 AURORA_REPO = "https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/2757f4f54f369638af1f15d65ae035818ec5cdea"
 AURORA_KEY = "keys/aurora-alarm.asc"
 AURORA_FINGERPRINT = "A33623FB30665BEFAA0FFB6DE35EC749219B20F7"
 AURORA_KEY_HASH = "61958de67d68a099bb73075da94b244223d811a80e65edd512403a147734236d"
-AURORA_PIN = "ed280c6e35223cde50fb609fa6940cd1006d9b5c878028edb214db57f56e4b90"
-IMAGE_COUNTS = {"niri": 54, "quickshell": 94 if AURORA else 95}
+AURORA_PIN = "62d9cc832139b183711ac8fbcd1245afea8cbcd9595bf2217c6c98f40808a414"
+IMAGE_COUNTS = {"niri": 53 if AURORA else 54, "quickshell": 94 if AURORA else 95}
+WAYLAND_SERVER = Path("usr/lib/libwayland-server.so.0")
+BASE_CACHE = Path("build/aurora-262")
+BASE_LIBS = {
+    Path("usr/lib/libsystemd.so.0"): ("libsystemd.so.0.45.0", 1710640,
+                                     "a6dacdc008b705acb22554cb404747941e25415e38128aafbbb906284dcb3134"),
+    Path("usr/lib/libudev.so.1"): ("libudev.so.1.7.15", 528008,
+                                  "01fe825505c002f99ebdf4dc0425300d81ac13a967e0ed847e09f2e82a14617d"),
+}
 
 
 def require(ok, reason):
@@ -69,25 +79,74 @@ def validate(packages):
     return files
 
 
-def desktop_packages():
-    require(PROFILE in ("arch", "aurora"), "Use LINXNU_DESKTOP_PACKAGES=arch or aurora")
+def desktop_packages(profile):
+    require(profile in PROFILES, "Use LINXNU_DESKTOP_PACKAGES=arch, aurora or aurora-262")
     packages = json.loads(checked(MANIFEST.read_bytes(), PIN, "desktop manifest"))
-    if AURORA:
+    if profile != "arch":
         manifest = MANIFEST.with_name("aurora_packages.json")
         additions = json.loads(checked(manifest.read_bytes(), AURORA_PIN, "Aurora manifest"))
         for key, spec in additions.items():
             original, = (k for k, item in packages.items() if item["members"].keys() == spec["members"].keys())
-            require(key.startswith("aurora/") and original.startswith("extra/"), "unexpected Aurora replacement")
+            require(key.startswith(("aurora/", "core/zlib-")) and original.startswith("extra/"),
+                    "unexpected Aurora replacement")
             del packages[original]
             packages[key] = spec
-    return packages
+    files = validate(packages)
+    aliases = {Path(name): Path(source) for spec in packages.values()
+               for name, (source, _, _) in spec["members"].items() if name != source}
+    if profile == "aurora-262":
+        current, = (key for key in packages if key.startswith("core/systemd-libs-"))
+        require(set(map(Path, packages[current]["members"])) == BASE_LIBS.keys(), "unexpected systemd library set")
+        del packages[current]
+        for path, (member, size, digest) in BASE_LIBS.items():
+            files[path] = size, digest
+            aliases[path] = path.with_name(member)
+    return packages, files, aliases
 
 
-DESKTOP = desktop_packages()
-FILES = validate(DESKTOP)
+DESKTOP, FILES, ALIASES = desktop_packages(PROFILE)
 ELFS = {p: digest for p, (_, digest) in FILES.items()}
-ALIASES = {Path(name): Path(source) for spec in DESKTOP.values()
-           for name, (source, _, _) in spec["members"].items() if name != source}
+
+
+def matching_profile(source):
+    candidates = {profile: desktop_packages(profile)[1] for profile in PROFILES}
+    varying = [p for p in FILES if len({files[p] for files in candidates.values()}) > 1]
+    for path in varying:
+        data = source.read(path)
+        if data is None:
+            return None
+        pair = len(data), hashlib.sha256(data).hexdigest()
+        candidates = {name: files for name, files in candidates.items() if files[path] == pair}
+        if not candidates:
+            return None
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def base_libraries(source):
+    result = {}
+    for path, (member, size, digest) in BASE_LIBS.items():
+        data = source.read(path.with_name(member))
+        require(data and len(data) == size and source.read(path) == data, "unexpected Aurora library " + member)
+        result[member] = checked(data, digest, member)
+    return result
+
+
+def cache_libraries(libraries):
+    require(not any(p.is_symlink() for p in (BASE_CACHE, *BASE_CACHE.parents)), "redirected library cache")
+    BASE_CACHE.parent.mkdir(exist_ok=True)
+    if BASE_CACHE.exists():
+        for member, size, digest in BASE_LIBS.values():
+            regular(BASE_CACHE / member, size, digest)
+        return
+    with tempfile.TemporaryDirectory(dir=BASE_CACHE.parent) as work:
+        folder = Path(work, "libraries")
+        folder.mkdir(mode=0o700)
+        for member, size, digest in BASE_LIBS.values():
+            data = libraries[member]
+            require(len(data) == size, "wrong Aurora library size")
+            with (folder / member).open("xb") as file:
+                file.write(checked(data, digest, member))
+        folder.rename(BASE_CACHE)
 
 
 def regular(path, size, digest):
@@ -244,6 +303,11 @@ def fetch(offline=False):
             finally:
                 for job in jobs.values():
                     job.cancel()
+        if PROFILE == "aurora-262":
+            require(not BASE_CACHE.is_symlink() and BASE_CACHE.is_dir(), "Prepare the Aurora 262 libraries first")
+            for path, (member, size, digest) in BASE_LIBS.items():
+                with (stage / path).open("xb") as output:
+                    output.write(regular(BASE_CACHE / member, size, digest))
         publish(stage)
     for path in FILES:
         read(path)

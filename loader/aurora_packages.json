@@ -34,5 +34,17 @@
     "sha256": "9127b0c68da2a2137ae5f317cf4e5b5f6167ff6e8f3fae84295b5a3e63682ee4",
     "signature_sha256": "f103bb313ba0bbd78bad4c4d95f13ed1354cc5ea13a535e8ed0f0e2b5061b0ad",
     "size": 11430500
+  },
+  "core/zlib-1:1.4-1-aarch64.pkg.tar.xz": {
+    "members": {
+      "usr/lib/libz.so.1": [
+        "usr/lib/libz.so.1.4",
+        133128,
+        "d6b95aadbfb062f31f2172110f8d25bc328df8ceb2feab16eefc35f611f514af"
+      ]
+    },
+    "sha256": "41599dc1681537721b80178a567fe11ea93eb45fc025417fb63e6efc6ed2f7d9",
+    "signature_sha256": "80eb2d6fa1913e0f5595f59d05f14ca40a664ff5a2359074912c1a2816854a6b",
+    "size": 78200
   }
 }

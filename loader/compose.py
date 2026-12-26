@@ -123,6 +123,10 @@ def desktop_objects(profile):
     graphs = {name: desktop.graph(name) for name in PROFILES[profile]}
     objects = {names[elf.name]: elf for graph in graphs.values() for elf in graph}
     if profile == "desktop":
+        from desktop_packages import WAYLAND_SERVER
+        if WAYLAND_SERVER not in objects:
+            objects[WAYLAND_SERVER] = load(desktop.ROOT / WAYLAND_SERVER, desktop.ELFS[WAYLAND_SERVER],
+                                           desktop.ROOT, desktop.ELFS)
         require(objects.keys() == desktop.ELFS.keys(), "incomplete desktop closure")
     return graphs, objects
 
