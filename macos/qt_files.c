@@ -181,6 +181,10 @@ int qt_files_call(const word *r, syscall_fn ram_call, service_fn dispatch,
         return 1;
     }
     if (nr == 78 && !strcmp(path, "/proc/self/exe")) return 0;
+#ifdef LINXNU_QT_EGL
+    if (nr == 56 && (!strcmp(path, "/usr/lib/qt6/plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so") ||
+                     !strcmp(path, "/usr/lib/libwayland-egl.so.1"))) return 0;
+#endif
 #ifdef LINXNU_POND
     if (nr == 56 && (!strcmp(path, "/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so") ||
                      !strcmp(path, "/usr/lib/libQt6QmlCore.so.6"))) return 0;

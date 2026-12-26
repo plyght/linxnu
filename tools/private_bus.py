@@ -1,3 +1,4 @@
+import concurrent.futures
 import contextlib
 import os
 import re
@@ -49,6 +50,59 @@ class SessionBus:
         self.daemon = daemon
         self.lock = threading.Lock()
 
+    def accept(self, pid, fd):
+        with self.lock:
+            if self.daemon.poll() is not None:
+                raise RuntimeError("The Linux session bus stopped")
+            packet = struct.pack("<i", pid)
+            n = socket.send_fds(self.control, [packet], [fd])
+            if n != len(packet) or self.control.recv(1) != b"D":
+                raise RuntimeError("Linux session bus rejected the connection")
+
+    def receive(self, channel, leader):
+        packet, files, flags, _ = socket.recv_fds(channel, 4, 2)
+        try:
+            if len(packet) != 4 or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                raise ValueError("Invalid command bus request")
+            pid, = struct.unpack("<i", packet)
+            try:
+                if pid <= 0 or os.getsid(pid) != leader:
+                    raise ValueError("Incorrect session for command bus request")
+            except ProcessLookupError:
+                return
+            with socket.socket(fileno=files[0]) as peer:
+                files.clear()
+                peer.set_inheritable(False)
+                if (peer.family != socket.AF_UNIX or peer.type != socket.SOCK_STREAM or
+                        peer.getsockname() or peer.getpeername()):
+                    raise ValueError("Expected an anonymous command bus socket")
+                self.accept(pid, peer.fileno())
+        finally:
+            for fd in files:
+                os.close(fd)
+
+    def forward(self, channel, leader, done):
+        while not done.is_set():
+            if not select.select([channel], [], [], 0.1)[0]:
+                continue
+            self.receive(channel, leader)
+
+    @contextlib.contextmanager
+    def commands(self, command, *, pass_fds, **options):
+        host, remote = socket.socketpair(type=socket.SOCK_DGRAM)
+        with host, remote, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            fd = remote.fileno()
+            args = [*command, "--bus-requests", str(fd), str(self.daemon.pid)]
+            with launch(args, pass_fds=(*pass_fds, fd), **options) as process:
+                remote.close()
+                done = threading.Event()
+                relay = pool.submit(self.forward, host, process.pid, done)
+                try:
+                    yield process
+                finally:
+                    done.set()
+                    relay.result(timeout=17)
+
     @contextlib.contextmanager
     def client(self, command, arguments, *, pass_fds=(), **options):
         if self.daemon.poll() is not None:
@@ -60,12 +114,8 @@ class SessionBus:
             options.setdefault("env", client_env())
             with launch(args, pass_fds=(*pass_fds, fd), **options) as process:
                 client.close()
-                with self.lock:
-                    packet = struct.pack("<i", process.pid)
-                    n = socket.send_fds(self.control, [packet], [service.fileno()])
-                    service.close()
-                    if n != len(packet) or self.control.recv(1) != b"D":
-                        raise RuntimeError("Linux session bus rejected the connection")
+                self.accept(process.pid, service.fileno())
+                service.close()
                 yield process
 
 

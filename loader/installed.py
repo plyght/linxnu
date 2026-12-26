@@ -6,7 +6,7 @@ import struct
 import tempfile
 from pathlib import Path
 
-from compose import ThreadImage, UTILITIES, generate, program_record, write_bundle
+from compose import BUS_CLIENTS, ThreadImage, UTILITIES, generate, program_record, write_bundle
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, require, resolve
 from plan import annotations
 from session import launch, root_env, root_image
@@ -117,7 +117,7 @@ def prepare(files, graphs, path, linux):
 def main():
     parser = argparse.ArgumentParser(description="Inspect ARM64 executables on a trusted read-only Linux image")
     parser.add_argument("image", type=Path)
-    parser.add_argument("programs", nargs="*", default=["bash", "cat", *UTILITIES])
+    parser.add_argument("programs", nargs="*")
     parser.add_argument("--reader", type=Path, default=Path("build/inspect"))
     parser.add_argument("--runner", default="")
     parser.add_argument("--linux", action="store_true")
@@ -125,6 +125,10 @@ def main():
     actions.add_argument("--prepare", action="store_true")
     actions.add_argument("--desktop", action="store_true")
     args = parser.parse_args()
+    if not args.programs:
+        args.programs = ["bash", "cat", *UTILITIES]
+        if args.desktop:
+            args.programs.extend(BUS_CLIENTS)
     command = [*shlex.split(args.runner), args.reader.resolve()]
     with root_image(args.image) as image, mounted(command, image) as files:
         graphs = files.programs(args.programs)

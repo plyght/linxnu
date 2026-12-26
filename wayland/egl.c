@@ -13,8 +13,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef LINXNU_WINIT
+#include "../macos/events.h"
+#include <sys/mman.h>
+#endif
 
-#ifdef LINXNU_WESTON_CLIENT
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT_EGL)
 enum { SHM_SLOTS = LX_SLOTS };
 #else
 enum { SHM_SLOTS = 1 };
@@ -77,6 +81,7 @@ static struct connection {
     EGLSurface surface, shared;
     int width, height, failed;
     unsigned frames, platform_display, platform_window, fallback;
+    unsigned long long submitted_bytes;
     void *pixels;
     unsigned char *rgba;
 } w;
@@ -119,11 +124,13 @@ static struct {
 static PFNEGLMAKECURRENTPROC make_current;
 static PFNEGLGETCURRENTCONTEXTPROC get_context;
 static PFNEGLQUERYSURFACEPROC query_surface;
+#if !defined(__APPLE__) || defined(LINXNU_WINIT)
+static PFNGLGETINTEGERVPROC get_integer;
+#endif
 #ifndef __APPLE__
 static PFNEGLCREATECONTEXTPROC create_context;
 static PFNEGLDESTROYCONTEXTPROC destroy_context;
 static PFNEGLRELEASETHREADPROC release_thread;
-static PFNGLGETINTEGERVPROC get_integer;
 static PFNGLPIXELSTOREIPROC pixel_store;
 static PFNGLBINDBUFFERPROC bind_buffer;
 static int gl_extension(const char *);
@@ -708,6 +715,7 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     if (!read_frame(dst)) return fail_frame();
 #endif
     if (!queue_image(image,SHM_SLOTS > 1)) return fail_frame();
+    w.submitted_bytes += (size_t)w.width*w.height*4;
     direct.current = (direct.current+1)%SHM_SLOTS;
     if (SHM_SLOTS == 1) {
         if (roundtrip(w.display,w.queue) < 0 || image->busy) return fail_frame();
@@ -730,6 +738,9 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
         marshal(w.proxy,1,NULL,version(w.proxy),0,blank);
         marshal(w.proxy,6,NULL,version(w.proxy),0,NULL);
         if (roundtrip(w.display,w.queue) < 0 || direct.pending || direct.done != w.frames) w.failed = 1;
+#ifdef LINXNU_WESTON_CLIENT
+        fprintf(stderr,"Weston EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
+#endif
         fprintf(stderr,"Wayland EGL shared buffers %u submitted, %u released, %u callbacks, %u peak in flight\n",
                 w.frames,direct.released,direct.done,direct.peak);
     }
@@ -839,7 +850,143 @@ static __eglMustCastToProperFunctionPointerType lookup(const char *name) {
     return lx_egl_resolve(name);
 }
 
+#ifdef LINXNU_WINIT
+static PFNGLTEXIMAGE2DPROC native_image;
+static PFNGLTEXSUBIMAGE2DPROC native_update;
+static PFNGLDELETETEXTURESPROC native_delete;
+static int uploads;
+static unsigned snapshots, native_uploads, checked, pools;
+static unsigned long long uploaded_bytes;
+static _Thread_local struct upload_texture {
+    EGLContext context;
+    GLuint name;
+    GLsizei width, height;
+} tracked[16];
+
+#ifdef __APPLE__
+static _Thread_local GLenum saved_error;
+
+static GLenum upload_error(void) {
+    if (!saved_error) return gl_error();
+    GLenum error = saved_error;
+    saved_error = GL_NO_ERROR;
+    return error;
+}
+
+static int bind_snapshot(struct desktop_pixels view, GLsizei width, GLsizei height) {
+    PFNEGLDESTROYIMAGEKHRPROC drop_image = lx_egl_resolve("eglDestroyImageKHR");
+    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC bind_image = lx_egl_resolve("glEGLImageTargetTexture2DOES");
+    EGLint previous = native_error();
+    if (previous != EGL_SUCCESS && !platform_error) platform_error = previous;
+    if (!saved_error) saved_error = gl_error();
+    if (saved_error || !bind_image || !drop_image || !gl_extension("GL_OES_EGL_image")) {
+        munmap(view.alias,view.span);
+        return 0;
+    }
+    EGLImageKHR image = lx_metal_snapshot(w.native,view.alias,view.span,width,height,view.first);
+    if (!image) {
+        fprintf(stderr,"Niri Metal snapshot unavailable (EGL %#x)\n",native_error());
+        return 0;
+    }
+    bind_image(GL_TEXTURE_2D,image);
+    GLenum error = gl_error();
+    if (!drop_image(w.native,image)) {
+        fprintf(stderr,"Niri image release failed (EGL %#x)\n",native_error());
+        w.failed = 1;
+    }
+    if (error) fprintf(stderr,"Niri image import failed (GL %#x)\n",error);
+    return error == GL_NO_ERROR;
+}
+#endif
+
+static int snapshot(GLint internal, GLsizei width, GLsizei height, GLenum format, GLenum type,
+                    const void *data, int update) {
+    EGLContext context = get_context();
+    if (!context) return 0;
+    GLint name = 0;
+    get_integer(GL_TEXTURE_BINDING_2D,&name);
+    if (!name) return 0;
+    struct upload_texture *t = &tracked[(GLuint)name%16];
+    if (!update) *t = (struct upload_texture){0};
+    if (!data || width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
+        internal != GL_BGRA_EXT || format != GL_BGRA_EXT || type != GL_UNSIGNED_BYTE) return 0;
+    size_t bytes = (size_t)width*height*4;
+    if (bytes > (128u<<20)) return 0;
+    if (update && (t->context != context || t->name != (GLuint)name ||
+                   t->width != width || t->height != height)) return 0;
+    const char *version = (const char *)gl_string(GL_VERSION);
+    if (!version || strncmp(version,"OpenGL ES 3.",12)) return 0;
+    GLint pbo = -1, row = 0, skip_x = -1, skip_y = -1, alignment = 0;
+    enum { UNPACK_BUFFER = 0x88ef, ROW_LENGTH = 0x0cf2, SKIP_PIXELS = 0x0cf4, SKIP_ROWS = 0x0cf3 };
+    get_integer(UNPACK_BUFFER,&pbo);
+    get_integer(ROW_LENGTH,&row);
+    get_integer(SKIP_PIXELS,&skip_x);
+    get_integer(SKIP_ROWS,&skip_y);
+    get_integer(GL_UNPACK_ALIGNMENT,&alignment);
+    if (pbo || row != width || skip_x || skip_y || alignment != 4) return 0;
+    struct desktop_pixels view;
+    if (!desktop_wayland_pixels(data,bytes,&view)) return 0;
+    if (view.first) ++pools;
+#ifdef __APPLE__
+    int ok = bind_snapshot(view,width,height);
+#else
+    int ok = !memcmp(view.alias,data,bytes);
+    if (munmap(view.alias,view.span)) ok = 0;
+#endif
+    if (!ok) {
+        ++native_uploads;
+        uploads = -1;
+        return 0;
+    }
+    if (!update) *t = (struct upload_texture){context,(GLuint)name,width,height};
+    if (view.first) {
+        ++checked;
+        fprintf(stderr,"Niri verified BGRA pool %dx%d\n",width,height);
+    }
+    uploaded_bytes += bytes;
+#ifdef __APPLE__
+    ++snapshots;
+    return 1;
+#else
+    ++native_uploads;
+    return 0;
+#endif
+}
+
+static void upload_image(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
+                         GLint border, GLenum format, GLenum type, const void *data) {
+    if (uploads > 0 && target == GL_TEXTURE_2D && !level && !border &&
+        snapshot(internal,width,height,format,type,data,0)) return;
+    native_image(target,level,internal,width,height,border,format,type,data);
+}
+
+static void upload_update(GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height,
+                          GLenum format, GLenum type, const void *data) {
+    if (uploads > 0 && target == GL_TEXTURE_2D && !level && !x && !y &&
+        snapshot(GL_BGRA_EXT,width,height,format,type,data,1)) return;
+    native_update(target,level,x,y,width,height,format,type,data);
+}
+
+static void delete_textures(GLsizei count, const GLuint *names) {
+    for (GLsizei i=0; i<count; ++i) {
+        struct upload_texture *t = &tracked[names[i]%16];
+        if (t->name == names[i]) *t = (struct upload_texture){0};
+    }
+    native_delete(count,names);
+}
+#endif
+
 void *lx_egl_resolve(const char *name) {
+#ifdef LINXNU_WINIT
+#ifdef __APPLE__
+    if (uploads && !strcmp(name,"glGetError")) return upload_error;
+#endif
+    if (uploads > 0) {
+        if (!strcmp(name,"glTexImage2D")) return upload_image;
+        if (!strcmp(name,"glTexSubImage2D")) return upload_update;
+        if (!strcmp(name,"glDeleteTextures")) return delete_textures;
+    }
+#endif
     if (!name || !native_proc) return NULL;
     static const struct {
         const char *name;
@@ -856,6 +1003,9 @@ void *lx_egl_resolve(const char *name) {
     for (size_t i=0; i<sizeof methods/sizeof methods[0]; ++i)
         if (!strcmp(name,methods[i].name)) return methods[i].entry;
     static const char *const allowed[] = {
+#ifdef LINXNU_QT_EGL
+        "eglCreatePbufferSurface",
+#endif
         "eglInitialize","eglTerminate","eglGetConfigs","eglBindAPI","eglQueryAPI",
         "eglCreateContext","eglDestroyContext","eglGetCurrentContext","eglGetCurrentDisplay",
         "eglQueryContext","eglReleaseThread","eglSwapInterval","eglWaitClient","eglWaitGL",
@@ -887,7 +1037,7 @@ void *lx_egl_resolve(const char *name) {
     return NULL;
 }
 
-#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT)
+#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT) && !defined(LINXNU_QT_EGL)
 extern void *imports[64] __asm__("_lx_imports");
 extern const char names[] __asm__("_lx_names");
 extern const uint32_t count __asm__("_lx_count");
@@ -924,11 +1074,23 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     get_context = dlsym(lib.egl,"eglGetCurrentContext");
     query_surface = dlsym(lib.egl,"eglQuerySurface");
     if (!make_current || !get_context || !query_surface) return 0;
+#if !defined(__APPLE__) || defined(LINXNU_WINIT)
+    get_integer = dlsym(lib.gles,"glGetIntegerv");
+#endif
+#ifdef LINXNU_WINIT
+    const char *mode = getenv("LINXNU_METAL_UPLOAD");
+    const char *forced = getenv("LINXNU_METAL_SHM");
+    if (mode && !strcmp(mode,"verify") && (!forced || strcmp(forced,"cpu"))) {
+        native_image = dlsym(lib.gles,"glTexImage2D");
+        native_update = dlsym(lib.gles,"glTexSubImage2D");
+        native_delete = dlsym(lib.gles,"glDeleteTextures");
+        uploads = get_integer && native_image && native_update && native_delete;
+    }
+#endif
 #ifndef __APPLE__
     create_context = dlsym(lib.egl,"eglCreateContext");
     destroy_context = dlsym(lib.egl,"eglDestroyContext");
     release_thread = dlsym(lib.egl,"eglReleaseThread");
-    get_integer = dlsym(lib.gles,"glGetIntegerv");
     pixel_store = dlsym(lib.gles,"glPixelStorei");
     bind_buffer = dlsym(lib.gles,"glBindBuffer");
     if (!create_context || !destroy_context || !release_thread || !get_integer || !pixel_store || !bind_buffer) return 0;
@@ -937,7 +1099,7 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
            read_pixels && gl_string && gl_error && finish;
 }
 
-#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT)
+#if !defined(PACKAGED_WAYLAND) && !defined(LINXNU_WINIT) && !defined(LINXNU_QT_EGL)
 int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
     if (!lx_egl_open(lib,platform,pbuffer) || !lx_bind(lib,display,NULL)) return 0;
     const char *name=names;
@@ -950,6 +1112,11 @@ int lx_egl_init(struct lx_library lib, void *platform, void *pbuffer) {
 #endif
 
 int lx_egl_ok(void) {
+#ifdef LINXNU_WINIT
+    if (uploads)
+        fprintf(stderr,"Niri shared uploads %u Metal snapshots, %u native uploads, %u/%u pools verified, %llu bytes matched\n",
+                snapshots,native_uploads,checked,pools,uploaded_bytes);
+#endif
     if (w.platform_display && w.platform_window)
         fprintf(stderr,"EGL_EXT_platform_wayland display and window via eglGetProcAddress\n");
     return !w.failed && !w.surface && w.frames;

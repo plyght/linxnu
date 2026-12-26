@@ -242,7 +242,7 @@ static long shared_file(const word *r) {
 #include "pool.h"
 
 #ifdef LINXNU_WESTON_CLIENT
-static int request_pool(struct backing *file, uint32_t size, uint32_t reserve) {
+static int request_pool(struct backing *file, uint32_t size, uint32_t reserve, int frame) {
     if (file->fd >= 0) {
         if (size < file->size || size > file->capacity) return 0;
         file->size = size;
@@ -253,7 +253,10 @@ static int request_pool(struct backing *file, uint32_t size, uint32_t reserve) {
     for (int i = 0; i < FILES; ++i) total += files[i].capacity;
     if (total > 2*LIMIT) return 0;
     struct stat st;
-    int fd = lx_pool_request(pair[1],capacity,&st);
+    const char *mode = getenv("LINXNU_METAL_UPLOAD");
+    uint32_t request = capacity;
+    if (frame && mode && !strcmp(mode,"verify")) request |= LX_FRAME_REQUEST;
+    int fd = lx_pool_request(pair[1],request,&st);
     if (fd < 0) return 0;
     for (int i = 0; i < FILES; ++i)
         if (files[i].fd >= 0 && st.st_dev == files[i].device && st.st_ino == files[i].inode) goto invalid;
@@ -285,7 +288,7 @@ static long shared_op(const word *r, struct backing *file) {
     }
     if (r[8] == 47 && !r[1] && !r[2] && r[3] && r[3] <= LIMIT) {
 #ifdef LINXNU_WESTON_CLIENT
-        if (!request_pool(file,(uint32_t)r[3],CURSOR_RESERVE)) reject_pool();
+        if (!request_pool(file,(uint32_t)r[3],CURSOR_RESERVE,0)) reject_pool();
         return 0;
 #else
         static const unsigned char zero[16384];
@@ -435,9 +438,17 @@ static long messages(const word *r) {
     if (!reading) flags |= MSG_NOSIGNAL;
 #endif
     ssize_t count = reading ? recvmsg(pair[0],&msg,flags) : sendmsg(pair[0],&msg,flags);
-    if (count < 0) return io_error();
+    if (count < 0) {
+        long error = io_error();
+        if (error != -11 && error != -4)
+            fprintf(stderr,"Wayland %s failed %ld\n",reading ? "receive" : "send",error);
+        return error;
+    }
     if (reading) {
-        if (!receive_keymap(&msg,header.control,&header.bytes)) return -5;
+        if (!receive_keymap(&msg,header.control,&header.bytes)) {
+            fputs("Wayland keymap transfer failed\n",stderr);
+            return -5;
+        }
         header.flags = 0;
         memcpy((void *)r[1],&header,sizeof header);
     } else if (header.bytes && count) {
@@ -586,8 +597,8 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     }
     for (int i = 0; i < HANDLES; ++i) if (handles[i]) ok = 0;
     for (int i = 0; i < FILES; ++i) if (files[i].mapping) ok = 0;
-    if (!ok) fprintf(stderr,"Wayland exit %ld, closed %d, transfers %d, RELRO %u, libraries %d/%d\n",
-                     status,closed,sent,distro_relro,libraries[0].state,libraries[1].state);
+    if (!ok) fprintf(stderr,"Wayland exit %ld, closed %d, transfers %d, RELRO %u, libraries %d/%d, keymap %d\n",
+                     status,closed,sent,distro_relro,libraries[0].state,libraries[1].state,keymap);
     return !ok;
 }
 
@@ -737,7 +748,7 @@ int lx_frame_pool(size_t bytes, void **mapping) {
 #ifdef __APPLE__
     reserve = (uint32_t)((bytes+PAGE-1)&~(size_t)(PAGE-1));
 #endif
-    if (file == files+FILES || !request_pool(file,(uint32_t)bytes,reserve)) return -1;
+    if (file == files+FILES || !request_pool(file,(uint32_t)bytes,reserve,1)) return -1;
 #else
     struct backing *file = files+FILES-1;
     if (file->used || file->mapping || ftruncate(file->fd,bytes)) return -1;

@@ -26,8 +26,29 @@ def check(log, cpu):
     return total
 
 
+def check_upload(log, cpu, total):
+    report = re.findall(rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
+                        rb"(\d+)/(\d+) pools verified, (\d+) bytes matched", log)
+    sizes = [(int(w), int(h)) for w, h in re.findall(rb"Niri verified BGRA pool (\d+)x(\d+)", log)]
+    if cpu:
+        if report or sizes:
+            raise ValueError("Forced CPU transfer attempted a Metal import")
+        return
+    if len(report) != 1:
+        raise ValueError("Missing Niri upload report")
+    gpu, native, verified, pools, count = map(int, report[0])
+    if native or gpu != total or verified != pools or len(sizes) != verified or not 3 <= verified <= gpu:
+        raise ValueError("Niri Metal uploads disagree with Weston submissions")
+    if len(set(sizes)) != 2 or sizes[0] != sizes[-1]:
+        raise ValueError("Niri did not import both Weston sizes and return to the first")
+    submitted = re.findall(rb"Weston EGL submitted (\d+) BGRA bytes", log)
+    if len(submitted) != 1 or int(submitted[0]) != count or not count:
+        raise ValueError("Niri upload bytes disagree with negotiated sizes")
+    print(f"PASS {gpu} Niri Metal snapshots across {pools} verified pools, {count} bytes", flush=True)
+
+
 def run(cpu, args):
-    env = dict(os.environ)
+    env = dict(os.environ, LINXNU_METAL_UPLOAD="verify")
     if cpu:
         env["LINXNU_METAL_SHM"] = "cpu"
     else:
@@ -38,6 +59,7 @@ def run(cpu, args):
     sys.stderr.buffer.write(process.stderr)
     process.check_returncode()
     total = check(process.stderr, cpu)
+    check_upload(process.stderr, cpu, total)
     path = "CPU copies" if cpu else "GPU transfers into shared memory"
     print(f"PASS {total} Weston frames via {path}", flush=True)
 

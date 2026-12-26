@@ -47,11 +47,13 @@ static struct mapped_file maps[MAX_MAPS];
 static word backing_bytes, mapped_bytes;
 static int keymap = -1, connected;
 enum purpose { DISPLAY_BUFFER, CLIENT_POOL, CLIENT_KEYMAP };
+enum { FILE_IMPORT = 1, FRAME_IMPORT = 2 };
 
 struct ticket {
     int pin;
     enum purpose purpose;
     word client, size;
+    int source;
 };
 
 struct client {
@@ -65,6 +67,20 @@ static int ticket_count;
 static word client_serial, pending_bytes;
 static pthread_mutex_t ticket_lock = PTHREAD_MUTEX_INITIALIZER;
 
+#ifdef LINXNU_WINIT
+struct upload_map {
+    word start, length, span;
+    int fd, used;
+};
+static struct upload_map uploads[MAX_MAPS];
+
+static void set_upload(int i, struct upload_map map) {
+    pthread_mutex_lock(&ticket_lock);
+    uploads[i] = map;
+    pthread_mutex_unlock(&ticket_lock);
+}
+#endif
+
 static void drop_ticket(int index) {
     struct ticket *t = &tickets[index];
     if (t->purpose == CLIENT_POOL) pending_bytes -= t->size;
@@ -76,6 +92,11 @@ static void display_reset(void) {
 #ifdef LINXNU_QT
     if (pool_socket >= 0) close(pool_socket);
     pool_socket = -1;
+#endif
+#ifdef LINXNU_WINIT
+    pthread_mutex_lock(&ticket_lock);
+    memset(uploads, 0, sizeof uploads);
+    pthread_mutex_unlock(&ticket_lock);
 #endif
     for (int i = 0; i < MAX_MAPS; ++i) {
         if (maps[i].owner) munmap((void *)maps[i].base, maps[i].span);
@@ -97,6 +118,28 @@ static int anonymous_file(int fd, struct stat *st) {
            st->st_uid == geteuid() && st->st_size >= 0 && st->st_size <= MAX_BUFFER;
 }
 
+#ifdef LINXNU_WINIT
+int desktop_wayland_pixels(const void *pixels, size_t bytes, struct desktop_pixels *out) {
+    if (!pixels || !bytes || !out) return 0;
+    int ok = 0;
+    pthread_mutex_lock(&ticket_lock);
+    for (unsigned i = 0; i < MAX_MAPS; ++i) {
+        struct upload_map *m = &uploads[i];
+        if (m->start != (word)pixels || m->length != bytes) continue;
+        struct stat st;
+        if (!anonymous_file(m->fd, &st) || (word)st.st_size != m->span) break;
+        void *alias = mmap(NULL, m->span, PROT_READ, MAP_SHARED, m->fd, 0);
+        if (alias == MAP_FAILED) break;
+        *out = (struct desktop_pixels){alias, m->span, !m->used};
+        m->used = 1;
+        ok = 1;
+        break;
+    }
+    pthread_mutex_unlock(&ticket_lock);
+    return ok;
+}
+#endif
+
 static int same_file(int first, int second) {
     struct stat a, b;
     return anonymous_file(first, &a) && anonymous_file(second, &b) &&
@@ -117,8 +160,9 @@ static int claim(int fd, enum purpose purpose, word client) {
         if (t->purpose != purpose || t->client != client || !same_file(fd, t->pin)) continue;
         struct stat st;
         int valid = anonymous_file(fd, &st) && (word)st.st_size == t->size;
+        int source = t->source;
         drop_ticket(i);
-        return valid;
+        return valid ? source : 0;
     }
     return 0;
 }
@@ -260,7 +304,7 @@ static int private_file(void) {
     return fd;
 }
 
-int desktop_wayland_pool(int socket, size_t bytes) {
+static int allocate_pool(int socket, size_t bytes, int source) {
     if (!bytes || bytes > MAX_BUFFER) return -22;
     pthread_mutex_lock(&ticket_lock);
     struct client *c = peer_for(socket);
@@ -279,7 +323,7 @@ int desktop_wayland_pool(int socket, size_t bytes) {
 #endif
     int pin = fcntl(fd, F_DUPFD_CLOEXEC, 3);
     if (pin < 0) goto failed;
-    tickets[ticket_count++] = (struct ticket){pin, CLIENT_POOL, c->id, bytes};
+    tickets[ticket_count++] = (struct ticket){pin, CLIENT_POOL, c->id, bytes, source};
     pending_bytes += bytes;
     result = fd;
     goto finished;
@@ -289,6 +333,14 @@ failed:
 finished:
     pthread_mutex_unlock(&ticket_lock);
     return result;
+}
+
+int desktop_wayland_pool(int socket, size_t bytes) {
+    return allocate_pool(socket, bytes, FILE_IMPORT);
+}
+
+int desktop_wayland_frame_pool(int socket, size_t bytes) {
+    return allocate_pool(socket, bytes, FRAME_IMPORT);
 }
 
 static int backing_install(int host, int flags, int readonly, int seals) {
@@ -556,6 +608,15 @@ static long backing_map(const word *r, struct object *o) {
         memset(pages, (int)access, count);
     }
     maps[i] = (struct mapped_file){o, base, span, start, length, (int)access, shared, pages};
+#ifdef LINXNU_WINIT
+    word capacity = page_size(length);
+#ifndef __APPLE__
+    if (o->size == length) capacity = length;
+#endif
+    if (shared && !offset && (access & 1) && o->imported == FRAME_IMPORT && !o->readonly &&
+        o->seals == 7 && o->size == capacity)
+        set_upload(i, (struct upload_map){start, length, o->size, o->handle, 0});
+#endif
     mapped_bytes += page_size(length);
     ++o->maps;
     return (long)start;
@@ -605,6 +666,9 @@ static int backing_change(const word *r, long *result) {
         }
         if (r[0] != m->start || !r[1] || r[1] > MAX_BUFFER ||
             page_size(r[1]) != page_size(m->length)) return 1;
+#ifdef LINXNU_WINIT
+        if (r[8] == 215 || (r[8] == 226 && !(r[2] & 1))) set_upload(i, (struct upload_map){0});
+#endif
         if (r[8] == 215) {
             struct object *o = m->owner;
             if (munmap((void *)m->base, m->span)) return 1;
@@ -714,7 +778,7 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
         int pin = fcntl(target->handle, F_DUPFD_CLOEXEC, 3);
         if (pin < 0) goto finished;
         enum purpose kind = o->client ? CLIENT_KEYMAP : DISPLAY_BUFFER;
-        tickets[ticket_count++] = (struct ticket){pin, kind, o->client, target->size};
+        tickets[ticket_count++] = (struct ticket){pin, kind, o->client, target->size, FILE_IMPORT};
     }
     result = sendmsg(o->handle, msg, MSG_DONTWAIT | send_flags());
     if (result < 0) result = failure(errno);
@@ -773,7 +837,7 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
                 close(host);
                 header->flags |= 8;
             } else {
-                lookup(guest)->imported = 1;
+                lookup(guest)->imported = allowed;
                 descriptors[count++] = guest;
             }
         }

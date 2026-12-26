@@ -48,6 +48,9 @@ def launch(command, **options):
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+                    except PermissionError:
+                        if process.poll() is None:
+                            process.kill()
                 else:
                     process.kill()
                 process.wait()
@@ -159,10 +162,11 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
 
 
 @contextlib.contextmanager
-def command_stream(command, root, cwd, errors):
+def command_stream(command, root, cwd, errors, *, bus=None):
     client, server = socket.socketpair()
     fd = root.shell.fileno()
-    with client, server, launch([*command, "--command-fd", str(fd)], cwd=cwd, env=client_env(),
+    start = bus.commands if bus else launch
+    with client, server, start([*command, "--command-fd", str(fd)], cwd=cwd, env=client_env(),
                                 pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
                                 start_new_session=True) as shell:
         root.shell.close()
@@ -195,10 +199,11 @@ def finish_terminal(terminal, shell):
 
 
 @contextlib.contextmanager
-def command_terminal(command, root, cwd, errors):
+def command_terminal(command, root, cwd, errors, *, bus=None):
     client, server = socket.socketpair()
     fd = root.shell.fileno()
-    with client, server, launch([*command, "--command-pty", str(fd)], cwd=cwd, env=client_env(),
+    start = bus.commands if bus else launch
+    with client, server, start([*command, "--command-pty", str(fd)], cwd=cwd, env=client_env(),
                                 pass_fds=[fd], stdin=server, stdout=server, stderr=errors,
                                 start_new_session=True) as shell:
         root.shell.close()

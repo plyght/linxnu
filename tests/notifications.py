@@ -39,7 +39,7 @@ def wait_for(session, stream, visible, previous=None):
     raise ValueError("Missing notification frame")
 
 
-def check(bus, client, cwd, errors, session, stream, panel):
+def check(bus, client, cwd, errors, session, stream, panel, channel):
     def query(method, *args):
         return call(bus, client, cwd, errors, "Notifications", method, *args)
 
@@ -53,6 +53,12 @@ def check(bus, client, cwd, errors, session, stream, panel):
     require(b"'body'" in query("GetCapabilities"), "No notification body support")
     owner = call(bus, client, cwd, errors, "DBus", "GetConnectionUnixProcessID", name)
     require(owner == f"(uint32 {panel.pid},)".encode(), "Wrong notification server PID")
+    channel.sendall(b"gdbus call --session --dest org.freedesktop.Notifications "
+                    b"--object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.Notify "
+                    b"Linxnu 0 '' Pond 'Sent from the Arch shell' '[]' '{}' 0\n")
+    wait_for(session, stream, True)
+    send_input(session.seat, ((3, WIDTH - 210, 89), (1, 272, 1), (1, 272, 0), (3, 240, 48)))
+    wait_for(session, stream, False)
     first = notify("Hello from Arch Linux")
     pixels = wait_for(session, stream, True)
     require(notify("Replacement message with a longer body", first) == first, "Message replacement failed")
@@ -80,17 +86,17 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, client
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
-        with command_stream(bash, root, cwd, errors) as (channel, shell), session.connection() as ipc:
+        with command_stream(bash, root, cwd, errors, bus=bus) as (channel, shell), session.connection() as ipc:
             channels = {"niri": ipc, "shell": channel}
             with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
                 ipc.close()
-                channel.close()
                 deadline = time.monotonic() + 50
                 for frame in stream:
                     require(time.monotonic() < deadline, "Bash window did not appear")
                     if frame.count(bytes.fromhex("241810ff")) > 240000:
                         break
-                check(bus, client, cwd, errors, session, stream, qs)
+                check(bus, client, cwd, errors, session, stream, qs, channel)
+                channel.close()
                 require(shell.poll() is None and niri.poll() is None, "Desktop exited during notifications")
         require(b"org.freedesktop.Notifications" not in call(bus, client, cwd, errors, "DBus", "ListNames"),
                 "Notification name survived panel exit")
@@ -112,7 +118,7 @@ def run(path, *args):
         log = errors.read(1 << 20)
         require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log, "Unclean shutdown")
         require(before == digest(path) and not os.listdir(cwd), "Linux session changed the test root or host")
-        print("PASS Pond D-Bus notifications, replacement, queue, dismissal, expiry and Bash keyboard focus")
+        print("PASS Arch Bash to Pond D-Bus notifications, replacement, queue, dismissal, expiry and keyboard focus")
 
 
 if __name__ == "__main__":

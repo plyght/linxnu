@@ -87,26 +87,37 @@ static int same_disk(const struct party *party, DADiskRef disk) {
     return ok;
 }
 
-static int available(const struct party *party) {
-    if (party->invalid || !same_disk(party, party->disk) || DADiskIsClaimed(party->disk)) return 0;
+enum { NO_DESCRIPTION = 76, ALREADY_CLAIMED = 77 };
+
+static int refusal(const struct party *party) {
+    if (party->invalid || !same_disk(party, party->disk)) return 75;
     CFDictionaryRef desc = DADiskCopyDescription(party->disk);
-    if (!desc) return 0;
-    int ok = !CFDictionaryGetValue(desc, kDADiskDescriptionVolumePathKey) &&
-             CFDictionaryGetValue(desc, kDADiskDescriptionMediaWholeKey) == kCFBooleanFalse &&
-             CFDictionaryGetValue(desc, kDADiskDescriptionMediaLeafKey) == kCFBooleanTrue &&
-             CFDictionaryGetValue(desc, kDADiskDescriptionMediaWritableKey) == kCFBooleanFalse;
+    if (!desc) return NO_DESCRIPTION;
+    CFBooleanRef whole = CFDictionaryGetValue(desc, kDADiskDescriptionMediaWholeKey);
+    CFBooleanRef leaf = CFDictionaryGetValue(desc, kDADiskDescriptionMediaLeafKey);
+    CFBooleanRef writable = CFDictionaryGetValue(desc, kDADiskDescriptionMediaWritableKey);
+    int status = 0;
+    if (CFDictionaryGetValue(desc, kDADiskDescriptionVolumePathKey)) status = 78;
+    else if (!whole || !leaf || !writable) status = 79;
+    else if (CFGetTypeID(whole) != CFBooleanGetTypeID() || CFGetTypeID(leaf) != CFBooleanGetTypeID() ||
+             CFGetTypeID(writable) != CFBooleanGetTypeID()) status = 80;
+    else if (whole != kCFBooleanFalse) status = 81;
+    else if (leaf != kCFBooleanTrue) status = 82;
+    else if (writable != kCFBooleanFalse) status = 83;
+    else if (DADiskIsClaimed(party->disk)) status = ALREADY_CLAIMED;
     CFRelease(desc);
-    return ok;
+    return status;
 }
 
 static int begin(struct party *party, io_service_t media, uint64_t serial) {
     party->serial = serial;
     party->session = DASessionCreate(NULL);
-    if (!party->session) return 0;
+    if (!party->session) return 72;
     DASessionScheduleWithRunLoop(party->session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     party->disk = DADiskCreateFromIOMedia(NULL, party->session, media);
+    if (!party->disk) return 73;
     party->busy = DADissenterCreate(NULL, (DAReturn)kDAReturnBusy, NULL);
-    return party->busy && available(party);
+    return party->busy ? 0 : 74;
 }
 
 static int relinquish(struct party *party) {
@@ -145,6 +156,7 @@ static void claimed(DADiskRef disk, DADissenterRef error, void *context) {
 
 static int request(struct party *party, DAReturn expected) {
     if (party->invalid || party->pending || party->held || !same_disk(party, party->disk)) return 0;
+    if (expected == kDAReturnSuccess ? refusal(party) != 0 : !DADiskIsClaimed(party->disk)) return 0;
     party->pending = 1;
     CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 4.0;
     DADiskClaim(party->disk, kDADiskClaimOptionDefault, deny_release, party, claimed, party);
@@ -169,8 +181,18 @@ static int rehearse(int fd, const struct volume_selection *target) {
     io_service_t media = IOServiceGetMatchingService(kIOMainPortDefault, match);
     if (!media) return 66;
     struct party a = {0}, b = {0};
-    int status = 67;
-    if (!begin(&a, media, serial) || !begin(&b, media, serial) || a.session == b.session) goto done;
+    int status = begin(&a, media, serial);
+    if (!status) status = begin(&b, media, serial);
+    if (status) goto done;
+    status = 67;
+    if (CFEqual(a.session, b.session)) goto done;
+    for (int attempt = 0; ; ++attempt) {
+        status = refusal(&a);
+        if (!status) status = refusal(&b);
+        if (!status) break;
+        if ((status != NO_DESCRIPTION && status != ALREADY_CLAIMED) || attempt == 50) goto done;
+        usleep(50000);
+    }
     status = 68;
     if (!verify(fd, target, serial) || !request(&a, kDAReturnSuccess) ||
         !DADiskIsClaimed(a.disk) || !DADiskIsClaimed(b.disk) || a.releases) goto done;
@@ -178,11 +200,11 @@ static int rehearse(int fd, const struct volume_selection *target) {
     if (!verify(fd, target, serial) || !request(&b, (DAReturn)kDAReturnBusy) ||
         a.invalid || a.releases != 1 || b.releases || !DADiskIsClaimed(a.disk)) goto done;
     status = 70;
-    if (!relinquish(&a) || !verify(fd, target, serial) || !available(&a) || !available(&b) ||
+    if (!relinquish(&a) || !verify(fd, target, serial) || refusal(&a) || refusal(&b) ||
         !request(&b, kDAReturnSuccess) || !DADiskIsClaimed(b.disk) ||
         a.invalid || a.releases != 1 || b.releases) goto done;
     status = 71;
-    if (!relinquish(&b) || !available(&a) || !available(&b) || !verify(fd, target, serial)) goto done;
+    if (!relinquish(&b) || refusal(&a) || refusal(&b) || !verify(fd, target, serial)) goto done;
     status = 0;
 done:
     finish(&b);

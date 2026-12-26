@@ -124,7 +124,14 @@ static word *glibc_stack(unsigned char *top) {
         "LINXNU_POND=1", "QML_IMPORT_PATH=/usr/lib/qt6/qml",
 #endif
         "QS_CONFIG_PATH=/etc/xdg/quickshell/shell.qml", "QT_PLUGIN_PATH=/usr/lib/qt6/plugins",
-        "QT_QPA_PLATFORM=wayland", "QT_QUICK_BACKEND=software", "QSG_RENDER_LOOP=basic",
+        "QT_QPA_PLATFORM=wayland", "QSG_RENDER_LOOP=basic",
+#ifdef LINXNU_QT_EGL
+        "QSG_RHI_BACKEND=opengl", "QT_WAYLAND_CLIENT_BUFFER_INTEGRATION=wayland-egl",
+        "QSG_INFO=1", "QSG_RHI_DISABLE_DISK_CACHE=1", "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT=10000",
+        "QT_LOGGING_RULES=qt.rhi.general=true;qt.qpa.gl=true",
+#else
+        "QT_QUICK_BACKEND=software",
+#endif
         "QV4_FORCE_INTERPRETER=1", "QML_DISABLE_DISK_CACHE=1", "QT_WAYLAND_DISABLE_WINDOWDECORATION=1",
         "QS_DISABLE_CRASH_HANDLER=1", "QS_DISABLE_DMABUF=1", "QS_DISABLE_FILE_WATCHER=1",
 #endif
@@ -232,6 +239,10 @@ extern const unsigned char qt_platform[] __asm__("_lx_qt_platform");
 extern const unsigned char qt_platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char qt_shell[] __asm__("_lx_qt_shell");
 extern const unsigned char qt_shell_end[] __asm__("_lx_qt_shell_end");
+#ifdef LINXNU_QT_EGL
+extern const unsigned char qt_egl[] __asm__("_lx_qt_egl");
+extern const unsigned char qt_egl_end[] __asm__("_lx_qt_egl_end");
+#endif
 
 #ifdef LINXNU_POND
 extern const unsigned char qt_core[] __asm__("_lx_qt_core");
@@ -252,6 +263,11 @@ static long plugin_metadata(const struct mapped_image *m, const word *r) {
     } else if (!strcmp(m->spec->name, "libxdg-shell.so")) {
         data = qt_shell;
         end = qt_shell_end;
+#ifdef LINXNU_QT_EGL
+    } else if (!strcmp(m->spec->name, "libqt-plugin-wayland-egl.so")) {
+        data = qt_egl;
+        end = qt_egl_end;
+#endif
 #ifdef LINXNU_POND
     } else if (!strcmp(m->spec->name, "libqtqmlcoreplugin.so")) {
         data = qt_core;

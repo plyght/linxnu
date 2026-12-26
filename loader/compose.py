@@ -17,6 +17,7 @@ PROGRAM_ORDER = ("bash",) + tuple(name for name in PROGRAMS if name != "bash")
 NAMES = {path.name: path for path in ELFS}
 FOLDER = Path("build/arch-roots")
 PROFILES = {"": (), "niri": ("niri",), "desktop": ("niri", "quickshell")}
+BUS_CLIENTS = ("dbus-send", "gdbus")
 UTILITIES = ("basename", "cut", "date", "dirname", "env", "false", "head", "id", "mkdir", "printf",
              "pwd", "readlink", "seq", "sort", "stat", "tail", "tee", "touch", "tr", "true", "uname",
              "uniq", "wc", "whoami")
@@ -111,10 +112,13 @@ def roots(create, profile="", source=None):
     for path, elf in extra.items():
         include_elf(files, path, elf.data)
     if profile == "desktop":
+        from bus import executable
         from root_ui import include
         include(files, BASE, source=source)
         for name, data in utilities().items():
             include_elf(files, Path(name), data)
+        for name in BUS_CLIENTS:
+            include_elf(files, Path("usr/bin", name), executable(name).data)
     for kind in ("ext4", "btrfs-16"):
         size = BYTES
         if profile == "desktop":

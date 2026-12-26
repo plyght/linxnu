@@ -25,6 +25,33 @@ static pthread_cond_t local_change = PTHREAD_COND_INITIALIZER;
 static int online;
 static word incarnation;
 
+#ifdef LINXNU_BUS_COMMANDS
+static int requests = -1, session_pid;
+
+void desktop_bus_requests(int fd, int pid) {
+    requests = fd;
+    session_pid = pid;
+}
+
+static long command_peer(struct object *o, const char *path) {
+    if (requests < 3 || session_pid <= 0) return -2;
+    int pair[2], rc = pair_create(pair);
+    if (rc) return rc;
+    int32_t pid = getpid();
+    if (!desktop_rights(requests, &pid, sizeof pid, pair[1], -1)) {
+        close_pair(pair);
+        return -111;
+    }
+    close(pair[1]);
+    o->handle = pair[0];
+    o->kind = PEER;
+    o->peer_pid = session_pid;
+    memcpy(o->peer, path, strlen(path) + 1);
+    refresh(o, IN | OUT | HUP);
+    return 0;
+}
+#endif
+
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
 static int streams[STREAM_COUNT] = {-1, -1, -1};
 static int daemon_pid;
@@ -419,6 +446,9 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
     if (name.family != 1) return -97;
     int lock_file, bind_name = r[8] == 200;
     if (!memchr(name.path, 0, sizeof name.path)) return -36;
+#ifdef LINXNU_BUS_COMMANDS
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return command_peer(o, name.path);
+#endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return imported_peer(o, STREAM_BUS, name.path);
 #endif

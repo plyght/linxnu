@@ -24,6 +24,10 @@ static int bus_fd = -1, bus_pid;
 #ifdef LINXNU_QT
 #include "channel.h"
 #include "qt_files.h"
+#ifdef LINXNU_QT_EGL
+int desktop_qt_egl_start(void);
+int desktop_qt_egl_stop(void);
+#endif
 static int qt_control = -1;
 static int qt_terminal;
 static int qt_streams[STREAM_COUNT] = {-1, -1, -1};
@@ -39,6 +43,11 @@ int desktop_assets(syscall_fn);
 #ifdef SESSION
 #include "session.h"
 #include <limits.h>
+static int bus_requests = -1;
+#ifdef LINXNU_BUS_COMMANDS
+#include "events.h"
+static int command_events, broker_pid;
+#endif
 #endif
 #ifdef LINXNU_NIRI_ROOT
 #ifdef __APPLE__
@@ -308,6 +317,8 @@ long ash_syscall(const word *r) {
             return dispatch(request, NULL, NULL, NULL);
         }
     }
+#endif
+#if defined(LINXNU_BUS) || defined(LINXNU_BUS_COMMANDS)
     if (r[8] == 169 && !r[1]) {
         if (!r[0]) return 0;
         if (!valid(r[0], 16, 1)) return -14;
@@ -317,6 +328,18 @@ long ash_syscall(const word *r) {
         memcpy((void *)r[0], fields, sizeof fields);
         return 0;
     }
+#endif
+#ifdef LINXNU_BUS_COMMANDS
+    if (bus_requests >= 0 && !command_events) {
+        switch (r[8]) {
+        case 19: case 20: case 74: case 85: case 198: case 199:
+            if (!desktop_events_start()) return -24;
+            desktop_bus_requests(bus_requests, broker_pid);
+            command_events = 1;
+            break;
+        }
+    }
+    if (command_events && desktop_events_call(r, valid, &result)) return result;
 #endif
 #ifdef LINXNU_DESKTOP
     if (desktop_events_call(r, valid, &result)) {
@@ -426,7 +449,7 @@ static word *session_stack(void) {
 }
 
 static int run_processes(int channel) {
-    if (session_begin(channel, session_mode, valid)) return 125;
+    if (session_begin(channel, session_mode, valid, bus_requests >= 0)) return 125;
     size_t bytes = (word)ash_data_end - (word)ash_data;
     unsigned char *original = malloc(bytes);
     if (!original) return 125;
@@ -439,6 +462,10 @@ static int run_processes(int channel) {
         long status = thread_run(session_stack(), valid, ash_syscall, 0, NULL);
 #else
         long status = enter_ash(session_stack());
+#endif
+#ifdef LINXNU_BUS_COMMANDS
+        if (command_events) desktop_events_reset();
+        command_events = 0;
 #endif
 #ifdef BUNDLE
         if (!glibc_complete()) return 125;
@@ -563,6 +590,12 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
         desktop_events_reset();
         return 1;
     }
+#ifdef LINXNU_QT_EGL
+    if (!desktop_qt_egl_start()) {
+        desktop_events_reset();
+        return 1;
+    }
+#endif
 #endif
 #ifdef LINXNU_WINIT
     if (!desktop_winit_start()) {
@@ -590,6 +623,9 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
 #ifdef LINXNU_WINIT
     if (!desktop_winit_stop() && !exit_status) exit_status = 126;
+#endif
+#ifdef LINXNU_QT_EGL
+    if (!desktop_qt_egl_stop() && !exit_status) exit_status = 126;
 #endif
     desktop_events_reset();
 #endif
@@ -750,6 +786,17 @@ int main(int argc, char **argv) {
 #elif defined(SESSION)
 #ifdef LINXNU_NIRI_ROOT
     static int channels[DESKTOP_PEERS];
+#ifdef LINXNU_BUS_COMMANDS
+    if (argc == 6 && !strcmp(argv[3], "--bus-requests") &&
+        (!strcmp(argv[1], "--command-fd") || !strcmp(argv[1], "--command-pty"))) {
+        if ((bus_requests = desktop_socket(argv[4], SOCK_DGRAM)) < 0 ||
+            !*argv[5] || argv[5][strspn(argv[5], "0123456789")]) return 64;
+        long pid = strtol(argv[5], NULL, 10);
+        if (pid <= 0 || pid > INT_MAX) return 64;
+        broker_pid = (int)pid;
+        argc -= 3;
+    }
+#endif
     if (argc == 2 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service")) {
         for (int i = 0; i < DESKTOP_PEERS; ++i) {
             channels[i] = desktop_channel(argv[i + 2]);

@@ -25,6 +25,7 @@ int lx_metal_signal_pool(void *, void *);
 #endif
 #ifdef LINXNU_WINIT
 int lx_metal_capture(uint32_t, uint32_t, uint32_t);
+void *lx_metal_snapshot(void *, void *, size_t, size_t, size_t, int);
 #endif
 int lx_metal_fence(void *, uint32_t);
 int lx_metal_finish(void);

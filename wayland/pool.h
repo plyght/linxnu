@@ -7,6 +7,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+enum { LX_FRAME_REQUEST = 1u << 31 };
+
 static int receive_fd(struct msghdr *msg, int *fd) {
     int bad = msg->msg_flags & (MSG_TRUNC|MSG_CTRUNC);
     *fd = -1;
@@ -67,15 +69,16 @@ static int lx_confirm_keymap(int channel, int fd) {
     return n == 1 && tag == 'K';
 }
 
-static int lx_pool_request(int channel, uint32_t size, struct stat *st) {
+static int lx_pool_request(int channel, uint32_t request, struct stat *st) {
+    uint32_t size = request & ~LX_FRAME_REQUEST;
     if (!size || size > 128u << 20) return -1;
     int flags = 0;
 #ifdef MSG_NOSIGNAL
     flags = MSG_NOSIGNAL;
 #endif
     size_t written = 0;
-    while (written < sizeof size) {
-        ssize_t n = send(channel,(unsigned char *)&size+written,sizeof size-written,flags);
+    while (written < sizeof request) {
+        ssize_t n = send(channel,(unsigned char *)&request+written,sizeof request-written,flags);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return -1;
         written += n;

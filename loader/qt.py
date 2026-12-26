@@ -72,19 +72,21 @@ def graph(work, with_pond=False):
     return images, paths
 
 
-def emit_assets(work, payload, offsets, linux):
-    source = work / "qt-assets.s"
-    assets.assemble(work, payload, source, linux, ARCHIVE)
+def emit_assets(work, payload, offsets, linux, archive=ARCHIVE, extra=None):
+    source = work / archive.with_suffix(".s").name
+    assets.assemble(work, payload, source, linux, archive)
     with source.open("a") as out:
         exports = {path: PLUGINS[path.name][:2] for path in ELFS}
         if str(pond.PLUGIN) in offsets:
             exports[pond.PLUGIN] = ("core", 67936)
+        if extra:
+            exports.update(extra)
         for path, (name, length) in exports.items():
             start = offsets[str(path)]
             for suffix, offset in (("", start), ("_end", start + length)):
                 symbol = "_lx_qt_" + name + suffix
                 print(f".globl {symbol}\n.set {symbol}, _lx_assets + {offset}", file=out)
-    source.replace("build/qt-assets.s")
+    source.replace(archive.with_suffix(".s"))
 
 
 def build(linux, offline, source=None):

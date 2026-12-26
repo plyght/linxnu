@@ -141,14 +141,25 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image, pond, egl):
                 check_calendar(session, stream)
             title = "simple-egl" if egl else "simple-shm"
             with session.application(weston) as child:
+                deadline = time.monotonic() + 30
+                while True:
+                    status = child.poll()
+                    require(status is None, f"Weston exited before focus with status {status}")
+                    windows = session.request("Windows")["Windows"]
+                    focused = [w for w in windows if w["is_focused"] and w["title"] == title]
+                    if focused:
+                        item, = focused
+                        break
+                    require(time.monotonic() < deadline, f"No focused Weston client among {len(windows)} windows")
+                    time.sleep(0.05)
                 for _ in range(64):
                     event = message(events)
                     if "WindowOpenedOrChanged" in event:
-                        item = event["WindowOpenedOrChanged"]["window"]
-                        if item["is_focused"] and item["title"] == title:
+                        opened = event["WindowOpenedOrChanged"]["window"]
+                        if opened["id"] == item["id"] and opened["title"] == title:
                             break
                 else:
-                    raise ValueError("No focused Weston client")
+                    raise ValueError("No Weston window event")
                 if egl:
                     check_egl(session, stream, item)
                 else:

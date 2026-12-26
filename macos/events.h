@@ -8,6 +8,9 @@ int desktop_events_call(const unsigned long *, thread_range, long *);
 int desktop_events_signal(int);
 int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
+#ifdef LINXNU_BUS_COMMANDS
+void desktop_bus_requests(int, int);
+#endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
 enum desktop_stream { STREAM_NIRI, STREAM_SHELL, STREAM_BUS, STREAM_COUNT };
 int desktop_import(enum desktop_stream, int);
@@ -34,5 +37,14 @@ void desktop_wayland_stop(void);
 enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2, DESKTOP_QS_IPC = 3, DESKTOP_BUS = 4 };
 int desktop_listener_connect(enum desktop_endpoint, int);
 int desktop_wayland_pool(int, size_t);
+int desktop_wayland_frame_pool(int, size_t);
+#ifdef LINXNU_WINIT
+struct desktop_pixels {
+    void *alias;
+    size_t span;
+    int first;
+};
+int desktop_wayland_pixels(const void *, size_t, struct desktop_pixels *);
+#endif
 int desktop_wayland_keymap(int, int);
 void desktop_wayland_disconnect(int);

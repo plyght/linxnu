@@ -150,9 +150,10 @@ def reference_image(path, source, uid):
     require(digest(reference) == expected, "Attached image reference changed")
 
 
-def run(*, direct=False):
+def run(*, direct=False, desktop=None):
     require(sys.platform == "darwin" and os.geteuid() != 0, "Use an unprivileged macOS runner")
-    source = Path("build/desktop-roots/ext4.img")
+    require(desktop is None or (direct and desktop in ("ext4", "btrfs-16")), "Invalid attachment test")
+    source = Path("build/desktop-roots", (desktop or "ext4") + ".img")
     command = [Path("build/direct-root" if direct else "build/attached-root").resolve()]
     require(stat.S_ISREG(source.lstat().st_mode), "Expected the generated desktop image")
     with tempfile.TemporaryDirectory() as folder:
@@ -174,7 +175,14 @@ def run(*, direct=False):
             with tempfile.TemporaryFile() as errors:
                 try:
                     with shared_root(command, image, work, errors, selection, attached_fd=fd, direct=direct) as root:
-                        exercise(root)
+                        if desktop is None:
+                            exercise(root)
+                        else:
+                            from launch import mounted_workstation
+                            from launcher import check_log, check_window
+                            fullscreen = desktop == "btrfs-16"
+                            with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True) as state:
+                                check_window(state, errors, fullscreen)
                 except Exception:
                     errors.seek(0)
                     log = errors.read(1 << 20)
@@ -191,6 +199,8 @@ def run(*, direct=False):
                 require(all(token not in log.lower() for token in
                             (str(uid).encode(), uid.bytes_le.hex().encode(), parent.encode())),
                         "Private selection data exposed")
+                if desktop is not None:
+                    check_log(log, fullscreen, desktop)
         require(not os.listdir(work) and digest(path) == before, "Host directory or test image changed")
     if direct:
         print("PASS direct read-only parent GPT, Linux root clients on the child and unchanged image")
@@ -260,6 +270,9 @@ if __name__ == "__main__":
             run()
         elif sys.argv[1:] == ["--direct"]:
             run(direct=True)
+        elif sys.argv[1:] == ["--desktop"]:
+            for kind in ("ext4", "btrfs-16"):
+                run(direct=True, desktop=kind)
         elif len(sys.argv) == 1:
             offline()
         else:

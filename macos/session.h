@@ -65,6 +65,6 @@ int root_client_start(int);
 long root_client_digests(slot, slot, unsigned char *, size_t);
 int session_transfer(int, void *, size_t, int);
 long session_exchange(int, struct packet *, int);
-int session_begin(int, enum session_io, range_fn);
+int session_begin(int, enum session_io, range_fn, int);
 long session_call(const slot *);
 const struct launch *session_args(void);

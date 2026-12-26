@@ -1,3 +1,4 @@
+import errno
 import os
 import re
 import select
@@ -32,6 +33,27 @@ def exchange(terminal, keys, expected=PROMPT):
         require(part, "Interactive Bash closed early")
         data.extend(part)
     return bytes(data)
+
+
+def exit_shell(terminal, shell):
+    require(terminal.write(b"exit 0\r") == 7, "Could not submit exit")
+    until = time.monotonic() + 20
+    output = bytearray()
+    while shell.poll() is None and time.monotonic() < until:
+        if not select.select([terminal], [], [], 0.1)[0]:
+            continue
+        try:
+            data = terminal.read(4096)
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                raise
+            break
+        if not data:
+            break
+        output.extend(data)
+        require(len(output) <= 65536, "Unexpected terminal output during exit")
+    require(shell.wait(timeout=max(0, until - time.monotonic())) == 0,
+            f"Interactive shell exit failed after {output[-128:]!r}")
 
 
 def refused(command, cwd, errors):
@@ -94,8 +116,7 @@ def exercise(command, cwd, errors, image):
         output = exchange(terminal, b"seq 42 42 & wait $!; echo done=$?\r")
         require(b"\n42\r\n" in output and b"\ndone=0\r\n" in output and
                 os.tcgetpgrp(fd) == shell.pid, "Background command or wait failed")
-        terminal.write(b"exit 0\r")
-        require(shell.wait(timeout=20) == 0, "Interactive shell exit failed")
+        exit_shell(terminal, shell)
         print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130, pipeline and wait")
     with shared_root(command, image, cwd, errors) as root, command_terminal(
             command, root, cwd, errors) as (terminal, shell):

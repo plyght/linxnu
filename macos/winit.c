@@ -110,7 +110,8 @@ static void *provide_pools(void *context) {
             if (n <= 0) goto failed;
             offset += (size_t)n;
         }
-        int fd = desktop_wayland_pool(client, length);
+        int fd = length & LX_FRAME_REQUEST ? desktop_wayland_frame_pool(client, length & ~LX_FRAME_REQUEST) :
+                                             desktop_wayland_pool(client, length);
         if (fd < 0) goto failed;
         int ok = desktop_share(channel, 'P', fd, -1);
         close(fd);

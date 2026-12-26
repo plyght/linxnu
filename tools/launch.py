@@ -37,24 +37,31 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
     if filesystem not in ("ext4", "btrfs-16"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
+    with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
+            [BUILD / "desktop-root"], image, cwd, errors) as root, mounted_workstation(
+                root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal) as state:
+        yield state
+
+
+@contextlib.contextmanager
+def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False):
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-drawable")
     parent, window = socket.socketpair()
-    with parent, window, root_image(path) as image, tempfile.TemporaryDirectory() as cwd:
-        with shared_root([BUILD / "desktop-root"], image, cwd, errors) as root, session_bus(
-                [BUILD / "dbus-daemon"], cwd, errors) as bus, desktop(
-                    command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
-            window.close()
-            dismiss_overlay(session.seat)
-            connection = terminal_stream if terminal else command_stream
-            with connection([BUILD / "desktop-root"], root, cwd, errors) as (client, shell):
-                with session.connection() as events:
-                    channels = {"terminal" if terminal else "shell": client, "niri": events}
-                    with session.application([BUILD / "root-qs"], shell=True, channels=channels, bus=bus) as panel:
-                        client.close()
-                        events.close()
-                        yield session, parent, niri, panel, shell
+    with parent, window, session_bus(
+            [BUILD / "dbus-daemon"], cwd, errors) as bus, desktop(
+                command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
+        window.close()
+        dismiss_overlay(session.seat)
+        connection = terminal_stream if terminal else command_stream
+        with connection([BUILD / "desktop-root"], root, cwd, errors, bus=bus) as (client, shell):
+            with session.connection() as events:
+                channels = {"terminal" if terminal else "shell": client, "niri": events}
+                with session.application([BUILD / "root-qs"], shell=True, channels=channels, bus=bus) as panel:
+                    client.close()
+                    events.close()
+                    yield session, parent, niri, panel, shell
 
 
 def main():

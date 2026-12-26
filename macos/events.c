@@ -1,5 +1,9 @@
 #define _GNU_SOURCE
 #include "events.h"
+#ifdef LINXNU_BUS_COMMANDS
+#include "session.h"
+#include "channel.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -17,7 +21,12 @@
 
 typedef unsigned long word;
 enum {
-    FIRST = 64, LIMIT = 256, COUNT = LIMIT - FIRST, WATCHES = 1024, VECTORS = 64,
+#ifdef LINXNU_BUS_COMMANDS
+    FIRST = SESSION_MAX,
+#else
+    FIRST = 64,
+#endif
+    COUNT = 192, LIMIT = FIRST + COUNT, WATCHES = 1024, VECTORS = 64,
     NB = 2048, CE = 524288, IN = 1, PRI = 2, OUT = 4, ERR = 8, HUP = 16, NVAL = 32, RDHUP = 8192,
     ONCE = 1u << 30, TASKS = IN | PRI | OUT | RDHUP | ERR | HUP,
     NS = 1000000000, MS = 1000000
