@@ -87,5 +87,105 @@ class StorageTests(unittest.TestCase):
                 run.assert_not_called()
 
 
+class PreflightTests(unittest.TestCase):
+    target = "00112233-4455-6677-8899-aabbccddeeff"
+    failure = (1, "", "Partition metadata unavailable, ambiguous or unsupported.\n")
+
+    def setUp(self):
+        disk = gpt("Apple_APFS", "Linux Filesystem")
+        disk["Size"] = 8 << 20
+        self.items = {"physical": {"AllDisksAndPartitions": [disk]},
+                      "disk7": dict(disk, WholeDisk=True, Internal=True,
+                                    VirtualOrPhysical="Physical", DeviceBlockSize=4096)}
+        for index, row in enumerate(disk["Partitions"], 1):
+            row.update(Size=2 << 20, MountPoint="", DiskUUID=self.target if index == 2
+                       else "99887766-5544-3322-1100-aa9988776655")
+            self.items[row["DeviceIdentifier"]] = dict(
+                row, ParentWholeDisk="disk7", Internal=True, WholeDisk=False,
+                DeviceBlockSize=4096, PartitionMapPartition=True,
+                PartitionMapPartitionOffset=(2 * index - 1) << 20,
+            )
+        self.items["disk7s1"]["APFSContainerReference"] = "disk8"
+        self.row = disk["Partitions"][1]
+        self.info = self.items["disk7s2"]
+        self.calls = []
+
+    def invoke(self, selected=None, fmt=plistlib.FMT_BINARY, change=None):
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            if change and len(self.calls) == 5:
+                change()
+            raw = plistlib.dumps(self.items[cmd[-1]], fmt=fmt)
+            return subprocess.CompletedProcess(cmd, 0, raw, b"private")
+
+        out, err = io.StringIO(), io.StringIO()
+        data = (self.target if selected is None else selected) + "\n"
+        with patch.object(sys, "platform", "darwin"), patch.object(sys, "stdin", io.StringIO(data)), \
+                patch.object(subprocess, "run", side_effect=run), redirect_stdout(out), redirect_stderr(err):
+            status = storage.preflight()
+        return status, out.getvalue(), err.getvalue()
+
+    def test_metadata_only(self):
+        for kind, fmt in (("Linux Filesystem", plistlib.FMT_BINARY),
+                          ("B921B045-1DF0-41C3-AF44-4C6F280D3FAE", plistlib.FMT_XML)):
+            self.row["Content"] = self.info["Content"] = kind
+            self.calls.clear()
+            self.assertEqual(self.invoke(self.target.upper(), fmt), (0,
+                             "One Linux GPT candidate matched. Filesystem and encryption unverified. Disk access blocked.\n", ""))
+            commands = [["/usr/sbin/diskutil", "list", "-plist", "internal", "physical"]]
+            commands += [["/usr/sbin/diskutil", "info", "-plist", n] for n in ("disk7", "disk7s1", "disk7s2")]
+            self.assertEqual(self.calls, commands * 2)
+
+    def test_explicit_selector(self):
+        for value in ("", "disk7s2", "linux", self.target + "x", self.target.replace("-", ""),
+                      "00000000-0000-0000-0000-000000000000"):
+            self.assertEqual(self.invoke(value), self.failure)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.invoke("99887766-5544-3322-1100-aa9988776655"), self.failure)
+        self.assertEqual(self.invoke("00112233-4455-6677-8899-aabbccddeefa"), self.failure)
+
+    def test_non_linux_gpt_types(self):
+        for kind in ("Apple_APFS", "EFI", "Apple_CoreStorage", "Linux LVM", "Linux LUKS",
+                     "ca7d7ccb-63ed-4c53-861c-1742536059cc", "Linux Swap", "Linux"):
+            self.row["Content"] = self.info["Content"] = kind
+            self.assertEqual(self.invoke(), self.failure)
+
+    def test_inconsistent_metadata(self):
+        for record, values in (
+            (self.items["disk7"], dict(VirtualOrPhysical="Virtual", Internal=False, WholeDisk=False,
+                                       DeviceBlockSize=512, Content="FDisk_partition_scheme", Size=1 << 22)),
+            (self.row, dict(MountPoint="/private", DeviceIdentifier="-plist", DiskUUID=self.items["disk7s1"]["DiskUUID"])),
+            (self.info, dict(WholeDisk=True, Internal=False, DiskUUID=self.items["disk7s1"]["DiskUUID"],
+                             ParentWholeDisk="disk1", PartitionMapPartition=1, Size=123, Content="Apple_APFS",
+                             APFSContainerReference="disk8", CoreStorageLogicalVolumeUUID=self.target,
+                             Encrypted=True, Fusion=True, RAIDSlice=True, Mounted=True, FilesystemType="lvm",
+                             MountPoint="/private", DeviceBlockSize=True, IOKitSize=0)),
+        ):
+            for key, value in values.items():
+                with self.subTest(key=key), patch.dict(record, {key: value}):
+                    self.assertEqual(self.invoke(), self.failure)
+        self.assertFalse(any(c[-1] == "-plist" for c in self.calls))
+
+    def test_missing_and_invalid_fields(self):
+        for key in ("MountPoint", "DiskUUID", "DeviceBlockSize", "PartitionMapPartitionOffset", "ParentWholeDisk"):
+            with patch.dict(self.info):
+                del self.info[key]
+                self.assertEqual(self.invoke(), self.failure)
+        for start in (False, 1, 4096, 1 << 20, 6 << 20, 7 << 20, "4096"):
+            with patch.dict(self.info, PartitionMapPartitionOffset=start):
+                self.assertEqual(self.invoke(), self.failure)
+
+    def test_duplicate_or_stale(self):
+        self.assertEqual(self.invoke(change=lambda: self.info.update(PartitionMapPartitionOffset=4 << 20)), self.failure)
+        self.row["DiskUUID"] = self.info["DiskUUID"] = self.items["disk7s1"]["DiskUUID"]
+        self.assertEqual(self.invoke(self.row["DiskUUID"]), self.failure)
+
+    def test_non_mac_preflight(self):
+        with patch.object(sys, "platform", "linux"), redirect_stderr(io.StringIO()):
+            with patch.object(subprocess, "run") as run:
+                self.assertEqual(storage.preflight(), 1)
+                run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

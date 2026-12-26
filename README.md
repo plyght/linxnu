@@ -108,7 +108,7 @@ The smoke test exits after Linux shuts down. The transcript window opened by `./
 
 `sh tools/inventory.sh` optionally prints local version, page size and platform information on macOS, or basic filesystem and session information on Linux. It makes no disk changes and sends no data.
 
-For a separate optional check on macOS, run `python3 tools/storage.py`. It asks `diskutil list` for internal physical disks and prints counts of recognized Linux partition types. It omits disk names, identifiers, labels and sizes. The partition type is a hint. It cannot tell us whether Aurora uses ext4, Btrfs or encryption. The check never mounts a volume or reads files from it.
+The [partition preflight](docs/storage-preflight.md) compares a selected GPT partition UUID against two local metadata scans. It never opens a device. For a separate optional check on macOS, run `python3 tools/storage.py`. It asks `diskutil list` for internal physical disks and prints counts of recognized Linux partition types. It omits disk names, identifiers, labels and sizes. The partition type is a hint. It cannot tell us whether Aurora uses ext4, Btrfs or encryption. The check never mounts a volume or reads files from it.
 
 ## Test storage on disposable images
 

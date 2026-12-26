@@ -1,7 +1,9 @@
 import plistlib
+import re
 import subprocess
 import sys
 from collections import Counter
+from uuid import UUID
 
 
 TYPES = {
@@ -54,6 +56,116 @@ def summarize(raw):
     )
 
 
+def require(condition):
+    if not condition:
+        raise ValueError
+
+
+def partition_id(value):
+    require(isinstance(value, str))
+    parsed = UUID(value)
+    require(parsed.int and str(parsed) == value.lower())
+    return parsed
+
+
+def positive(value):
+    require(type(value) is int and 0 < value < 2**64)
+    return value
+
+
+def metadata(*arguments):
+    result = subprocess.run(
+        ["/usr/sbin/diskutil", *arguments], check=True, capture_output=True, timeout=15,
+    )
+    record = plistlib.loads(result.stdout)
+    require(isinstance(record, dict))
+    return record
+
+
+def inspect_media(row, whole, seen):
+    name = row["DeviceIdentifier"]
+    pattern = r"disk(?:0|[1-9][0-9]*)" if whole is None else whole + r"s[1-9][0-9]*"
+    require(isinstance(name, str) and re.fullmatch(pattern, name) and name not in seen)
+    seen.add(name)
+    info = metadata("info", "-plist", name)
+    is_whole = whole is None
+    require(info["DeviceIdentifier"] == name and info["WholeDisk"] is is_whole)
+    require(info["Internal"] is True and content(info) == content(row))
+    require(positive(info["Size"]) == positive(row["Size"]))
+    for key in ("IOKitSize", "TotalSize"):
+        if key in info:
+            require(positive(info[key]) == info["Size"])
+    for record in (row, info):
+        require(record.get("VirtualOrPhysical", "Physical") == "Physical")
+    require(row.get("Internal", True) is True and row.get("WholeDisk", is_whole) is is_whole)
+    return info
+
+
+def check_target(row, info):
+    kind = TYPES.get(content(info))
+    require(kind in ("data", "ARM64 root") and info["MountPoint"] == "")
+    for record in (row, info):
+        require(record.get("MountPoint", "") == "" and record.get("Mounted", False) is False)
+        require(not any(k.startswith(("APFS", "CoreStorage", "LUKS", "LVM")) for k in record))
+        for key in ("Encrypted", "Encryption", "FileVault", "Locked", "Fusion", "RAIDMaster", "RAIDSlice"):
+            require(record.get(key, False) is False)
+        for key in ("FilesystemType", "FilesystemName", "FilesystemUserVisibleName", "VolumeKind"):
+            require(record.get(key, "").casefold() in ("", "ext4", "btrfs"))
+    return kind
+
+
+def snapshot(selected):
+    disks = records(metadata("list", "-plist", "internal", "physical"), "AllDisksAndPartitions")
+    names, ids = set(), set()
+    candidate = None
+    for disk in disks:
+        if content(disk) != "guid partition scheme":
+            continue
+        parent = inspect_media(disk, None, names)
+        require(parent["VirtualOrPhysical"] == "Physical")
+        name, size = parent["DeviceIdentifier"], parent["Size"]
+        block = positive(parent["DeviceBlockSize"])
+        require(block in (512, 4096) and size % block == 0)
+        ranges = []
+        partitions = records(disk, "Partitions")
+        require(len(partitions) <= 128)
+        for part in partitions:
+            info = inspect_media(part, name, names)
+            require(info["ParentWholeDisk"] == name and info["PartitionMapPartition"] is True)
+            require(positive(info["DeviceBlockSize"]) == block)
+            uid = partition_id(info["DiskUUID"])
+            require(uid not in ids and partition_id(part.get("DiskUUID", str(uid))) == uid)
+            ids.add(uid)
+            start = positive(info["PartitionMapPartitionOffset"])
+            length = info["Size"]
+            require(start % block == length % block == 0)
+            require(2 * block + 16384 <= start and start + length <= size - block - 16384)
+            if "PartitionMapPartitionOffset" in part:
+                require(positive(part["PartitionMapPartitionOffset"]) == start)
+            ranges.append((start, start + length))
+            if uid == selected:
+                kind = check_target(part, info)
+                candidate = (uid, name, info["DeviceIdentifier"], size, block, start, length, kind)
+        ranges.sort()
+        require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])))
+    require(candidate is not None)
+    return candidate
+
+
+def preflight():
+    if sys.platform != "darwin":
+        print("Storage preflight requires macOS.", file=sys.stderr)
+        return 1
+    try:
+        selected = partition_id(sys.stdin.readline(38).removesuffix("\n"))
+        require(snapshot(selected) == snapshot(selected))
+    except Exception:
+        print("Partition metadata unavailable, ambiguous or unsupported.", file=sys.stderr)
+        return 1
+    print("One Linux GPT candidate matched. Filesystem and encryption unverified. Disk access blocked.")
+    return 0
+
+
 def main():
     if sys.platform != "darwin":
         print("Storage inventory requires macOS.", file=sys.stderr)
@@ -76,4 +188,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--preflight"]:
+        sys.exit(preflight())
+    if len(sys.argv) != 1:
+        sys.exit("Expected no arguments or --preflight.")
     sys.exit(main())
