@@ -324,6 +324,7 @@ static long execute(const slot *r) {
 #ifdef BUNDLE
     if (rc < 0) return rc;
     if ((slot)rc >= bundle_count) return -8;
+    unsigned doc_args = 0;
     if (packet.size) {
         struct script_command command;
         if (packet.size != sizeof command) return -8;
@@ -333,6 +334,7 @@ static long execute(const slot *r) {
             !memchr(command.path, 0, sizeof command.path)) return -8;
         if (pack(command.interpreter, 0) || (command.argument[0] && pack(command.argument, 0)) ||
             pack(command.path, 0)) return -7;
+        if (!strcmp(command.interpreter, "/usr/bin/python3.14")) doc_args = next.argc;
     }
     next.program = (slot)rc;
 #else
@@ -342,6 +344,16 @@ static long execute(const slot *r) {
     if (error) return error;
     error = capture_vector(r[2], 1);
     if (error) return error;
+#ifdef BUNDLE
+    if (doc_args) {
+        for (unsigned i = doc_args; i < next.argc; ++i)
+            if (strchr(next.data + next.offsets[i], '/')) return -13;
+        const char directory[] = "/usr/lib/python3.14";
+        memcpy(packet.bytes, directory, sizeof directory);
+        long status = rpc(49, CWD, 0, 0, sizeof directory);
+        if (status) return status;
+    }
+#endif
     for (int i = 0; i < SESSION_MAX; ++i)
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};

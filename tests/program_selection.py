@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
-from compose import utilities
+from compose import PYCONFIG, PYDOC, PYDOC_MODULES, python_files, utilities
 from elf import ELFS, ROOT, load, require
 from installed import Files, MAX_REQUESTS, ReaderError
 
@@ -43,16 +43,40 @@ def rejected(action, message, kind=ValueError):
     raise AssertionError(f"Expected rejection {message}")
 
 
+def python_commands(source, commands):
+    scripts = python_files(True)
+    entries = {**source, "/usr/bin/dirname": commands["usr/bin/dirname"],
+               **{"/" + str(path): scripts[path][1] for path in (PYCONFIG, PYDOC)}}
+    request = (PYDOC.name, PYCONFIG.name, "python3.14", "dirname")
+    files = Files(Inventory(entries))
+    bundle, excluded = files.select(5, request, linux=True, desktop=True)
+    measured = files.measured_modules(bundle.modules)
+    require(not set(request) & excluded.keys() and set(files.scripts) == {PYDOC, PYCONFIG} and
+            len(measured) == len(bundle.modules) + len(PYDOC_MODULES) == len({p for _, p, _ in measured}),
+            "missing or duplicated Python script dependencies")
+    rejected(lambda: Files(Inventory(entries)).select(2, (PYDOC.name,)), "include python3.14")
+    rejected(lambda: Files(Inventory(entries)).select(2, (PYCONFIG.name,)), "include dirname")
+    renamed = {**entries, "/usr/bin/other": scripts[PYDOC][1]}
+    rejected(lambda: Files(Inventory(renamed)).select(3, ("other", "python3.14")), "unapproved Python command")
+    changed = {**entries, "/" + str(PYDOC): scripts[PYDOC][1][:-1] + b" "}
+    rejected(lambda: Files(Inventory(changed)).select(5, request), "differs from signed release")
+    for name in ("/usr/bin/python3.14", "/usr/lib/libpython3.14.so.1.0"):
+        changed = {**entries, name: entries["/usr/bin/cat"]}
+        rejected(lambda: Files(Inventory(changed)).select(5, request), "SHA-256 mismatch for " + Path(name).name)
+
+
 def exercise():
     source = {"/" + str(path): load(ROOT / path, digest).data for path, digest in ELFS.items()}
     source["/bin/sh"] = source["/usr/bin/bash"]
     source["/lib/ld-linux-aarch64.so.1"] = source["/usr/lib/ld-linux-aarch64.so.1"]
+    commands = utilities()
+    python_commands(source, commands)
     app = Path("usr/bin/cat")
     cat = load(ROOT / app, ELFS[app])
     relocation = bytearray(cat.data)
     struct.pack_into("<I", relocation, cat.sections[".rela.dyn"][4] + 8, 1)
     source.update({
-        "/usr/bin/env": utilities()["usr/bin/env"],
+        "/usr/bin/env": commands["usr/bin/env"],
         "/usr/bin/a-bad": b"x" * 64,
         "/usr/bin/a-dependency": cat.data.replace(b"libc.so.6", b"libz.so.9"),
         "/usr/bin/a-rela": bytes(relocation),

@@ -10,8 +10,9 @@ from niri_root import EXPECTED, FRESH, SCRIPT, change, session
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from clients import applications
-from compose import shell_files
-from elf import require
+from catalog import ELFS, ROOT
+from compose import python_files, shell_files
+from elf import load, require
 from roots import BLOCK, chunks, inline_programs
 
 BASE = Path("build/desktop-roots")
@@ -23,6 +24,14 @@ for script in /bin/bashbug ./bashbug; do
     case "$(cat /tmp/script-error)" in *"Usage: $script "*) echo "$script status=$status";; *) exit 20;; esac
 done
 /usr/bin/sh -c 'echo "$0:$1"' alias 'two words'
+python3.14-config --prefix --extension-suffix
+(
+cd /tmp
+if pydoc3.14 /tmp/note.py >/dev/null 2>&1; then exit 22; else test "$?" = 126; fi
+help=$(PYTHONHOME=/tmp PYTHONPATH=/tmp pydoc3.14 str.split)
+test "$PWD" = /tmp
+case "$help" in *"Help on method descriptor split in str:"*"sep=None, maxsplit=-1"*) echo "pydoc ready";; *) exit 21;; esac
+)
 python3.14 -I -B -S -c '
 import posix as os
 for name, flags in (("x" * 250, 0), ("bad", 4)):
@@ -51,9 +60,12 @@ if /usr/bin/quickshell --linxnu-invalid 2>/tmp/error; then exit 10; else code=$?
 case "$(cat /tmp/error)" in *--linxnu-invalid*--help*) echo invalid=$code;; *) exit 11;; esac
 """
 VERSION = (b"GNU bashbug, version 5.3.20-release\n/bin/bashbug status=2\n./bashbug status=2\nalias:two words\n"
+           b"/usr\n.cpython-314-aarch64-linux-gnu.so\npydoc ready\n"
            b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n")
 DENIED = {
     "bashbug": ("bin/bashbug",),
+    "pydoc3.14": ("bin/pydoc3.14", "bin/python3.14", "lib/python3.14/pydoc.py"),
+    "python3.14-config": ("bin/python3.14-config",),
     "niri": ("bin/niri", "lib/libinput.so.10"),
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
     "wayland-info": ("bin/wayland-info",),
@@ -112,17 +124,18 @@ def script_leaf(image, data):
 
 
 def change_script(path, data):
-    require(len(data) > 1023 and data.startswith(b"#!"), "Expected the installed script")
+    require(len(data) > 64 and data.startswith(b"#!"), "Expected the installed script")
+    index = min(len(data) - 1, 1023)
     with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
         if image[1080:1082] == b"\x53\xef":
             offset = image.find(data)
             require(offset >= 0 and not offset % 4096 and image.find(data, offset + 1) < 0,
                     "Expected one installed ext4 script")
-            image[offset + 1023] ^= 1
+            image[offset + index] ^= 1
             return
         start, pos = script_leaf(image, data)
         leaf = image[start:start + 16384]
-        pos += 1023
+        pos += index
         image[start:start + 16384] = changed(leaf, pos, leaf[pos] ^ 1, 1)
 
 
@@ -148,6 +161,9 @@ def check_script_copy(path, data):
 def test(command):
     clients = applications(offline=True)
     clients.update({name: data for name, (_, data) in shell_files(True).items() if data})
+    clients.update({name: data for name, (_, data) in python_files(True).items() if data})
+    python = Path("usr/bin/python3.14")
+    clients[python] = load(ROOT / python, ELFS[python]).data
     with tempfile.TemporaryDirectory() as folder:
         cwd = Path(folder) / "work"
         cwd.mkdir()
@@ -167,7 +183,7 @@ def test(command):
                     data = clients.get(Path("usr", name))
                     if program == "bashbug" and kind == "btrfs-16":
                         check_script_copy(disk, data)
-                    elif program == "bashbug":
+                    elif name == "bin/" + program and data and data.startswith(b"#!"):
                         change_script(disk, data)
                     else:
                         change(disk, name, data)

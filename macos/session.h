@@ -43,7 +43,7 @@ struct packet {
     unsigned char bytes[SESSION_IO];
 };
 struct script_command {
-    char interpreter[16], argument[16], path[80];
+    char interpreter[sizeof "/usr/bin/python3.14"], argument[16], path[80];
 };
 static inline int session_script_header(const unsigned char *bytes, size_t size, struct script_command *command) {
     if (size < 3 || bytes[0] != '#' || bytes[1] != '!') return 0;
@@ -64,13 +64,14 @@ static inline int session_script_header(const unsigned char *bytes, size_t size,
     if (n >= sizeof command->argument) return 0;
     memcpy(command->argument, option, n);
     const char *shell = command->interpreter, *arg = command->argument;
+    if (!strcmp(shell, "/usr/bin/python3.14")) return !n;
     if (!strcmp(shell, "/usr/bin/env")) return !strcmp(arg, "bash") || !strcmp(arg, "sh");
     if (strcmp(shell, "/bin/sh") && strcmp(shell, "/bin/bash") &&
         strcmp(shell, "/usr/bin/sh") && strcmp(shell, "/usr/bin/bash")) return 0;
     return !n || (arg[0] == '-' && strspn(arg + 1, "efuvx") == n - 1);
 }
 #ifdef BUNDLE
-enum { BUNDLE_LIMIT = 256, BUNDLE_SCRIPT = BUNDLE_LIMIT };
+enum { BUNDLE_LIMIT = 256, BUNDLE_SCRIPT = BUNDLE_LIMIT, BUNDLE_PYDOC };
 struct program {
     slot count, entry, begin, end, objects[BUNDLE_LIMIT];
 };

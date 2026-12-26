@@ -25,15 +25,30 @@ UTILITIES = ("base32", "base64", "basename", "chgrp", "chmod", "chown", "comm", 
              "printf", "pwd", "readlink", "realpath", "rm", "rmdir", "seq", "sleep", "sort", "split",
              "stat", "tac", "tail", "tee", "touch", "tr", "true", "truncate", "uname", "unexpand", "uniq",
              "unlink", "wc", "whoami")
+PYDOC = Path("usr/bin/pydoc3.14")
+PYCONFIG = Path("usr/bin/python3.14-config")
+PYDOC_MODULES = (
+    "__future__.py", "_colorize.py", "_opcode_metadata.py", "_py_warnings.py", "_pyrepl/__init__.py",
+    "_pyrepl/pager.py", "_sysconfigdata__linux_aarch64-linux-gnu.py", "_weakrefset.py",
+    "annotationlib.py", "ast.py", "codeop.py", "collections/__init__.py", "contextlib.py", "copy.py",
+    "copyreg.py", "dataclasses.py", "dis.py", "enum.py", "functools.py", "getopt.py", "gettext.py",
+    "importlib/__init__.py", "importlib/_abc.py", "inspect.py", "keyword.py", "opcode.py", "operator.py",
+    "pkgutil.py", "platform.py", "pydoc.py", "re/__init__.py", "re/_casefix.py", "re/_compiler.py",
+    "re/_constants.py", "re/_parser.py", "reprlib.py", "sysconfig/__init__.py", "textwrap.py",
+    "threading.py", "token.py", "tokenize.py", "traceback.py", "types.py", "warnings.py", "weakref.py")
 
 
-def python_files():
+def python_files(scripts=False):
     files = {}
     data = (CACHE / Path(PYTHON).name).read_bytes()
     checked(data, PACKAGES[PYTHON][0], PYTHON)
     names = {f"usr/lib/python3.14/{part}" for part in (
         "os.py", "linecache.py", "lib-dynload", "encodings/__init__.py", "encodings/aliases.py",
         "encodings/utf_8.py", "encodings/ascii.py", "encodings/latin_1.py")}
+    docs = {f"usr/lib/python3.14/{part}" for part in PYDOC_MODULES}
+    if scripts:
+        names.update((str(PYDOC), str(PYCONFIG)))
+        names.update(docs)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as archive:
         for member in archive:
             if member.name not in names:
@@ -44,7 +59,10 @@ def python_files():
                 require(member.isdir(), "unexpected Python module directory")
                 files[path] = member, None
             else:
-                require(member.isfile() and 0 < member.size <= 65536, "bad Python module")
+                if path in (PYDOC, PYCONFIG):
+                    require(member.mode == 0o755 and member.size <= 4096, "bad Python command")
+                limit = 131072 if member.name in docs else 65536
+                require(member.isfile() and 0 < member.size <= limit, "bad Python module")
                 files[path] = member, archive.extractfile(member).read()
     require({p.as_posix() for p in files} == names, "missing signed Python files")
     return files
@@ -123,7 +141,7 @@ def arch_files(scripts=False):
     for path, digest in ELFS.items():
         include_elf(files, path, load(ROOT / path, digest).data)
     files.update(shell_files(scripts))
-    files.update(python_files())
+    files.update(python_files(scripts))
     return files
 
 
@@ -239,6 +257,8 @@ def generate(path, linux, profile="", installed=None):
                 objects.append(desktop.DesktopImage(*args, folder) if profile else ThreadImage(*args))
         programs.append(program_record(graph, ids))
     modules = [(PROGRAM_ORDER.index("python3.14"), p, data) for p, (_, data) in python_files().items() if data]
+    if installed:
+        modules = installed[0].measured_modules(modules)
     files = [sources[obj.elf.name][1] for obj in objects]
     scripts = installed[0].scripts.items() if installed else ()
     write_bundle(path, linux, objects, programs, files, modules, bool(profile), scripts)

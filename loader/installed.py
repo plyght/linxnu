@@ -6,9 +6,11 @@ import struct
 import tempfile
 from pathlib import Path
 
-from compose import BUS_CLIENTS, ThreadImage, UTILITIES, generate, program_record, python_files, write_bundle
+from catalog import ELFS
+from compose import BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, generate, program_record, python_files, write_bundle
 from egl_client import check_programs, needs_egl
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, mapped_size, require, resolve
+from fetch import checked
 from plan import annotations
 from session import launch, root_handles, root_image
 
@@ -36,6 +38,7 @@ class Files:
         self.images = {}
         self.script_data = {}
         self.scripts = {}
+        self.python = {}
         self.paths = {}
         self.bytes = 0
         self.names = None
@@ -104,13 +107,34 @@ class Files:
             self.images[path] = image
         return self.images[path] is not None
 
+    def measured_modules(self, modules):
+        if PYDOC not in self.scripts:
+            return modules
+        seen = {path for _, path, _ in modules}
+        extra = [(MAX_IMAGES + 1, path, data) for path, (_, data) in self.python.items()
+                 if data and path.parent != PYDOC.parent and path not in seen]
+        return [*modules, *extra]
+
     def command(self, name, names, first, scripts):
         path = Path("usr/bin", name)
         if path not in self:
             require(first and path in self.script_data, "missing installed executable " + name)
             data = self.script_data[path]
-            if data.split(b"\n", 1)[0][2:].lstrip().startswith(b"/usr/bin/env"):
+            header = data.split(b"\n", 1)[0][2:].strip(b" \t")
+            if header.startswith(b"/usr/bin/env"):
                 require("env" in names, "include env with installed env scripts")
+            if path in (PYDOC, PYCONFIG) or header == b"/usr/bin/python3.14":
+                require(path in (PYDOC, PYCONFIG) and name in self.inventory(), "unapproved Python command")
+                if not self.python:
+                    self.python = python_files(True)
+                require(data == self.python[path][1], "installed Python command differs from signed release")
+                if path == PYDOC:
+                    require("python3.14" in names and "python3.14" in self.inventory(), "include python3.14 with pydoc3.14")
+                    for part in (Path("usr/bin/python3.14"), Path("usr/lib/libpython3.14.so.1.0")):
+                        require(part in self, "missing Python interpreter component " + str(part))
+                        checked(self.images[part].data, ELFS[part], part.name)
+                else:
+                    require("dirname" in names, "include dirname with python3.14-config")
             scripts[path] = data
             return None
         graph = resolve(path, self, self.images.__getitem__)
@@ -154,14 +178,15 @@ class Files:
             size = sum(mapped_size(obj.elf) for obj in bundle.objects)
             size += sum(mapped_size(elf) for elf in graph if elf.name not in bundle.ids)
             require(size <= MAX_PLAN, "combined ELF mapping limit reached")
-            bundle.add(graph, len(self.scripts))
+            bundle.add(graph, self)
 
         for graph in graphs:
             include(graph)
         excluded = {}
         priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS) if desktop else ("env",)
         order = {name: i for i, name in enumerate(priority)}
-        for name in sorted(set(available) - set(names), key=lambda item: (order.get(item, len(order)), item)):
+        for name in sorted(set(available) - set(names),
+                           key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):
             if len(names) == limit:
                 excluded[name] = "command limit reached"
                 continue
@@ -174,7 +199,8 @@ class Files:
                 if graph:
                     include(graph)
                 else:
-                    require(len(self.scripts) + len(bundle.modules) <= MAX_IMAGES, "too many extra source files")
+                    require(len(self.scripts) + len(self.measured_modules(bundle.modules)) <= MAX_IMAGES,
+                            "too many extra source files")
                 names.append(name)
             except ReaderError:
                 raise
@@ -231,7 +257,7 @@ class Bundle:
             from desktop import CommandImages
             self.desktop = CommandImages()
 
-    def add(self, graph, script_count=0):
+    def add(self, graph, files):
         ids = self.ids.copy()
         pending = []
         for elf in graph:
@@ -245,14 +271,15 @@ class Bundle:
                 except ValueError as error:
                     raise ValueError(f"{elf.name} ({error})") from error
         record = program_record(graph, ids)
+        modules = self.modules
         if self.desktop and graph[0].name == "python3.14":
             modules = [(len(self.programs), path, data) for path, (_, data) in python_files().items() if data]
-            require(len(modules) + script_count <= MAX_IMAGES, "too many extra source files")
-            self.modules = modules
+        require(len(files.measured_modules(modules)) + len(files.scripts) <= MAX_IMAGES, "too many extra source files")
         if self.desktop and needs_egl(graph):
             check_programs(self.objects + pending, self.programs + [record])
             self.egl = True
         self.ids = ids
+        self.modules = modules
         self.objects.extend(pending)
         self.programs.append(record)
 
@@ -262,7 +289,7 @@ class Bundle:
             self.desktop.backing(self.objects, path)
         with tempfile.TemporaryDirectory(dir=path.parent) as work:
             target = Path(work) / "installed.s"
-            write_bundle(target, self.linux, self.objects, self.programs, sources, self.modules,
+            write_bundle(target, self.linux, self.objects, self.programs, sources, files.measured_modules(self.modules),
                          adjacent=self.adjacent, scripts=files.scripts.items())
             target.replace(path)
 
@@ -275,7 +302,7 @@ def main():
     parser.add_argument("--runner", default="")
     parser.add_argument("--linux", action="store_true")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--discover", action="store_true", help="Resolve eligible ARM64 programs and shell scripts in /usr/bin")
+    modes.add_argument("--discover", action="store_true", help="Resolve eligible ARM64 programs and scripts in /usr/bin")
     modes.add_argument("--list", action="store_true", help="List candidate names without preparing any code")
     modes.add_argument("--select", metavar="COUNT", type=int,
                        help="Check adaptation of up to COUNT commands including Bash and any required names")
@@ -321,7 +348,7 @@ def main():
         if args.select is None:
             bundle = Bundle(args.linux)
             for graph in graphs:
-                bundle.add(graph)
+                bundle.add(graph, files)
         bundle.write(files, output)
     elif args.desktop:
         output = Path("build/ref-desktop-root.s" if args.linux else "build/desktop-root.s")

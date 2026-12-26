@@ -168,6 +168,7 @@ def test(reader, command):
                   flush=True)
             session(command, work, path, b"test ! -e /tmp/note && /usr/bin/lua -v\n", b"", 126, size)
             session(command, work, path, b"/usr/bin/bashbug --version\n", b"", 126, size)
+            session(command, work, path, b"/usr/bin/pydoc3.14 str.split\n", b"", 126, size)
             shutil.copyfile(path, disk)
             with disk.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
                 page = extra["usr/bin/sort"][:4096]

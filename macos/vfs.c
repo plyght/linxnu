@@ -367,8 +367,31 @@ static long executable(const char *path) {
     return index;
 }
 
+static long script_source(const struct source *source, const char *name, struct script_command *command) {
+    enum { FSTATFS = 44, OPENAT2 = 437, NONBLOCK = 04000, NOFOLLOW = 0400000,
+           NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, READONLY = 1 };
+    const unsigned char *hashes = source_hashes(source);
+    if (!hashes) return -8;
+    slot how[] = {NONBLOCK | NOFOLLOW, 0, NO_XDEV | NO_MAGICLINKS};
+    if (!command || !strcmp(name, source->path)) how[2] |= NO_SYMLINKS;
+    long fd = call(OPENAT2, CWD, (long)name, (long)how, sizeof how, 0);
+    if (fd < 0) return fd;
+    static struct packet sums;
+    slot bytes = 0, filesystem[16] = {0};
+    sums.arg[1] = source->size;
+    int ok = !call(FSTATFS, fd, (long)filesystem, 0, 0, 0) && (filesystem[10] & READONLY) &&
+             file_length((int)fd, command != NULL) == (long)source->size && !file_digests((int)fd, &sums, &bytes) &&
+             bytes == session_hash_bytes(source->size) && !memcmp(sums.bytes, hashes, bytes);
+    if (ok && command) {
+        unsigned char header[256];
+        long n = (long)(source->size < sizeof header ? source->size : sizeof header);
+        ok = call(67, fd, (long)header, n, 0, 0) == n && session_script_header(header, (size_t)n, command);
+    }
+    return close_linux(fd) || !ok ? -13 : 0;
+}
+
 static long script_program(struct packet *packet, slot *out) {
-    enum { GETCWD = 17, FSTATFS = 44, OPENAT2 = 437, NONBLOCK = 04000, NO_XDEV = 1, NO_MAGICLINKS = 2, READONLY = 1 };
+    enum { GETCWD = 17 };
     const char *name = (const char *)packet->bytes;
     const char *path = !strncmp(name, "/usr/", 5) ? name + 4 : name;
     const char *base = !strncmp(path, "/bin/", 5) ? path + 5 : !strncmp(path, "/sbin/", 6) ? path + 6 : NULL;
@@ -383,33 +406,36 @@ static long script_program(struct packet *packet, slot *out) {
         const struct dependency *item = &bundle_extras[i];
         if (item->program != BUNDLE_SCRIPT) continue;
         const struct source *source = &item->file;
-        const unsigned char *hashes = source_hashes(source);
-        if (!hashes || strncmp(source->path, "/usr/bin/", 9)) return -8;
+        if (!source_hashes(source) || strncmp(source->path, "/usr/bin/", 9)) return -8;
         if (strcmp(source->path + 9, base)) continue;
         struct script_command command;
         if (packet->size > sizeof command.path) return -36;
-        slot how[] = {NONBLOCK, 0, NO_XDEV | NO_MAGICLINKS};
-        long fd = call(OPENAT2, CWD, (long)name, (long)how, sizeof how, 0);
-        if (fd < 0) return fd;
-        static struct packet sums;
-        slot bytes = 0, filesystem[16] = {0};
-        sums.arg[1] = source->size;
-        unsigned char header[256];
-        long n = (long)(source->size < sizeof header ? source->size : sizeof header);
-        int ok = !call(FSTATFS, fd, (long)filesystem, 0, 0, 0) && (filesystem[10] & READONLY) &&
-                 file_length((int)fd, 1) == (long)source->size && !file_digests((int)fd, &sums, &bytes) &&
-                 bytes && !memcmp(sums.bytes, hashes, bytes) && call(67, fd, (long)header, n, 0, 0) == n &&
-                 session_script_header(header, (size_t)n, &command);
-        close_linux(fd);
-        if (!ok) return -13;
+        long rc = script_source(source, name, &command);
+        if (rc) return rc;
+        int pydoc = !strcmp(source->path, "/usr/bin/pydoc3.14");
+        if (pydoc != !strcmp(command.interpreter, "/usr/bin/python3.14")) return -13;
         long index = executable(command.interpreter);
         if (index < 0) return -13;
-        if (!strcmp(command.interpreter, "/usr/bin/env")) {
+        if (pydoc) {
+            const struct program *p = &bundle_programs[index];
+            if (!index || strcmp(bundle_files[p->objects[0]].path, command.interpreter)) return -13;
+            if (strcmp(name, source->path) && script_source(source, source->path, &command)) return -13;
+            int found = 0;
+            for (slot j = 0; j < bundle_extra_count; ++j) {
+                const struct dependency *module = &bundle_extras[j];
+                if (module->program != BUNDLE_PYDOC) continue;
+                if (script_source(&module->file, module->file.path, NULL)) return -13;
+                if (!strcmp(module->file.path, "/usr/lib/python3.14/pydoc.py")) found = 1;
+            }
+            if (!found) return -13;
+            memcpy(command.argument, "-ISB", sizeof "-ISB");
+            name = source->path;
+        } else if (!strcmp(command.interpreter, "/usr/bin/env")) {
             const struct program *p = &bundle_programs[index];
             if (strcmp(bundle_files[p->objects[0]].path, command.interpreter) ||
                 executable(!strcmp(command.argument, "bash") ? "/usr/bin/bash" : "/usr/bin/sh")) return -13;
         } else if (index) return -13;
-        memcpy(command.path, name, packet->size);
+        memcpy(command.path, name, strlen(name) + 1);
         memcpy(packet->bytes, &command, sizeof command);
         *out = sizeof command;
         return index;
