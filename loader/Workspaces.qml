@@ -5,6 +5,7 @@ import Quickshell.Io
 Card {
     id: root
     property int capacity: 6
+    signal windowsRequested()
     readonly property var spaces: NiriMsg.workspaces.filter(space => space.output === NiriMsg.focusedOutputName)
     readonly property int active: spaces.findIndex(space => space.isFocused)
     readonly property int start: Math.max(0, Math.min(spaces.length - capacity, active - Math.floor(capacity / 2)))
@@ -53,7 +54,11 @@ Card {
                 radius: width / 2
                 color: modelData.isFocused ? Theme.colors.accent : "transparent"
                 function activate() {
-                    if (switcher.enabled)
+                    if (!switcher.enabled)
+                        return
+                    if (modelData.isFocused)
+                        root.windowsRequested()
+                    else
                         NiriMsg.focusWorkspace(modelData.id)
                 }
                 Accessible.role: Accessible.Button
@@ -62,7 +67,8 @@ Card {
                 MouseArea {
                     id: switcher
                     anchors.fill: parent
-                    enabled: !!Quickshell.env("LINXNU_NIRI_ACTIONS") && !chip.modelData.isFocused
+                    enabled: !!Quickshell.env("LINXNU_NIRI_ACTIONS") &&
+                             (!chip.modelData.isFocused || root.spaces.some(space => space.hasWindows))
                     cursorShape: Qt.PointingHandCursor
                     onClicked: chip.activate()
                 }

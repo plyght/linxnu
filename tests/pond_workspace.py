@@ -41,6 +41,46 @@ def switch_by_click(session, stream, first_occupied):
     print("PASS four clicks on Pond workspace buttons changed Niri focus and the active indicator", flush=True)
 
 
+def switch_window(session, stream, window, focused):
+    center = WIDTH // 2
+    overlay = dict(LAYER, namespace="linxnu-windows-winit", layer="Overlay", keyboard_interactivity="Exclusive")
+
+    def pixels(frame, x, y, width, height):
+        return b"".join(frame[4 * (i * WIDTH + x):4 * (i * WIDTH + x + width)] for i in range(y, y + height))
+
+    def check_list(occupied):
+        for _ in range(32):
+            frame = next(stream)
+            row = pixels(frame, center - 144, 106, 288, 28)
+            selected = row.count(bytes.fromhex("f7a6cbff"))
+            if (selected > 4000 if occupied else selected == 0) and len(set(memoryview(row).cast("I"))) > 32:
+                if session.request("Layers") == {"Layers": [LAYER, overlay]}:
+                    return
+        raise ValueError(f"Unexpected window picker content, occupied={occupied}")
+
+    title = pixels(focused, center + 100, 6, 150, 20)
+    require(len(set(memoryview(title).cast("I"))) > 20, "Missing focused window title")
+    app_menu.click(session, 178, 16)
+    indicator(stream, 1)
+    app_menu.click(session, center + 108, 16)
+    check_list(True)
+    app_menu.click(session, center + 80, 70)
+    check_list(False)
+    app_menu.click(session, center - 80, 70)
+    check_list(True)
+    app_menu.click(session, center, 120)
+    for _ in range(32):
+        next(stream)
+        if session.request("Layers") == {"Layers": [LAYER]}:
+            break
+    else:
+        raise ValueError("Window picker stayed open")
+    indicator(stream, 2, True)
+    current, = session.request("Windows")["Windows"]
+    require(current["id"] == window["id"] and current["is_focused"], "Window picker changed the wrong focus")
+    print("PASS Pond filtered windows by workspace and focused the original Weston window by ID", flush=True)
+
+
 def exercise(cwd, frames, errors, compositor, panel, weston):
     with desktop(compositor, cwd, CLIENT_CONFIG, frames, errors) as (session, niri):
         stream = captures(frames, niri)
@@ -56,10 +96,11 @@ def exercise(cwd, frames, errors, compositor, panel, weston):
             active, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["is_focused"]]
             require(active["idx"] == 2, "Pond disagreed with Niri after Ctrl+F11")
             with session.application(weston):
-                indicator(stream, 2, True)
+                focused = indicator(stream, 2, True)
                 window, = session.request("Windows")["Windows"]
                 require(window["title"] == "simple-shm" and window["workspace_id"] == active["id"],
                         "Pond marked the wrong workspace occupied")
+                switch_window(session, stream, window, focused)
                 session.request({"Action": {"CloseWindow": {"id": window["id"]}}})
             indicator(stream, 2)
             session.request({"Action": {"FocusWorkspace": {"reference": {"Index": 1}}}})

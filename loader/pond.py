@@ -31,6 +31,8 @@ FILES = {
     "shell/notifications/State.qml": (8908, "ad914c6a3307363bc764022c23a8deb5b2eec5b6f03c5b66f88e8bc2e4353f24"),
     "shell/notifications/Style.qml": (978, "9cc9d31362617a1041b9fe631cc21884fb22dc503cb10c60ae9a49e93b90f366"),
     "shell/NiriMsg.qml": (18444, "66d82feffe3304eb667be868dcd0a8139f50b47aea742299cb2046e6222b550c"),
+    "shell/ScrollWheel.qml": (1387, "0c0f42eb5b128b2dda8731009a438ca88d936d444d8363f3399facc8fccc2a65"),
+    "shell/settings/Switcher.qml": (1999, "ad2b411cdb00455309b026114a14b485b6ec093c0e68ccfbde3e445f88a6bd42"),
     "shell/Toggle.qml": (2567, "50a4357f330c54b1710292e56f38edb77a7d2d7d82218ba7eab0896a843658b8"),
     "shell/PanelStyle.qml": (3787, "8f367d757dd9a417688142a99f31e170b2db59ad81d6bb960465d7e86baf2586"),
     "shell/Theme.qml": (5519, "6c39271c15ebfdd5bf6699d86e863d3080051cfafd349832f6b3691e51d5c380"),
@@ -45,7 +47,6 @@ FILES = {
 def event_model(data):
     for start, end in (
         (b"import Pond.Screenshot", b"\n"),
-        (b"  function focusWindow(", b"  function focusWorkspace("),
         (b"  function openLauncher(", b"  function moveWindow("),
         (b"  function appMatches(", b"  function _handleEvent("),
         (b"    } else if (ev.ScreenshotCaptured)", b"    } else if (ev.OverviewOpenedOrClosed)"),
@@ -56,6 +57,9 @@ def event_model(data):
         last = data.index(end, first + len(start))
         data = data[:first] + data[last:]
     for before, after in (
+        (b'Quickshell.execDetached(["niri", "msg", "action", "focus-window", "--id", String(id)]);',
+         b'_move([{ FocusWindow: { id: id } }], () => {});'),
+        (b'layout: w.layout, appId: w.app_id || ""', b'layout: w.layout, appId: w.app_id || "", title: w.title || ""'),
         (b'path: Quickshell.env("NIRI_SOCKET")', b'path: Quickshell.env("LINXNU_NIRI_ACTIONS")'),
         (b"    id: moveTimeout\n    interval: 1500", b"    id: moveTimeout\n    interval: 30000"),
         (b"    moveSocket.connected = true;", b"    if (moveSocket.connected) _nextMoveAction();\n"
@@ -163,7 +167,9 @@ def resources(work, root, offline):
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
                                                      5513, "b50631a061ba3e1d932402fe43889c964381020017b3eb92f616af54b97317db")
     files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
-                                                        3065, "9778b3c6682fbf83a745b9a69de0bc2580d52f2f93b73e37251594ca4ab17944")
+                                                        3323, "5d9b382db52f369b4a94c1191120dcb93474d7f6f6d4c40725a674c9fc96a77f")
+    files["etc/xdg/quickshell/WindowPicker.qml"] = regular(Path(__file__).with_name("WindowPicker.qml"),
+                                                          7759, "d34c5631323c9793b5b3f1ed2a6de241b7ed52909fea472856d986168356f0b0")
     files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),
                                                            2609, "bf01e96840ae8d67c39b9f3c892ab91b38dbe31e4a3e2b0c6c30c3c0b6aea564")
     module = str(PLUGIN.parent / "qmldir")

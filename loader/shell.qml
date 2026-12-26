@@ -49,7 +49,22 @@ ShellRoot {
             source: "Workspaces.qml"
             anchors.verticalCenter: parent.verticalCenter
             x: panel.width >= 640 ? 164 : (panel.width - width) / 2
-            onLoaded: item.capacity = Qt.binding(() => panel.width >= 760 ? 6 : 2)
+            onLoaded: {
+                item.capacity = Qt.binding(() => panel.width >= 760 ? 6 : 2)
+                item.windowsRequested.connect(() => windows.item?.toggle())
+            }
+        }
+
+        Loader {
+            id: windows
+            active: workspaces.active && !!Quickshell.env("LINXNU_NIRI_ACTIONS")
+            x: panel.width >= 760 ? Math.round(panel.width / 2) + 68 : workspaces.x + workspaces.width + 10
+            width: Math.max(0, Math.min(304, panel.width - x - 220))
+            height: panel.height
+            Component.onCompleted: {
+                if (active)
+                    setSource("WindowPicker.qml", { bar: panel })
+            }
         }
 
         Loader {
