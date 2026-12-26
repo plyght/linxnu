@@ -484,7 +484,9 @@ module-packages: arch-packages
 	python3 -B loader/modules.py --fetch
 module-index: module-packages
 	python3 -B loader/modules.py --index
-	$(GUEST_CC) threads/events_guest.c -o build/events-guest.elf
+	$(GUEST_CC) -Wl,-z,separate-code threads/events_guest.c -o build/events-guest.elf
+	$(GUEST_CC) -fPIC -shared -Wl,-z,separate-code,-soname,libevents.so.1 threads/events_guest.c -o build/libevents.so.1
+	python3 -B tests/elf_layout.py
 	python3 -B threads/emit.py --events --prepare
 	python3 -B tests/modules.py reference $(ARM_RUN)
 mac-modules: build/arch-index.json build/module-index.json module-packages

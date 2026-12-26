@@ -109,7 +109,7 @@ class LinkedImage(distro.Image):
         self.name = f"img{ordinal}"
         self.linux = linux
         self.image, self.sections = elf.prepared()
-        self.ph = elf.ph
+        self.ph = elf.headers
         self.rx, self.rw = elf.rx, elf.rw
         self.entry, self.base, self.end = elf.entry, elf.base, elf.end
         if ordinal == 0:

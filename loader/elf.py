@@ -79,7 +79,7 @@ class Elf:
             require(p[2] + p[5] <= len(data), "segment outside file")
             require(p[0] != 0x6474e551 or not p[1] & 1, "executable stack")
         self.loads = self.phdr(1)
-        self.split = len(self.loads) == 4
+        self.split = len(self.loads) in (3, 4)
         if self.split:
             self.rx, self.rw = self.split_layout()
         else:
@@ -93,7 +93,7 @@ class Elf:
                 phoff + phnum * phsize <= rx[5], "invalid RX image")
         require(rw[1] == 6 and rw[5] <= rw[6] <= MAX_FILE and self.end < 1 << 31 and
                 rw[2] % PAGE == rw[3] - self.base, "invalid RW image")
-        require((not self.entry or self.code[3] <= self.entry < rx[5]) and self.entry % 4 == 0,
+        require((not self.entry or self.code[3] <= self.entry < self.code[3] + self.code[5]) and self.entry % 4 == 0,
                 "entry outside RX")
         relro, = self.phdr(0x6474e552)
         protected_end = relro[3] + relro[6]
@@ -114,12 +114,14 @@ class Elf:
         rows = [self.at("IIQQQQIIQQ", shoff + i * shsize) for i in range(shnum)]
         self.read_sections(rows, self.read(rows[names]))
         self.read_dynamic()
+        self.headers = self.library_headers() if self.split and not self.interp else self.ph
 
     def split_layout(self):
-        ro, code, relro, data = self.loads
-        require(self.phdr(3) and [p[1] for p in self.loads] == [4, 5, 6, 6] and
-                ro[2] == ro[3] == 0 and ro[5] == ro[6] and code[5] == code[6],
-                "unsupported split executable")
+        ro = self.loads[0]
+        flags = [p[1] for p in self.loads]
+        require(flags in ([4, 5, 6], [4, 5, 4, 6], [4, 5, 6, 6]) and
+                ro[2] == ro[3] == 0 and 64 + len(self.ph) * 56 <= ro[5] and
+                all(p[5] == p[6] for p in self.loads if p[1] != 6), "unsupported split ELF")
         for i, segment in enumerate(self.loads):
             _, _, offset, address, _, length, size, align = segment
             require(align >= PAGE and not align & (align - 1) and offset % align == address % align
@@ -128,11 +130,30 @@ class Elf:
                 prev = self.loads[i - 1]
                 require(prev[2] + prev[5] <= offset and prev[3] + prev[6] <= (address & -PAGE),
                         "overlapping load segments")
-        text_end = code[3] + code[5]
-        start = relro[3]
+        index = flags.index(6)
+        last = self.loads[index - 1]
+        text_end = last[3] + last[5]
+        start = self.loads[index][3]
+        data = self.loads[-1]
         stored = data[3] + data[5] - start
         used = data[3] + data[6] - start
         return (1, 5, 0, 0, 0, text_end, text_end, PAGE), (1, 6, start, start, start, stored, used, PAGE)
+
+    def library_headers(self):
+        headers = []
+        for p in self.ph:
+            if p[0] == 1:
+                if p == self.loads[0]:
+                    p = self.rx
+                elif p == self.loads[-1]:
+                    p = self.rw
+                else:
+                    p = (0,) * 8
+            elif p[5]:
+                require(self.position(p[3], p[5]) == p[2], "inconsistent segment offset")
+                p = p[:2] + (p[3],) + p[3:]
+            headers.append(p)
+        return headers
 
     def position(self, offset, size):
         for segment in self.loads:
@@ -148,6 +169,9 @@ class Elf:
         for segment in self.loads:
             start, length = segment[3], segment[5]
             image[start:start+length] = self.data[segment[2]:segment[2]+length]
+        if self.headers is not self.ph:
+            for i, header in enumerate(self.headers):
+                struct.pack_into("<IIQQQQQQ", image, 64 + i * 56, *header)
         sections = {}
         for name, row in self.sections.items():
             if row[2] & 2 and row[1] != 8 and row[5]:
@@ -183,7 +207,7 @@ class Elf:
                 require(row[4] + row[5] <= len(self.data), "section outside file")
             if row[2] & 4:
                 require(row[2] & 2 and not row[2] & 1 and not (row[3] | row[5]) & 3 and
-                        self.code[3] <= row[3] and row[3] + row[5] <= self.rx[5] and
+                        self.code[3] <= row[3] and row[3] + row[5] <= self.code[3] + self.code[5] and
                         self.position(row[3], row[5]) == row[4], "bad executable section")
             self.sections[name] = row
         require(".text" in self.sections and ".dynamic" in self.sections, "missing ELF sections")
