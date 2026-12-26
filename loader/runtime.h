@@ -221,6 +221,9 @@ static long open_image(int i) {
 
 #ifdef LINXNU_MODULES
 #ifdef LINXNU_QT
+#ifdef LINXNU_QT_ROOT
+int desktop_root_plugin(syscall_fn, size_t, unsigned char *, size_t);
+#else
 extern const unsigned char qt_platform[] __asm__("_lx_qt_platform");
 extern const unsigned char qt_platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char qt_shell[] __asm__("_lx_qt_shell");
@@ -230,8 +233,14 @@ extern const unsigned char qt_shell_end[] __asm__("_lx_qt_shell_end");
 extern const unsigned char qt_core[] __asm__("_lx_qt_core");
 extern const unsigned char qt_core_end[] __asm__("_lx_qt_core_end");
 #endif
+#endif
 
 static long plugin_metadata(const struct mapped_image *m, const word *r) {
+#ifdef LINXNU_QT_ROOT
+    word index = (word)(m - images);
+    if (index < glibc_initial || strncmp(glibc_paths[index], "/usr/lib/qt6/", 13)) return -9;
+    word length = m->spec->size;
+#else
     const unsigned char *data, *end;
     if (!strcmp(m->spec->name, "libqwayland.so")) {
         data = qt_platform;
@@ -246,6 +255,7 @@ static long plugin_metadata(const struct mapped_image *m, const word *r) {
 #endif
     } else return -9;
     word length = (word)end - (word)data;
+#endif
     if (!length || length > 1 << 20) return -5;
     if (r[8] == 291) {
         if (!(r[2] & 0x1000) || r[2] & ~0x1900ul || !glibc_path(r[1], "")) return -22;
@@ -259,8 +269,16 @@ static long plugin_metadata(const struct mapped_image *m, const word *r) {
     word request[9] = {0, length, 3, 0x22, ~0ul, [8] = 222};
     long address = memory_call(request);
     if (address < 0) return address;
-    memcpy((void *)address, data, length);
     request[0] = (word)address;
+#ifdef LINXNU_QT_ROOT
+    if (desktop_root_plugin(ram_call, index, (unsigned char *)address, length)) {
+        request[8] = 215;
+        memory_call(request);
+        return -5;
+    }
+#else
+    memcpy((void *)address, data, length);
+#endif
     request[2] = 1;
     request[8] = 226;
     long rc = memory_call(request);

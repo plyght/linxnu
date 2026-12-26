@@ -34,7 +34,7 @@ def check(fullscreen):
             errors.seek(0)
             log = errors.read(1 << 20)
             sys.stderr.buffer.write(log[:16384])
-    require(digest(root) == before and log.count(b" unmounted, ") == 2, "Unclean Linux filesystem shutdown")
+    require(digest(root) == before and log.count(b" unmounted, ") == 3, "Unclean Linux filesystem shutdown")
     require(b"Exiting due to IPC request" in log and b"ANGLE Metal Renderer" in log, "Missing client or graphics")
     require((b"AppKit entered fullscreen" in log) == fullscreen, "Wrong AppKit mode")
     frames = re.search(rb"Niri display server=0 frames=(\d+)", log)

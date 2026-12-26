@@ -44,7 +44,7 @@ def workstation(filesystem, fullscreen, errors):
             with command_stream([BUILD / "desktop-root"], image, cwd, errors) as (client, shell):
                 with session.connection() as events:
                     channels = {"shell": client, "niri": events}
-                    with session.application([BUILD / "qs-client"], shell=True, channels=channels) as panel:
+                    with session.application([BUILD / "root-qs"], shell=True, channels=channels) as panel:
                         client.close()
                         events.close()
                         yield session, parent, niri, panel, shell

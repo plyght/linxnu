@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 import assets
+import qt
 import winit
 from desktop_packages import ELFS, regular, require
 from fetch import checked, members
@@ -13,55 +14,100 @@ CONFIG = Path("etc/xdg/niri/config.kdl")
 CHUNK = 65536
 
 
+def niri_files(scratch, offline):
+    data = assets.package(scratch, winit.PACKAGE, offline)
+    library = checked(members(data, [winit.MEMBER])[winit.MEMBER], winit.DIGEST, winit.MEMBER)
+    return {CONFIG: Path(__file__).with_name("niri.kdl").read_bytes(), winit.WINDOW: library}
+
+
 def contents(work, offline=False):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         scratch = Path(folder).resolve()
         files = assets.resources(scratch, offline)
         assets.archive(files)
-        data = assets.package(scratch, winit.PACKAGE, offline)
-        library = checked(members(data, [winit.MEMBER])[winit.MEMBER], winit.DIGEST, winit.MEMBER)
-    files = {Path(name): data for name, data in files.items()}
-    files[CONFIG] = Path(__file__).with_name("niri.kdl").read_bytes()
-    files[winit.WINDOW] = library
-    return files
+        return {Path(name): data for name, data in files.items()} | niri_files(scratch, offline)
 
 
-def include(files, work, offline=False):
-    for path, data in contents(work, offline).items():
+def qt_files(scratch, source, offline):
+    payload, offsets = qt.stage(scratch, offline, source)
+    files = {name: (scratch / name).read_bytes() for name in offsets}
+    require(assets.serialize(files) == payload, "changed Quickshell resource")
+    return {Path(name): data for name, data in files.items()}
+
+
+def include(files, work, offline=False, source=None):
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        scratch = Path(folder).resolve()
+        resources = qt_files(scratch, source, offline)
+        assets.package(scratch, assets.KEYRING, offline)
+        niri = niri_files(scratch, offline)
+        require(resources.keys().isdisjoint(niri), "duplicate desktop path")
+        resources.update(niri)
+    for path, data in resources.items():
         require(path not in files and data, "conflicting graphical resource")
         member = tarfile.TarInfo(path.as_posix())
         member.mode = 0o444
         files[path] = member, data
 
 
-def emit(out, linux, files):
-    images, _ = winit.graph()
-    paths = {p.name: p for p in [*ELFS, winit.WINDOW]}
-    require(len(paths) == len(ELFS) + 1 and len(images) == 59, "unexpected Niri file set")
+def manifest(out, linux, images, plugins, files):
+    paths = {p.name: p for p in [*ELFS, *plugins]}
+    require(len(paths) == len(ELFS) + len(plugins), "ambiguous desktop object")
     sources = {paths[e.name]: e.data for e in images}
-    require(sources[winit.WINDOW] == files[winit.WINDOW], "wrong window library")
+    mapped = {paths[e.name]: len(e.prepared()[0]) for e in images}
+    require(len(sources) == len(images) and sources.keys() & files.keys() == set(plugins),
+            "unexpected desktop object set")
+    for path in plugins:
+        require(sources[path] == files[path], "wrong desktop plugin")
     sources.update(files)
-    require(len(sources) == 97, "unexpected graphical root entries")
-    regular(assets.KEYMAP, 71416, assets.MAP_DIGEST)
     section = ".section .rodata" if linux else ".section __TEXT,__const"
     print(section, file=out)
-    print(".p2align 3\n.globl _lx_root_entries\n_lx_root_entries:", file=out)
+    print(".p2align 3\n.globl _lx_root_info\n_lx_root_info:", file=out)
+    print(f".quad {len(images)},{len(sources)}", file=out)
+    print(".globl _lx_root_entries\n_lx_root_entries:", file=out)
     for path, data in sources.items():
         name = "/" + path.as_posix()
         require(name.isascii() and len(name) < 96 and 0 < len(data) <= 32 << 20, "invalid root entry")
-        print(f'.quad {len(data)}\n.asciz "{name}"\n.space {95 - len(name)}', file=out)
+        print(f'.quad {len(data)},{mapped.get(path, 0)}\n.asciz "{name}"\n.space {95 - len(name)}', file=out)
     print(".globl _lx_root_hashes\n_lx_root_hashes:", file=out)
     for data in sources.values():
         for start in range(0, len(data), CHUNK):
             digest = hashlib.sha256(data[start:start + CHUNK]).digest()
             print(".byte " + ",".join(map(str, digest)), file=out)
     print(".globl _lx_root_end\n_lx_root_end:", file=out)
+
+
+def emit(out, linux, files):
+    images, _ = winit.graph()
+    require(len(images) == 59 and len(files) == 39, "unexpected Niri file set")
+    manifest(out, linux, images, [winit.WINDOW], files)
+    regular(assets.KEYMAP, 71416, assets.MAP_DIGEST)
     print(".p2align 3\n.globl _lx_keymap\n_lx_keymap:", file=out)
     print(f'.incbin "{assets.KEYMAP}"', file=out)
     print(".byte 0\n.globl _lx_keymap_end\n_lx_keymap_end:", file=out)
 
 
+def emit_qt(out, linux, work, source=None, offline=False):
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        scratch = Path(folder).resolve()
+        files = qt_files(scratch, source, offline)
+        images, paths = qt.graph(scratch, source is not None)
+        plugins = [Path(path[1:]) for path in paths if path]
+        manifest(out, linux, images, plugins, files)
+
+
 if __name__ == "__main__":
-    require(sys.argv[1:] in ([], ["--linux"]), "Use [--linux]")
-    with Path("build/root-ui.s").open("w") as target:
-        emit(target, "--linux" in sys.argv, contents(Path("build")))
+    args = sys.argv[1:]
+    panel = args[:1] == ["--qt"]
+    if panel:
+        args = args[1:]
+    source = None
+    if panel and len(args) >= 2 and args[0] == "--pond":
+        source, args = args[1], args[2:]
+    require(args in ([], ["--linux"]), "Use [--qt [--pond DIR]] [--linux]")
+    work = Path("build")
+    with (work / ("root-qt.s" if panel else "root-ui.s")).open("w") as target:
+        if panel:
+            emit_qt(target, bool(args), work, source)
+        else:
+            emit(target, bool(args), contents(work))

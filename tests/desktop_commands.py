@@ -74,7 +74,8 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 require(window["title"] == "Bash" and window["is_focused"], "Bash did not have keyboard focus")
                 locked(path)
                 commands = ("echo $BASH_VERSION", "niri --version", "python3.14 -ISB -c 'print(6*7)'",
-                            "gawk 'NR==1' /etc/xdg/niri/config.kdl", "echo 42", "echo 'workspace \"One\"'")
+                            "gawk 'NR==1' /etc/xdg/niri/config.kdl", "gawk 'NR==1' /etc/xdg/quickshell/shell.qml",
+                            "echo 42", "echo 'workspace \"One\"'", "echo 'import Quickshell'")
                 for count, line in enumerate(commands, 1):
                     type_line(session.seat, line)
                     deadline = time.monotonic() + 42
@@ -86,13 +87,13 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                                 f"No command output for {line}")
                     require(len(lines) == count, f"Unexpected response for {line}")
                     print(f"PASS Linux keyboard command {line}", flush=True)
-                require(lines[2] != lines[3] and lines[2:4] == lines[4:6],
+                require(len({tuple(rows) for rows in lines[2:5]}) == 3 and lines[2:5] == lines[5:8],
                         "Rendered Python result or Linux configuration did not match")
                 send_input(session.seat, ((1, 103, 1), (1, 103, 0), (1, 28, 1), (1, 28, 0)))
                 deadline = time.monotonic() + 30
                 for frame in stream:
                     lines = output_rows(frame)
-                    if len(lines) == 7 and lines[-1] == lines[-2]:
+                    if len(lines) == len(commands) + 1 and lines[-1] == lines[-2]:
                         break
                     require(time.monotonic() < deadline, "Bash command history failed")
                 type_line(session.seat, "exit 0")
@@ -121,7 +122,8 @@ def run(path, *args):
             fcntl.flock(independent, fcntl.LOCK_EX | fcntl.LOCK_NB)
         require(before == digest(path), "The Linux root changed")
         reports = re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)
-        require(len(reports) == 2 and len(set(reports)) == 1 and b"Verified 97 Niri files" in log,
+        require(len(reports) == 3 and len(set(reports)) == 1 and b"Verified 97 Niri files" in log and
+                re.search(rb"Verified 1\d\d Quickshell files on read-only Linux root", log),
                 "Missing independent clean Linux unmounts")
         require(b"Exiting due to IPC request" in log and b"WARN scene" not in log, "Quickshell failed")
         print("PASS Bash output and history, shared read-only root, lock lifetime and clean shutdown")

@@ -369,6 +369,7 @@ POND_FILES = --pond "$$POND_SOURCE"
 POND_TEST = --pond
 endif
 QT_CLIENT = $(MODULE_FLAGS) -DLINXNU_TRACE_FAULT $(QT_FILES) wayland/server.c build/qt.s
+QT_ROOT_FLAGS = $(filter-out macos/assets.c build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) macos/root_ui.c build/root-qt.s
 WINIT_ROOT_FLAGS = $(filter-out macos/assets.c,$(WINIT_FLAGS)) -DLINXNU_ROOT -DLINXNU_WINIT_ROOT $(MAC_VOLUME) macos/root_ui.c build/root-ui.s build/winit.s
 WINIT_RUN ?= $(ARM_RUN)
 WESTON_CLIENT = -DLINXNU_WESTON_CLIENT wayland/host.c wayland/server.c macos/address.c macos/ash_entry.S
@@ -415,15 +416,18 @@ mac-weston-client: build/wayland-index.json
 	sh wayland/fetch.sh
 	python3 -B wayland/load.py build/wayland.s
 	$(MAC_CC) $(WESTON_CLIENT) build/wayland.s build/kernel.s -o build/weston-client
-arm-quickshell: build/ref-kernel.o build/desktop-index.json desktop-packages
+.PHONY: arm-quickshell-plan mac-quickshell-plan
+arm-quickshell-plan: build/desktop-index.json desktop-packages
 	python3 -B loader/qt.py $(POND_FILES) --linux > build/qt-plan.log
+arm-quickshell: build/ref-kernel.o arm-quickshell-plan
 	$(ARM_CC) tests/assets.c $(QT_FILES) $(ARM_KERNEL) -o build/test-qt-assets
 	$(ARM_RUN) build/test-qt-assets
 	$(ARM_CC) tests/qt_files.c $(QT_FILES) $(ARM_KERNEL) -o build/test-qt-files
 	$(ARM_RUN) build/test-qt-files
 	$(ARM_CC) $(QT_CLIENT) $(ARM_KERNEL) $$(tail -1 build/qt-plan.log) -o build/qs-client
-mac-quickshell: build/desktop-index.json desktop-packages
+mac-quickshell-plan: build/desktop-index.json desktop-packages
 	python3 -B loader/qt.py $(POND_FILES)
+mac-quickshell: mac-quickshell-plan
 	$(MAC_CC) tests/assets.c $(QT_FILES) build/kernel.s -o build/test-qt-assets
 	build/test-qt-assets
 	$(MAC_CC) tests/qt_files.c $(QT_FILES) build/kernel.s -o build/test-qt-files
@@ -460,22 +464,31 @@ mac-desktop-session: mac-winit mac-quickshell
 ifneq ($(strip $(POND_SOURCE)),)
 	python3 -B tests/pond_workspace.py build/winit build/qs-client build/weston-client
 endif
-arm-root-session: arm-winit-root arm-quickshell arm-weston-client
+.PHONY: arm-quickshell-root mac-quickshell-root
+arm-quickshell-root: arm-quickshell-plan build/ref-root.o desktop-root-files
+	python3 -B loader/root_ui.py --qt $(POND_FILES) --linux
+	$(ARM_CC) $(QT_ROOT_FLAGS) build/ref-root.o $$(tail -1 build/qt-plan.log) -o build/root-qs
+	python3 -B tests/qt_root.py $(ARM_RUN) build/root-qs
+mac-quickshell-root: mac-quickshell-plan desktop-root-files
+	python3 -B loader/root_ui.py --qt $(POND_FILES)
+	$(MAC_CC) $(QT_ROOT_FLAGS) build/root.s -o build/root-qs
+	python3 -B tests/qt_root.py build/root-qs
+arm-root-session: arm-winit-root arm-quickshell-root arm-weston-client
 	@set -e; for image in ext4 btrfs-16; do \
-		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img linux $(POND_TEST) $(WINIT_RUN) build/root-winit build/qs-client build/weston-client; \
+		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img linux $(POND_TEST) $(WINIT_RUN) build/root-winit build/root-qs build/weston-client; \
 	done
-mac-root-session: mac-winit-root mac-quickshell mac-weston-client
+mac-root-session: mac-winit-root mac-quickshell-root mac-weston-client
 	@set -e; for image in ext4 btrfs-16; do \
-		python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img metal $(POND_TEST) build/root-winit build/qs-client build/weston-client; \
+		python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img metal $(POND_TEST) build/root-winit build/root-qs build/weston-client; \
 	done
 .PHONY: arm-workstation mac-workstation
 arm-workstation: arm-root-session arm-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
-		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/qs-client build/ref-desktop-root; \
+		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
 mac-workstation: mac-root-session mac-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
-		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/qs-client build/desktop-root; \
+		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
 	python3 -B tests/launcher.py
 mac-desktop: build/desktop-index.json desktop-packages
@@ -507,9 +520,9 @@ arm-niri-root: build/ref-root.o build/arch-index.json build/desktop-index.json a
 
 .PHONY: desktop-images desktop-root-files mac-desktop-root arm-desktop-root mac-winit-root arm-winit-root
 desktop-images: arch-packages desktop-packages
-	python3 -B loader/compose.py --desktop --images
+	python3 -B loader/compose.py --desktop $(POND_FILES) --images
 desktop-root-files: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
-	python3 -B loader/compose.py --desktop --materialize
+	python3 -B loader/compose.py --desktop $(POND_FILES) --materialize
 mac-desktop-root: desktop-root-files
 	python3 -B loader/compose.py --desktop build/desktop-root.s
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/desktop-root.s build/root.s -o build/desktop-root

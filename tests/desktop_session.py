@@ -11,7 +11,7 @@ from nested import send_input
 from volumes import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from session import desktop
+from session import desktop, root_image
 from launch import dismiss_overlay
 
 
@@ -120,9 +120,11 @@ def run(mode, *args, image=None):
             sys.stderr.buffer.write(log[:16384])
         require(not os.listdir(cwd), "An app wrote to its host working directory")
         if image is not None:
+            reports = re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)
             require(b"Verified 97 Niri files on read-only Linux root" in log and
-                    re.search(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log),
-                    "Niri did not verify and unmount the Linux root")
+                    re.search(rb"Verified 1\d\d Quickshell files on read-only Linux root", log) and
+                    len(reports) == 2 and len(set(reports)) == 1,
+                    "Missing graphical file checks or clean Linux unmounts")
         require(b"Configuration Loaded" in log and b"Exiting due to IPC request" in log and
                 b"Failed to copy" not in log and b"simple-shm exiting" in log, "Missing clean client exit")
         require((b"ANGLE Metal Renderer" if mode == "metal" else b"softpipe") in log, "Unexpected renderer")
@@ -137,9 +139,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--image"]:
         require(len(sys.argv) >= 7, "Expected an image, renderer, Niri, Quickshell and Weston")
         path = Path(sys.argv[2])
-        require(path.is_file() and not path.is_symlink(), "Expected a regular Linux image")
-        before = digest(path)
-        with path.open("rb") as image:
+        with root_image(path) as image:
+            before = digest(path)
             run(*sys.argv[3:], image=image)
         require(before == digest(path), "Desktop modified the Linux image")
         print("PASS read-only Linux desktop session, image unchanged")

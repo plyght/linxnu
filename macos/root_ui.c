@@ -11,10 +11,12 @@ enum {
 };
 
 struct entry {
-    uint64_t length;
+    uint64_t length, mapped;
     char path[96];
 };
 
+int desktop_binding(size_t, size_t, const char *, size_t);
+extern const uint64_t info[2] __asm__("_lx_root_info");
 extern const struct entry entries[] __asm__("_lx_root_entries");
 extern const unsigned char hashes[] __asm__("_lx_root_hashes");
 extern const unsigned char end[] __asm__("_lx_root_end");
@@ -32,7 +34,7 @@ static long open_guest(syscall_fn call, const char *name, unsigned long flags) {
 }
 
 static int verify(syscall_fn call, const struct entry *entry, const unsigned char *expected,
-                  unsigned char *data) {
+                  unsigned char *data, int retain) {
     long fd = open_guest(call, entry->path, NONBLOCK);
     if (fd < 0) return -1;
     uint64_t stat[16] = {0};
@@ -49,16 +51,41 @@ static int verify(syscall_fn call, const struct entry *entry, const unsigned cha
         unsigned char sum[DIGEST_SIZE];
         digest(data, (size_t)n, sum);
         status = memcmp(sum, expected, sizeof sum);
+        if (retain) data += n;
         expected += sizeof sum;
         used += (uint64_t)n;
     }
     return one(call, 57, fd) || status ? -1 : 0;
 }
 
+static size_t hash_bytes(const struct entry *entry) {
+    return (size_t)((entry->length + CHUNK - 1) / CHUNK) * DIGEST_SIZE;
+}
+
+#ifdef LINXNU_QT_ROOT
+int desktop_root_resource(const char *path) {
+    size_t n = strlen(path);
+    if (n > 1 && path[n - 1] == '/') --n;
+    for (size_t i = 0; i < info[1]; ++i) {
+        const char *name = entries[i].path;
+        if (!strncmp(path, name, n) && (!name[n] || name[n] == '/')) return 1;
+    }
+    return 0;
+}
+
+int desktop_root_plugin(syscall_fn call, size_t index, unsigned char *data, size_t length) {
+    if (index >= info[0] || entries[index].length != length) return -1;
+    const unsigned char *expected = hashes;
+    for (size_t i = 0; i < index; ++i) expected += hash_bytes(&entries[i]);
+    return verify(call, &entries[index], expected, data, 1);
+}
+#endif
+
 static int prepare(syscall_fn call) {
     uintptr_t bytes = (uintptr_t)hashes - (uintptr_t)entries;
     size_t count = bytes / sizeof *entries;
-    if (bytes % sizeof *entries || count != 97 || (uintptr_t)end <= (uintptr_t)hashes) return -1;
+    if (bytes % sizeof *entries || count != info[1] || !info[0] || info[0] >= count ||
+        (uintptr_t)end <= (uintptr_t)hashes) return -1;
     const unsigned char *expected = hashes;
     unsigned char *data = malloc(CHUNK);
     if (!data) return -1;
@@ -67,8 +94,9 @@ static int prepare(syscall_fn call) {
         const struct entry *entry = &entries[i];
         if (!entry->length || entry->length > 32u << 20 || *entry->path != '/' ||
             !memchr(entry->path, 0, sizeof entry->path)) break;
-        size_t size = (size_t)((entry->length + CHUNK - 1) / CHUNK) * DIGEST_SIZE;
-        if (size > (uintptr_t)end - (uintptr_t)expected || verify(call, entry, expected, data)) break;
+        if (i < info[0] && desktop_binding(info[0], i, entry->path, entry->mapped)) break;
+        size_t size = hash_bytes(entry);
+        if (size > (uintptr_t)end - (uintptr_t)expected || verify(call, entry, expected, data, 0)) break;
         expected += size;
     }
     free(data);
@@ -76,11 +104,17 @@ static int prepare(syscall_fn call) {
         fprintf(stderr, "Linux graphical root verification failed at entry %zu\n", i);
         return -1;
     }
+#ifdef LINXNU_QT_ROOT
+    const char *name = "Quickshell";
+    long dir = open_guest(call, "/etc/xdg/quickshell", DIRECTORY);
+#else
+    const char *name = "Niri";
     long dir = open_guest(call, "/etc/xdg/niri", DIRECTORY);
+#endif
     if (dir < 0) return -1;
     long rc = one(call, 50, dir);
     if (one(call, 57, dir) || rc) return -1;
-    fprintf(stderr, "Verified %zu Niri files on read-only Linux root\n", count);
+    fprintf(stderr, "Verified %zu %s files on read-only Linux root\n", count, name);
     return 0;
 }
 
@@ -93,6 +127,7 @@ static int run_desktop(linux_uname_fn identity, service_fn service, syscall_fn c
     long cache[6] = {CWD, (long)"/tmp/fontconfig", 0700};
     int result = -1;
     if (!call(53, mode) && !call(34, cache)) result = execute(identity, service, call);
+    if (one(call, 49, (long)"/")) result = -1;
     return one(call, 39, (long)"/tmp") ? -1 : result;
 }
 

@@ -2,6 +2,10 @@
 #include "../core/host.h"
 #include <string.h>
 
+#ifdef LINXNU_QT_ROOT
+int desktop_root_resource(const char *);
+#endif
+
 enum { PATH_SIZE = 512, FDCWD = -100, READ_ONLY = 1, WRITABLE = 2, PARENT = 3 };
 
 static int within(const char *path, const char *base) {
@@ -187,6 +191,12 @@ int qt_files_call(const word *r, syscall_fn ram_call, service_fn dispatch,
     *result = absolute(path, dir, ram_call);
     if (*result) return 1;
     int access = scope(path);
+#ifdef LINXNU_QT_ROOT
+    if (access == READ_ONLY && !desktop_root_resource(path)) {
+        *result = -2;
+        return 1;
+    }
+#endif
     if (!access || ((nr == 34 || nr == 35 || nr == 36) && access != WRITABLE) ||
         ((nr == 48 || nr == 439) && (r[2] & 2) && access != WRITABLE)) {
         *result = -13;

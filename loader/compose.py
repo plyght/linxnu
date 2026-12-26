@@ -93,7 +93,7 @@ def arch_files():
     return files
 
 
-def roots(create, profile=""):
+def roots(create, profile="", source=None):
     BASE.mkdir(parents=True, exist_ok=True)
     folder = Path("build", profile + "-roots") if profile else FOLDER
     folder.mkdir(parents=True, exist_ok=True)
@@ -103,7 +103,7 @@ def roots(create, profile=""):
         include_elf(files, path, elf.data)
     if profile == "desktop":
         from root_ui import include
-        include(files, BASE)
+        include(files, BASE, source=source)
     size = 2 * BYTES if profile == "desktop" else BYTES
     for kind in ("ext4", "btrfs-16"):
         image = folder / (kind + ".img")
@@ -189,9 +189,12 @@ def generate(path, linux, profile=""):
 if __name__ == "__main__":
     args = sys.argv[1:]
     profile = args.pop(0)[2:] if args[:1] in (["--niri"], ["--desktop"]) else ""
+    source = None
+    if profile == "desktop" and len(args) >= 2 and args[0] == "--pond":
+        source, args = args[1], args[2:]
     if args in (["--images"], ["--materialize"]):
-        roots(args[0] == "--images", profile)
-    elif len(args) in (1, 2) and args[1:] in ([], ["--linux"]):
+        roots(args[0] == "--images", profile, source)
+    elif source is None and len(args) in (1, 2) and args[1:] in ([], ["--linux"]):
         generate(Path(args[0]), "--linux" in args[1:], profile)
     else:
-        raise SystemExit("Use [--niri|--desktop] --images, --materialize or output.s [--linux]")
+        raise SystemExit("Use [--niri|--desktop [--pond DIR]] --images, --materialize or output.s [--linux]")

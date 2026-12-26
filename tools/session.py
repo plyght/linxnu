@@ -86,10 +86,11 @@ def command_stream(command, image, cwd, errors):
 
 
 class Desktop:
-    def __init__(self, channel, cwd, errors):
+    def __init__(self, channel, cwd, errors, image=None):
         self.channel = channel
         self.cwd = cwd
         self.errors = errors
+        self.image = image
         self.channel.settimeout(45)
         self.ipc, self.seat = endpoints(channel, b"I", 2)
         self.seat.settimeout(5)
@@ -106,7 +107,7 @@ class Desktop:
 
     def request(self, message):
         with self.connection() as ipc:
-            ipc.settimeout(10)
+            ipc.settimeout(30)
             ipc.sendall(json.dumps(message).encode() + b"\n")
             with ipc.makefile("rb") as stream:
                 data = stream.readline(65537)
@@ -126,6 +127,7 @@ class Desktop:
         with display, allocator, contextlib.ExitStack() as stack:
             args = list(command)
             extra = ()
+            env = None
             if shell:
                 parent, child = socket.socketpair()
                 stack.enter_context(parent)
@@ -139,7 +141,10 @@ class Desktop:
                     extra += (stream.fileno(),)
                     args.extend([f"--{name}-fd", str(stream.fileno())])
                 args.append("--no-color")
-            process = stack.enter_context(launch(args, pass_fds=extra, cwd=self.cwd,
+                if self.image is not None:
+                    extra += (self.image.fileno(),)
+                    env = root_env(self.image)
+            process = stack.enter_context(launch(args, pass_fds=extra, cwd=self.cwd, env=env,
                                                  stdin=display, stdout=allocator, stderr=self.errors))
             display.close()
             allocator.close()
@@ -180,7 +185,7 @@ def desktop(command, cwd, config, output, errors, image=None, notify=None):
         args.extend(["--config", "config.kdl"])
         with launch(args, pass_fds=fds, cwd=cwd, env=env, stdin=source, stdout=output, stderr=errors) as niri:
             guest.close()
-            with contextlib.closing(Desktop(host, cwd, errors)) as session:
+            with contextlib.closing(Desktop(host, cwd, errors, image)) as session:
                 yield session, niri
             if niri.poll() is None:
                 host.sendall(b"Q")

@@ -362,7 +362,8 @@ jobs:
       - name: Verify signed packages and run the original Arch desktop tools
         run: |
           . tools/fixtures.sh
-          make desktop-reference desktop-index desktop-images
+          python3 -B loader/pond.py --fetch
+          make desktop-reference desktop-index desktop-images POND_SOURCE=build/pond
       - uses: actions/upload-artifact@v6
         with:
           name: desktop-index
@@ -378,7 +379,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:

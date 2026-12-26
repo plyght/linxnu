@@ -3,8 +3,12 @@
 #ifdef LINXNU_THREADS
 #include "../threads/runtime.h"
 #endif
+#if defined(LINXNU_WINIT_ROOT) || defined(LINXNU_QT_ROOT)
+#define LINXNU_UI_ROOT
+#endif
 #ifdef LINXNU_DESKTOP
 #include "events.h"
+static syscall_fn ram_call;
 #ifdef LINXNU_QT
 #include "channel.h"
 #include "qt_files.h"
@@ -210,8 +214,6 @@ static long pipe_action(const word *r) {
 #endif
 
 #ifdef LINXNU_DESKTOP
-static syscall_fn ram_call;
-
 static long metadata(const word *r) {
     char path[4096];
     word i = 0;
@@ -394,7 +396,7 @@ static int run_processes(int channel) {
 }
 #endif
 
-#if defined(LINXNU_DESKTOP) && !defined(LINXNU_WINIT_ROOT)
+#if defined(LINXNU_DESKTOP) && !defined(LINXNU_UI_ROOT)
 static const char *ram_file;
 
 static int supply_file(syscall_fn call) {
@@ -431,7 +433,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     (void)linux_call;
     (void)identity;
     dispatch = service;
-#ifdef LINXNU_WINIT_ROOT
+#ifdef LINXNU_UI_ROOT
     ram_call = linux_call;
 #elif defined(LINXNU_DESKTOP)
     if (supply_file(linux_call)) return 1;
@@ -521,11 +523,30 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
 }
 
-#ifdef LINXNU_WINIT_ROOT
+#ifdef LINXNU_UI_ROOT
+int desktop_binding(size_t count, size_t index, const char *path, size_t length) {
+    if (count != active_count || index >= count) return -1;
+    const struct image_spec *spec = images[index].spec;
+    const char *name = strrchr(path, '/');
+    if (!name || strcmp(name + 1, spec->name) || spec->size != length) return -1;
+    if (!index) return strcmp(path, glibc_program);
+    return index >= glibc_initial ? strcmp(path, glibc_paths[index]) : 0;
+}
+
 int desktop_root(linux_uname_fn, service_fn, syscall_fn, exercise_fn);
 
+static int run_mounted(linux_uname_fn identity, service_fn service, syscall_fn call) {
+    int result = execute(identity, service, call);
+    for (word fd = 0; fd < 64; ++fd) {
+        word request[9] = {fd, [8] = 57};
+        long rc = service(request, valid, NULL, NULL);
+        if (rc && rc != -9) result = -1;
+    }
+    return result;
+}
+
 static int mounted(linux_uname_fn identity, service_fn service, syscall_fn call) {
-    return desktop_root(identity, service, call, execute);
+    return desktop_root(identity, service, call, run_mounted);
 }
 #endif
 
@@ -585,6 +606,8 @@ int main(int argc, char **argv) {
 #endif
 #ifdef LINXNU_WINIT_ROOT
     if (argc != 3 || strcmp(argv[1], "--config") || strcmp(argv[2], "config.kdl")) return 64;
+#elif defined(LINXNU_QT_ROOT)
+    if (argc != 2 || strcmp(argv[1], "--no-color")) return 64;
 #else
     if (argc >= 2 && !strcmp(argv[1], "--ram-file")) {
         if (argc < 4 || strcmp(argv[3], "--")) return 64;
@@ -621,7 +644,7 @@ int main(int argc, char **argv) {
     if (!arena || mapping == MAP_FAILED) return 125;
     stack = (unsigned char *)(((word)mapping + 2 * PAGE - 1) & ~(word)(PAGE - 1));
     if (mprotect(stack, STACK, PROT_READ | PROT_WRITE)) return 125;
-#ifdef LINXNU_WINIT_ROOT
+#ifdef LINXNU_UI_ROOT
     long switches = linxnu_run(arena, size, log_message, now, mounted);
 #else
     long switches = linxnu_run(arena, size, log_message, now, execute);
