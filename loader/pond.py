@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,8 @@ ELFS = {
 }
 FILES = {
     "LICENSE": (1512, "d951cdf848af5e6ba75e2c8b746cf3a0e928679c9fd8c5aac52da8446ccffb01"),
+    "shell/Card.qml": (982, "9eeabd7fa77bbe8466688b560d04af7a1ffb75a403ca7777eb882d79cdac961e"),
+    "shell/NiriMsg.qml": (18444, "66d82feffe3304eb667be868dcd0a8139f50b47aea742299cb2046e6222b550c"),
     "shell/Toggle.qml": (2567, "50a4357f330c54b1710292e56f38edb77a7d2d7d82218ba7eab0896a843658b8"),
     "shell/PanelStyle.qml": (3787, "8f367d757dd9a417688142a99f31e170b2db59ad81d6bb960465d7e86baf2586"),
     "shell/Theme.qml": (5519, "6c39271c15ebfdd5bf6699d86e863d3080051cfafd349832f6b3691e51d5c380"),
@@ -26,6 +29,23 @@ FILES = {
     "shell/themes/Unthemed.qml": (4720, "45846be3dc92c8d2927ae6f9ee9baf4f62ae180af0fe364294bcab3f03f68f13"),
     "shell/themes/Wisteria.qml": (1341, "7e60bab85284e4d9b3d793cc0cb3947932e1c9375678415aa1fc3c9b994dcdba"),
 }
+
+
+def event_model(data):
+    for start, end in (
+        (b"import Pond.Screenshot", b"\n"),
+        (b"  function focusWindow(", b"  function focusWorkspace("),
+        (b"  function openLauncher(", b"  function moveWindow("),
+        (b"  function appMatches(", b"  function _handleEvent("),
+        (b"    } else if (ev.ScreenshotCaptured)", b"    } else if (ev.OverviewOpenedOrClosed)"),
+        (b"      if (a.focused && target", b"    } else if (ev.WorkspaceActiveWindowChanged)"),
+        (b"    const focusedWorkspace =", b"    _recompute();"),
+    ):
+        first = data.index(start)
+        last = data.index(end, first + len(start))
+        data = data[:first] + data[last:]
+    require(b"execDetached" not in data and b"Process {" not in data, "unexpected process in Pond model")
+    return data
 
 
 def components(root):
@@ -38,12 +58,14 @@ def components(root):
         data = regular(path, *spec)
         target = "usr/share/licenses/pond-interface/LICENSE" if src == "LICENSE" else (
             "etc/xdg/quickshell/" + src.removeprefix("shell/"))
-        files[target] = data
+        files[target] = event_model(data) if src == "shell/NiriMsg.qml" else data
     return files
 
 
 def resources(work, root, offline):
     files = components(root)
+    files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
+                                                        2536, "1e1258104c86156b6683175471a6f745aaca3a573e52307c85db5ffa89fdc9a7")
     module = str(PLUGIN.parent / "qmldir")
     source = str(CORE) + ".12.1"
     qt = members(assets.package(work, PACKAGE, offline), [module, str(PLUGIN), source])
@@ -57,17 +79,21 @@ def retrieve():
     target = Path("build/pond")
     require(not target.parent.is_symlink(), "redirected build directory")
     target.parent.mkdir(exist_ok=True)
-    if not target.exists() and not target.is_symlink():
-        with tempfile.TemporaryDirectory(dir=target.parent) as folder:
-            source = Path(folder) / "pond"
-            for name, (size, digest) in FILES.items():
-                url = f"https://raw.githubusercontent.com/bflycomputer/pond-interface/{REVISION}/{name}"
-                path = source / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                subprocess.run(["curl", "-q", "-fsS", "--proto", "=https", "--max-time", "30",
-                                "--retry", "2", "--max-filesize", str(size), "-o", path, url], check=True)
-                regular(path, size, digest)
-            source.rename(target)
+    with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+        for name, (size, digest) in FILES.items():
+            destination = target / name
+            require(not any(p.is_symlink() for p in destination.parents), "redirected Pond component")
+            if destination.exists() or destination.is_symlink():
+                regular(destination, size, digest)
+                continue
+            url = f"https://raw.githubusercontent.com/bflycomputer/pond-interface/{REVISION}/{name}"
+            path = Path(folder) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["curl", "-q", "-fsS", "--proto", "=https", "--max-time", "30",
+                            "--retry", "2", "--max-filesize", str(size), "-o", path, url], check=True)
+            regular(path, size, digest)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.link(path, destination)
     components(target)
     print(f"Verified Pond controls at {REVISION} in {target}")
 

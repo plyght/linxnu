@@ -24,6 +24,34 @@ static pthread_cond_t local_change = PTHREAD_COND_INITIALIZER;
 static int online;
 static word incarnation;
 
+#ifdef LINXNU_QT
+static int streams[STREAM_COUNT] = {-1, -1};
+
+int desktop_import(enum desktop_stream stream, int fd) {
+    if ((unsigned)stream >= STREAM_COUNT || fd < 3) return 0;
+    pthread_mutex_lock(&local_lock);
+    int ok = online && streams[stream] < 0;
+    for (int i = 0; i < STREAM_COUNT; ++i) if (streams[i] == fd) ok = 0;
+    if (ok && configure(fd)) ok = 0;
+    if (ok) streams[stream] = fd;
+    pthread_mutex_unlock(&local_lock);
+    return ok;
+}
+
+static long imported_peer(struct object *o, enum desktop_stream stream, const char *path) {
+    pthread_mutex_lock(&local_lock);
+    int fd = streams[stream];
+    streams[stream] = -1;
+    pthread_mutex_unlock(&local_lock);
+    if (fd < 0) return -2;
+    o->handle = fd;
+    o->kind = PEER;
+    memcpy(o->peer, path, strlen(path) + 1);
+    refresh(o, IN | OUT | HUP);
+    return 0;
+}
+#endif
+
 static int local_socket(const struct object *o) {
     return o->kind == UNBOUND || o->kind == LISTENER || o->kind == PEER || o->kind == DISPLAY;
 }
@@ -49,6 +77,12 @@ static void listeners_start(void) {
 static void listeners_stop(void) {
     pthread_mutex_lock(&local_lock);
     online = 0;
+#ifdef LINXNU_QT
+    for (int i = 0; i < STREAM_COUNT; ++i) {
+        if (streams[i] >= 0) close(streams[i]);
+        streams[i] = -1;
+    }
+#endif
     for (int i = 0; i < NODE_COUNT; ++i) drain(&nodes[i]);
     memset(nodes, 0, sizeof nodes);
     pthread_cond_broadcast(&local_change);
@@ -348,6 +382,10 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
     if (name.family != 1) return -97;
     int lock_file, bind_name = r[8] == 200;
     if (!memchr(name.path, 0, sizeof name.path)) return -36;
+#ifdef LINXNU_QT
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-niri")) return imported_peer(o, STREAM_NIRI, name.path);
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-shell")) return imported_peer(o, STREAM_SHELL, name.path);
+#endif
     enum desktop_endpoint endpoint = classify(name.path, &lock_file);
     if (!endpoint || lock_file) return bind_name ? -13 : -2;
     pthread_mutex_lock(&local_lock);

@@ -21,7 +21,7 @@ static int desktop_channel(const char *name) {
     return (int)n;
 }
 
-static int desktop_share(int socket, char tag, int first, int second) {
+static inline int desktop_share(int socket, char tag, int first, int second) {
     int files[] = {first, second};
     size_t size = second < 0 ? sizeof *files : sizeof files;
     union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof files)]; } data = {0};

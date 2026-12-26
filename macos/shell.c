@@ -9,6 +9,7 @@
 #include "channel.h"
 #include "qt_files.h"
 static int qt_control = -1;
+static int qt_streams[STREAM_COUNT] = {-1, -1};
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
 #include "disposition.h"
@@ -46,7 +47,11 @@ long ash_syscall(const word *) __asm__("_ash_syscall");
 
 static unsigned char *stack;
 static service_fn dispatch;
+#ifdef SESSION
+static enum session_io session_mode;
+#else
 static int interactive;
+#endif
 static int exit_status = 125;
 
 static int inside(word p, word n, word base, word length) {
@@ -360,7 +365,7 @@ static word *session_stack(void) {
 }
 
 static int run_processes(int channel) {
-    if (session_begin(channel, interactive, valid)) return 125;
+    if (session_begin(channel, session_mode, valid)) return 125;
     size_t bytes = (word)ash_data_end - (word)ash_data;
     unsigned char *original = malloc(bytes);
     if (!original) return 125;
@@ -472,6 +477,12 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #ifdef LINXNU_DESKTOP
     if (!desktop_events_start()) return 1;
 #ifdef LINXNU_QT
+    for (int i = 0; i < STREAM_COUNT; ++i) {
+        if (qt_streams[i] >= 0 && !desktop_import(i, qt_streams[i])) {
+            desktop_events_reset();
+            return 1;
+        }
+    }
     if (desktop_wayland_attach(STDIN_FILENO, STDOUT_FILENO) != 64) {
         desktop_events_reset();
         return 1;
@@ -546,6 +557,15 @@ int main(int argc, char **argv) {
         if (argc < 3 || (qt_control = desktop_channel(argv[2])) < 0) return 64;
         argc -= 2;
         argv += 2;
+        while (argc >= 2 && (!strcmp(argv[1], "--niri-fd") || !strcmp(argv[1], "--shell-fd"))) {
+            int i = !strcmp(argv[1], "--niri-fd") ? STREAM_NIRI : STREAM_SHELL;
+            int fd = argc < 3 ? -1 : desktop_channel(argv[2]);
+            if (fd < 0 || fd == qt_control || qt_streams[i] >= 0) return 64;
+            for (int j = 0; j < STREAM_COUNT; ++j) if (qt_streams[j] == fd) return 64;
+            qt_streams[i] = fd;
+            argc -= 2;
+            argv += 2;
+        }
     }
 #endif
 #ifdef LINXNU_WINIT
@@ -582,6 +602,11 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_TRACE_FAULT
     if (!fault_start()) return 125;
 #endif
+#elif defined(SESSION)
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console") &&
+                     strcmp(argv[1], "--command-stream"))) return 64;
+    if (argc == 2 && !strcmp(argv[1], "--command-stream")) session_mode = SESSION_STREAM;
+    else session_mode = argc == 2 || isatty(STDIN_FILENO) ? SESSION_CONSOLE : SESSION_SCRIPT;
 #else
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--console"))) {
         fputs("Usage: native-shell [--console]\n", stderr);

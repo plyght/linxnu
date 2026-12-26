@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "bridge.h"
+#include <limits.h>
+#include <stdlib.h>
 
 @implementation LXProjector {
     id<MTLCommandQueue> _queue;
@@ -98,10 +100,40 @@ int lx_metal_capture(uint32_t token, uint32_t width, uint32_t height) {
 }
 #endif
 
+enum { HISTORY = 512 };
+
+static int compare_time(const void *left, const void *right) {
+    unsigned long long a = *(const unsigned long long *)left, b = *(const unsigned long long *)right;
+    return (a>b)-(a<b);
+}
+
+static void presentation(const unsigned long long *times, unsigned long long submitted, unsigned first) {
+    unsigned long long gaps[HISTORY], previous = 0;
+    unsigned count = 0;
+    for (unsigned long long i = submitted > HISTORY ? submitted-HISTORY : 0; i < submitted; ++i) {
+        unsigned long long t = times[i%HISTORY];
+        if (first) {
+            if (t == ULLONG_MAX || !t)
+                fprintf(stderr,"Metal drawable %llu %s\n",i+1,t ? "unreported" : "dropped");
+            else fprintf(stderr,"Metal drawable %llu presented %llu us\n",i+1,t);
+            if (i+1 < first) continue;
+        }
+        if (t == ULLONG_MAX) t = 0;
+        if (previous && t > previous) gaps[count++] = t-previous;
+        previous = t;
+    }
+    if (!count) {
+        fputs("SKIP Metal presentation timing, no consecutive increasing drawable timestamps\n",stderr);
+        return;
+    }
+    qsort(gaps,count,sizeof *gaps,compare_time);
+    fprintf(stderr,"Metal presentation intervals %u, p50 %llu us, p95 %llu us, longest %llu us\n",
+            count,gaps[(count-1)/2],gaps[(95*count-1)/100],gaps[count-1]);
+}
+
 @implementation LXMetrics {
     dispatch_group_t _pending;
-    unsigned _submitted, _shown, _dropped, _idle, _timeouts;
-    double _first, _last, _longest;
+    unsigned long long _submitted, _shown, _dropped, _idle, _timeouts, _times[HISTORY];
 }
 - (instancetype)init {
     self = [super init];
@@ -115,30 +147,32 @@ int lx_metal_capture(uint32_t token, uint32_t width, uint32_t height) {
     @synchronized (self) { ++_timeouts; }
 }
 - (void)watch:(id<MTLDrawable>)drawable {
-    @synchronized (self) { ++_submitted; }
+    unsigned long long index;
+    @synchronized (self) {
+        index = _submitted++;
+        _times[index%HISTORY] = ULLONG_MAX;
+    }
     dispatch_group_enter(_pending);
     [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
         double t = frame.presentedTime;
+        unsigned long long us = t > 0 && t < (double)ULLONG_MAX/1e6 ? (unsigned long long)(t*1e6+0.5) : 0;
         @synchronized (self) {
-            if (t > 0) {
-                ++self->_shown;
-                if (!self->_first) self->_first = t;
-                if (self->_last && t > self->_last)
-                    self->_longest = MAX(self->_longest,t-self->_last);
-                self->_last = MAX(self->_last,t);
-            } else ++self->_dropped;
+            if (us) ++self->_shown;
+            else ++self->_dropped;
+            if (self->_submitted-index <= HISTORY) self->_times[index%HISTORY] = us;
         }
         dispatch_group_leave(self->_pending);
     }];
 }
 - (void)finish {
+    [self finishCheckFrom:0];
+}
+- (void)finishCheckFrom:(unsigned)first {
     dispatch_group_wait(_pending,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     @synchronized (self) {
-        fprintf(stderr,"Metal submitted %u, shown %u, dropped %u, unreported %u, idle ticks %u, no drawable %u\n",
+        fprintf(stderr,"Metal submitted %llu, shown %llu, dropped %llu, unreported %llu, idle ticks %llu, no drawable %llu\n",
                 _submitted,_shown,_dropped,_submitted-_shown-_dropped,_idle,_timeouts);
-        if (_shown > 1 && _last > _first)
-            fprintf(stderr,"Drawable timestamps %.2f frames/s, longest interval %.2f ms\n",
-                    (_shown-1)/(_last-_first),_longest*1000);
+        presentation(_times,_submitted,first);
     }
 }
 @end

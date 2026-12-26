@@ -66,7 +66,8 @@ static int assets(void) {
     if (entries(dir, "shell.qml") || entries("/usr/lib/qt6/plugins/platforms", "libqwayland.so") ||
         entries("/usr/lib/qt6/plugins/wayland-shell-integration", "libxdg-shell.so")) return __LINE__;
 #ifdef LINXNU_POND
-    if (entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
+    if (entries(dir, "Workspaces.qml") || entries(dir, "NiriMsg.qml") || entries(dir, "Card.qml") ||
+        entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
         entries("/usr/lib/qt6/qml/QtCore", "qmldir") ||
         !ignored(56, -100, name("/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so"), 0) ||
         !ignored(56, -100, name("/usr/lib/libQt6QmlCore.so.6"), 0) ||

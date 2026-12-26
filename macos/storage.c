@@ -183,8 +183,10 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
         result = -1;
 #endif
     if (mode == O_RDONLY && !same_file(&info, file.fd)) result = -1;
-    int unlocked = flock(file.fd, LOCK_UN);
-    if (close(file.fd) || unlocked) result = -1;
+#ifndef LINXNU_ROOT
+    if (flock(file.fd, LOCK_UN)) result = -1;
+#endif
+    if (close(file.fd)) result = -1;
     if (result > 0) {
 #ifdef LINXNU_DURABILITY
         fprintf(stderr, "PASS %s %s, %lu writes, %lu syncs\n",

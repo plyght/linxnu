@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "keyboard.h"
 #import "winit.h"
+#import "channel.h"
 #import "../wayland/server.h"
 #import "../gpu/bridge.h"
 #include <errno.h>
@@ -12,7 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { QUEUE_SIZE = 512 };
+enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
 
 @interface LXSeat : NSView {
     NSTrackingArea *_area;
@@ -195,9 +196,9 @@ static int key(void *context, uint16_t code, int32_t value) {
     struct lx_output _output;
     struct lx_frame _pending;
     CGSize _requested, _first;
-    unsigned _draws;
-    BOOL _closing, _running, _fullscreen, _check, _resized;
-    int _reply, _argc;
+    unsigned _completed, _resized;
+    BOOL _closing, _running, _fullscreen, _check, _requestedClose;
+    int _reply, _argc, _notice;
     char **_argv;
 }
 @property (nonatomic, readonly) int status;
@@ -220,6 +221,15 @@ static int present(void *context, const struct lx_frame *frame) {
     _status = 1;
     _fullscreen = !strcmp(argv[1],"--fullscreen");
     _check = !strcmp(argv[1],"--window-check");
+    _notice = -1;
+    if (argc >= 3 && !strcmp(argv[2],"--close-fd")) {
+        if (_check || argc < 6 || strcmp(argv[4],"--session-fd")) return nil;
+        _notice = desktop_channel(argv[3]);
+        int session = desktop_channel(argv[5]);
+        if (_notice < 0 || session < 0 || _notice == session) return nil;
+        _argc -= 2;
+        _argv += 2;
+    }
     _released = dispatch_semaphore_create(0);
     _metrics = [LXMetrics new];
     return self;
@@ -227,6 +237,7 @@ static int present(void *context, const struct lx_frame *frame) {
 - (void)finish:(int)status {
     [_link invalidate];
     [_view disconnect];
+    if (_notice >= 0) { close(_notice); _notice = -1; }
     _status = status;
     _running = NO;
     [NSApp stop:nil];
@@ -257,7 +268,10 @@ static int present(void *context, const struct lx_frame *frame) {
 - (void)windowDidResize:(NSNotification *)notification { [self resize]; }
 - (void)windowDidEndLiveResize:(NSNotification *)notification { [self resize]; }
 - (void)windowDidChangeBackingProperties:(NSNotification *)notification { [self resize]; }
-- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self resize]; }
+- (void)windowDidEnterFullScreen:(NSNotification *)notification {
+    [self resize];
+    fprintf(stderr,"AppKit entered fullscreen at %.0fx%.0f\n",_requested.width,_requested.height);
+}
 - (void)windowDidExitFullScreen:(NSNotification *)notification { [self resize]; }
 - (void)windowDidBecomeKey:(NSNotification *)notification { [_view focus]; }
 - (void)windowDidResignKey:(NSNotification *)notification { [_view blur]; }
@@ -275,6 +289,29 @@ static int present(void *context, const struct lx_frame *frame) {
     dispatch_semaphore_wait(_released,DISPATCH_TIME_FOREVER);
     return _reply;
 }
+- (void)checkCompletedSize:(CGSize)size matched:(BOOL)matched {
+    ++_completed;
+    if (_completed == 1) {
+        if (!matched) { [self releaseImage:-1]; return; }
+        _first = size;
+    } else {
+        if (!matched || CGSizeEqualToSize(size,_first) || !CGSizeEqualToSize(size,_requested)) {
+            [self releaseImage:_resized ? -1 : 0];
+            return;
+        }
+        if (!_resized) _resized = _completed;
+        unsigned step = _completed-_resized+1;
+        if (step <= CHECK_MOVES) {
+            int sent = [_view send:LX_ABSOLUTE code:32+step*20 value:55+(step%2)*40];
+            [self releaseImage:sent ? 0 : -1];
+            return;
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,150*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if (!self->_resized && !self->_closing) [self->_window setContentSize:NSMakeSize(704,416)];
+        [self releaseImage:self->_resized || self->_closing];
+    });
+}
 - (void)tick:(CADisplayLink *)link {
     if (!_pending.image) { link.paused = YES; return; }
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
@@ -287,17 +324,15 @@ static int present(void *context, const struct lx_frame *frame) {
     [_metrics watch:drawable];
     CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
     _view.viewport = size;
-    ++_draws;
-    BOOL first = _draws == 1;
-    BOOL resized = _check && !first && !CGSizeEqualToSize(size,_first) && CGSizeEqualToSize(size,_requested);
-    if (first) _first = size;
-    if (resized) _resized = YES;
+    BOOL matched = _check && size.width == drawable.texture.width && size.height == drawable.texture.height;
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         BOOL ok = finished.status == MTLCommandBufferStatusCompleted;
         dispatch_async(dispatch_get_main_queue(),^{
-            if (!ok) fprintf(stderr,"Metal desktop command failed\n");
-            if (ok && self->_check && first) [self->_window setContentSize:NSMakeSize(704,416)];
-            [self releaseImage:ok ? (resized || self->_closing) : -1];
+            if (!ok) {
+                fprintf(stderr,"Metal desktop command failed\n");
+                [self releaseImage:-1];
+            } else if (self->_check && !self->_closing) [self checkCompletedSize:size matched:matched];
+            else [self releaseImage:self->_closing];
         });
     }];
     [command presentDrawable:drawable];
@@ -314,13 +349,29 @@ static int present(void *context, const struct lx_frame *frame) {
         [_view send:LX_CLOSE code:0 value:0];
     }
 }
-- (BOOL)windowShouldClose:(NSWindow *)sender {
+- (void)requestClose {
+    if (_requestedClose || _closing || !_running) return;
+    if (_notice >= 0) {
+        ssize_t n;
+        do n = send(_notice,"C",1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+        if (n == 1) {
+            _requestedClose = YES;
+            [_view blur];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                [self closeSession];
+            });
+            return;
+        }
+    }
     [self closeSession];
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [self requestClose];
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if (!_running) return NSTerminateNow;
-    [self closeSession];
+    [self requestClose];
     return NSTerminateCancel;
 }
 - (void)start {
@@ -338,12 +389,15 @@ static int present(void *context, const struct lx_frame *frame) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             int status = desktop_linux_main(self->_argc,self->_argv);
-            [self->_metrics finish];
+            [self->_metrics finishCheckFrom:self->_resized];
             dispatch_async(dispatch_get_main_queue(),^{
                 int result = status;
                 if (self->_check) {
-                    if (!self->_resized || self->_draws < 2) result = 1;
-                    if (!result) fprintf(stderr,"PASS AppKit direct Metal desktop at two window sizes\n");
+                    if (self->_closing || !self->_resized || self->_completed-self->_resized != CHECK_MOVES)
+                        result = 1;
+                    if (!result) fprintf(stderr,"PASS AppKit completed %u Metal commands at %.0fx%.0f and %.0fx%.0f, resized at command %u\n",
+                        self->_completed,self->_first.width,self->_first.height,
+                        self->_view.viewport.width,self->_view.viewport.height,self->_resized);
                 }
                 [self finish:result];
             });
@@ -405,6 +459,7 @@ int main(int argc, char **argv) {
             return 77;
         }
         LXDesktop *delegate = [[LXDesktop alloc] initWithArguments:argc values:argv];
+        if (!delegate) return 64;
         application.delegate = delegate;
         [application run];
         return delegate.status;

@@ -4,6 +4,10 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 **This cannot boot an installed Linux desktop.** The tests leave physical partitions and macOS boot policy untouched.
 
+The [Mac session launcher](tools/launch.py) opens Niri, a Quickshell panel with optional Pond controls and a Bash command window. It takes only the project’s read-only ext4 and Btrfs test images. After preparing the desktop inputs below, build with `make mac-workstation POND_SOURCE=build/pond`. Run `python3 -B tools/launch.py` for fullscreen or add `--window` for a resizable window. Use `--filesystem btrfs-16` for Btrfs. Close the Mac window or type `exit` to stop.
+
+The command window sends whole lines to Linux Bash. Up and Down recall commands, Ctrl+L clears the display and Ctrl+U clears the input. Try `niri --version`, `python3.14 -ISB -c 'print(6*7)'` or `gawk 'NR==1' /etc/xdg/niri/config.kdl`. Only the packaged programs are available. Output appears at line breaks. There is no pseudo-terminal or foreground job control. Niri and Bash share the open image under one advisory lock and mount it separately. Each process has private temporary storage.
+
 **[How Linux calls work on macOS](docs/hosted.md)** · **[Peer transfer protocol and test guide](docs/peers.md)** · [Stock XNU constraints](docs/xnu-peer.md) · [Aurora on M5 Pro](docs/aurora-peer.md)
 
 | Experiment | What runs | Evidence |
@@ -143,6 +147,8 @@ The [graphical root checks](tests/winit_root.py) use `make mac-winit-root` or `m
 Run `python3 -B loader/pond.py --fetch` and `make mac-root-session POND_SOURCE=build/pond` to exercise the same filesystems with Quickshell and Weston. ARM Linux uses `arm-root-session`. The [Pond input list](loader/pond.py) pins the upstream [toggle, styling and themes](https://github.com/bflycomputer/pond-interface/tree/259c8bdf6525ef02fb39860ad6ade832765e3aad/shell), verifies the license and omits the restricted font. The test clicks the toggle twice and checks the resulting clock formats. Without `POND_SOURCE`, the build uses the basic panel.
 
 The [window tests](tests/window.py) check resize events in Niri IPC and Wayland. The build verifies three instructions that set the nested backend to 60 Hz and adapts them to read a startup value. Headless runs can request `--refresh-hz 60` or `--refresh-hz 120`. The Mac window uses its screen maximum up to 120 Hz and requests callbacks through a display link. Moving to another screen updates the display link, while the reported Niri mode stays fixed until relaunch. A reported mode does not establish physical refresh, sustained frame rate or variable refresh support.
+
+The [Metal check](macos/desktop.m) records command completions separately from drawable presentation timestamps. The timing check skips if no consecutive timestamps are available. The [workspace test](tests/pond_workspace.py) uses the pinned Pond card and an adaptation of its Niri event model to track focus and occupied workspaces. The adapter reads an inherited private event stream. It omits screenshot actions and process launches. The [command test](tests/desktop_commands.py) sends keys through Niri and compares the pixels of the resulting Linux output with reference lines in the same window.
 
 The display accepts fixed-size shared buffers allocated for that connection. A descriptor can be imported once. The tests reject reused handles and handles from other connections. Linux seals the backing files against size changes. On macOS they are unlinked files shared with a trusted client. Linux tracks the compositor’s SIGBUS disposition in LKL. A hardware fault in the host process still ends the test. These programs are for trusted, pinned packages only.
 

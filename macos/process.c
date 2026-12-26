@@ -627,12 +627,12 @@ long session_call(const slot *r) {
 
 const struct launch *session_args(void) { return &next; }
 
-int session_begin(int fd, int console, range_fn check) {
+int session_begin(int fd, enum session_io io, range_fn check) {
     valid = check;
     channel = fd;
     for (int i = 0; i < SESSION_MAX; ++i) files[i].fd = -1;
     for (int i = 0; i < 3; ++i) {
-        int copy = dup(i);
+        int copy = dup(io == SESSION_STREAM && i == 2 ? 1 : i);
         if (copy < 0) return -1;
         files[i] = (struct handle){copy, EXTERNAL, 0};
     }
@@ -642,7 +642,7 @@ int session_begin(int fd, int console, range_fn check) {
     int n = snprintf(runtime, sizeof runtime, "XDG_RUNTIME_DIR=/run/user/%ld", uid);
     if (uid < 0 || n < 0 || n >= (int)sizeof runtime) return -1;
 #endif
-    return pack("/bin/sh", 0) || pack(console ? "-i" : "-s", 0) ||
+    return pack("/bin/sh", 0) || pack(io == SESSION_CONSOLE ? "-i" : "-s", 0) ||
 #ifdef LINXNU_ROOT
            pack(runtime, 1) || pack("TMPDIR=/tmp", 1) ||
            pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||

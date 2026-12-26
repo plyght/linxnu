@@ -10,6 +10,8 @@ int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
 #ifdef LINXNU_QT
 #include "port.h"
+enum desktop_stream { STREAM_NIRI, STREAM_SHELL, STREAM_COUNT };
+int desktop_import(enum desktop_stream, int);
 int desktop_wayland_attach(int, int);
 long desktop_sendfile(const unsigned long *, syscall_fn, service_fn, thread_range);
 #endif

@@ -1,6 +1,5 @@
 import os
 import re
-import struct
 import sys
 import tempfile
 import time
@@ -13,6 +12,7 @@ from volumes import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from session import desktop
+from launch import dismiss_overlay
 
 
 def captures(frames, process):
@@ -31,9 +31,7 @@ def captures(frames, process):
 
 def dismiss(session, stream, overlay):
     require(len(set(memoryview(overlay).cast("I"))) > 150, "Missing hotkey overlay")
-    for value in (1, 0):
-        ns = time.monotonic_ns()
-        session.seat.sendall(struct.pack("<qqHHi", ns // 10**9, ns // 1000 % 10**6, 1, 1, value))
+    dismiss_overlay(session.seat)
     deadline = time.monotonic() + 15
     for frame in stream:
         if frame.count(frame[:4]) > WIDTH * HEIGHT - 1024:

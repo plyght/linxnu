@@ -8,6 +8,7 @@ enum {
     SESSION_PEERS = 64, SESSION_ARGS = 512, SESSION_BYTES = 131072
 };
 typedef unsigned long slot;
+enum session_io { SESSION_SCRIPT, SESSION_CONSOLE, SESSION_STREAM };
 struct packet {
     slot nr, arg[5], size;
     unsigned char bytes[SESSION_IO];
@@ -47,6 +48,6 @@ typedef int (*range_fn)(slot, slot, int);
 
 int session_server(syscall_fn, int (*)(int));
 long session_exchange(int, struct packet *, int);
-int session_begin(int, int, range_fn);
+int session_begin(int, enum session_io, range_fn);
 long session_call(const slot *);
 const struct launch *session_args(void);

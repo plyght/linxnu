@@ -2,6 +2,11 @@ import Quickshell
 import QtQuick
 
 ShellRoot {
+    Loader {
+        active: !!Quickshell.env("LINXNU_SHELL")
+        source: "CommandWindow.qml"
+    }
+
     SystemClock {
         id: clock
         precision: SystemClock.Seconds
@@ -18,7 +23,17 @@ ShellRoot {
         color: "#152337"
 
         Loader {
+            id: workspaces
+            active: format.active && !!Quickshell.env("NIRI_SOCKET")
+            source: "Workspaces.qml"
+            anchors.verticalCenter: parent.verticalCenter
+            x: panel.width >= 640 ? 164 : (panel.width - width) / 2
+            onLoaded: item.capacity = Qt.binding(() => panel.width >= 760 ? 6 : 2)
+        }
+
+        Loader {
             id: format
+            visible: !workspaces.active || panel.width >= 480
             active: Quickshell.env("LINXNU_POND") === "1"
             source: "Toggle.qml"
             anchors.verticalCenter: parent.verticalCenter
@@ -67,7 +82,7 @@ ShellRoot {
 
         Text {
             anchors.centerIn: parent
-            visible: panel.width >= (format.active ? 600 : 480)
+            visible: panel.width >= (workspaces.active ? 760 : format.active ? 600 : 480)
             color: "#bfcee0"
             font.family: "DejaVu Sans"
             font.pixelSize: 13

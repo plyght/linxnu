@@ -1,0 +1,71 @@
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from desktop_session import captures
+from nested import send_input
+from quickshell import LAYER
+from session import desktop
+from winit import CLIENT_CONFIG, WIDTH, require
+
+
+def indicator(stream, index, occupied=False, width=WIDTH):
+    left = 166 if width >= 640 else width // 2 - 25
+    focus = bytes.fromhex("f7a6cbff")
+    mark = bytes.fromhex("1d1d1dff")
+    for _ in range(24):
+        frame = next(stream)
+        rows = [frame[i * width * 4:(i + 1) * width * 4] for i in range(32)]
+        fill = []
+        for x in (left, left + 26):
+            fill.append(sum(row[4*x:4*(x+24)].count(focus) for row in rows))
+        x = left + 26 * (index - 1)
+        dots = sum(row[4*(x+9):4*(x+15)].count(mark) for row in rows[23:25])
+        if fill[index - 1] > 300 and fill[2 - index] < 32 and (dots >= 6 if occupied else dots == 0):
+            return frame
+    raise ValueError(f"Pond missed workspace {index}, occupied={occupied}")
+
+
+def exercise(cwd, frames, errors, compositor, panel, weston):
+    with desktop(compositor, cwd, CLIENT_CONFIG, frames, errors) as (session, niri):
+        stream = captures(frames, niri)
+        next(stream)
+        with session.connection() as channel, session.application(panel, shell=True, channels={"niri": channel}) as qs:
+            indicator(stream, 1)
+            send_input(session.seat, ((1, 29, 1), (1, 87, 1), (1, 87, 0), (1, 29, 0)))
+            indicator(stream, 2)
+            active, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["is_focused"]]
+            require(active["idx"] == 2, "Pond disagreed with Niri after Ctrl+F11")
+            with session.application(weston):
+                indicator(stream, 2, True)
+                window, = session.request("Windows")["Windows"]
+                require(window["title"] == "simple-shm" and window["workspace_id"] == active["id"],
+                        "Pond marked the wrong workspace occupied")
+                session.request({"Action": {"CloseWindow": {"id": window["id"]}}})
+            indicator(stream, 2)
+            session.request({"Action": {"FocusWorkspace": {"reference": {"Index": 1}}}})
+            indicator(stream, 1)
+            require(qs.poll() is None and session.request("Layers") == {"Layers": [LAYER]},
+                    "Pond lost its layer")
+        require(session.request("Layers") == {"Layers": []}, "Pond survived exit")
+
+
+def run(*args):
+    require(len(args) >= 3, "Expected Niri, Quickshell and Weston")
+    commands = [[*args[:-3], Path(path).resolve()] for path in args[-3:]]
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
+        try:
+            exercise(cwd, frames, errors, *commands)
+        finally:
+            errors.seek(0)
+            log = errors.read(1 << 20)
+            sys.stderr.buffer.write(log[:16384])
+        require(not os.listdir(cwd), "An app wrote outside Linux RAM")
+        require(b"Configuration Loaded" in log and b"Exiting due to IPC request" in log and
+                b"simple-shm exiting" in log and b"WARN scene" not in log, "Pond execution failed")
+        print("PASS Pond model followed Niri focus and Weston opening and closing on workspace 2")
+
+
+if __name__ == "__main__":
+    run(*sys.argv[1:])

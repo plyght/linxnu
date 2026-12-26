@@ -1,7 +1,10 @@
 import contextlib
+import fcntl
 import json
 import os
+import signal
 import socket
+import stat
 import subprocess
 import tempfile
 
@@ -34,8 +37,52 @@ def launch(command, **options):
             yield process
         finally:
             if process.poll() is None:
-                process.kill()
+                if options.get("start_new_session"):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
                 process.wait()
+
+
+@contextlib.contextmanager
+def root_image(path):
+    before = os.lstat(path)
+    if not stat.S_ISREG(before.st_mode) or before.st_size < 1 << 20:
+        raise ValueError("Expected a regular Linux image")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as image:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = os.fstat(fd)
+        if not os.path.samestat(before, current) or not stat.S_ISREG(current.st_mode):
+            raise ValueError("Linux image changed while opening")
+        yield image
+        after = os.fstat(fd)
+        if (not os.path.samestat(after, os.lstat(path)) or current.st_size != after.st_size or
+                current.st_mtime_ns != after.st_mtime_ns):
+            raise ValueError("Linux image changed during session")
+
+
+def root_env(image):
+    env = dict(os.environ, LINXNU_SAMPLE_FD=str(image.fileno()))
+    env.pop("LINXNU_SAMPLE_GPT", None)
+    return env
+
+
+@contextlib.contextmanager
+def command_stream(command, image, cwd, errors):
+    client, server = socket.socketpair()
+    with client, server, launch([*command, "--command-stream"], cwd=cwd, env=root_env(image),
+                                pass_fds=[image.fileno()], stdin=server, stdout=server, stderr=errors,
+                                start_new_session=True) as shell:
+        server.close()
+        yield client, shell
+        client.close()
+        code = shell.wait(timeout=20)
+        if code < 0 or code == 125:
+            raise RuntimeError(f"Linux command process exited with status {code}")
 
 
 class Desktop:
@@ -51,10 +98,14 @@ class Desktop:
         self.ipc.close()
         self.seat.close()
 
-    def request(self, message):
+    def connection(self):
         self.channel.sendall(b"I")
         ipc, seat = endpoints(self.channel, b"I", 2)
-        with ipc, seat:
+        seat.close()
+        return ipc
+
+    def request(self, message):
+        with self.connection() as ipc:
             ipc.settimeout(10)
             ipc.sendall(json.dumps(message).encode() + b"\n")
             with ipc.makefile("rb") as stream:
@@ -67,7 +118,9 @@ class Desktop:
             return reply["Ok"]
 
     @contextlib.contextmanager
-    def application(self, command, shell=False):
+    def application(self, command, shell=False, channels=None):
+        if channels and (not shell or set(channels) - {"niri", "shell"}):
+            raise ValueError("Expected private Quickshell channels")
         self.channel.sendall(b"W")
         display, allocator = endpoints(self.channel, b"W", 2)
         with display, allocator, contextlib.ExitStack() as stack:
@@ -79,7 +132,13 @@ class Desktop:
                 stack.enter_context(child)
                 parent.settimeout(45)
                 extra = (child.fileno(),)
-                args.extend(["--ipc-fd", str(child.fileno()), "--no-color"])
+                args.extend(["--ipc-fd", str(child.fileno())])
+                for name, stream in (channels or {}).items():
+                    if stream.fileno() < 3 or stream.fileno() in extra:
+                        raise ValueError("Invalid or repeated Quickshell stream")
+                    extra += (stream.fileno(),)
+                    args.extend([f"--{name}-fd", str(stream.fileno())])
+                args.append("--no-color")
             process = stack.enter_context(launch(args, pass_fds=extra, cwd=self.cwd,
                                                  stdin=display, stdout=allocator, stderr=self.errors))
             display.close()
@@ -97,13 +156,17 @@ class Desktop:
 
 
 @contextlib.contextmanager
-def desktop(command, cwd, config, output, errors, image=None):
+def desktop(command, cwd, config, output, errors, image=None, notify=None):
     if (config is None) == (image is None):
         raise ValueError("Expected one Niri configuration source")
     host, guest = socket.socketpair()
     with host, guest, contextlib.ExitStack() as stack:
-        args = [*command, "--session-fd", str(guest.fileno())]
+        args = list(command)
         fds = [guest.fileno()]
+        if notify is not None:
+            args.extend(["--close-fd", str(notify.fileno())])
+            fds.append(notify.fileno())
+        args.extend(["--session-fd", str(guest.fileno())])
         env = None
         if image is None:
             source = stack.enter_context(tempfile.TemporaryFile())
@@ -113,8 +176,7 @@ def desktop(command, cwd, config, output, errors, image=None):
         else:
             source = subprocess.DEVNULL
             fds.append(image.fileno())
-            env = dict(os.environ, LINXNU_SAMPLE_FD=str(image.fileno()))
-            env.pop("LINXNU_SAMPLE_GPT", None)
+            env = root_env(image)
         args.extend(["--config", "config.kdl"])
         with launch(args, pass_fds=fds, cwd=cwd, env=env, stdin=source, stdout=output, stderr=errors) as niri:
             guest.close()

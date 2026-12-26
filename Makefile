@@ -452,8 +452,14 @@ mac-winit: mac-winit-plan build/keymap.xkb mac-weston-client
 .PHONY: arm-desktop-session mac-desktop-session arm-root-session mac-root-session
 arm-desktop-session: arm-winit arm-quickshell
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py linux $(POND_TEST) $(WINIT_RUN) build/winit build/qs-client build/weston-client
+ifneq ($(strip $(POND_SOURCE)),)
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/pond_workspace.py $(WINIT_RUN) build/winit build/qs-client build/weston-client
+endif
 mac-desktop-session: mac-winit mac-quickshell
 	python3 -B tests/desktop_session.py metal $(POND_TEST) build/winit build/qs-client build/weston-client
+ifneq ($(strip $(POND_SOURCE)),)
+	python3 -B tests/pond_workspace.py build/winit build/qs-client build/weston-client
+endif
 arm-root-session: arm-winit-root arm-quickshell arm-weston-client
 	@set -e; for image in ext4 btrfs-16; do \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img linux $(POND_TEST) $(WINIT_RUN) build/root-winit build/qs-client build/weston-client; \
@@ -462,6 +468,16 @@ mac-root-session: mac-winit-root mac-quickshell mac-weston-client
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img metal $(POND_TEST) build/root-winit build/qs-client build/weston-client; \
 	done
+.PHONY: arm-workstation mac-workstation
+arm-workstation: arm-root-session arm-desktop-root
+	@set -e; for image in ext4 btrfs-16; do \
+		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/qs-client build/ref-desktop-root; \
+	done
+mac-workstation: mac-root-session mac-desktop-root
+	@set -e; for image in ext4 btrfs-16; do \
+		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/qs-client build/desktop-root; \
+	done
+	python3 -B tests/launcher.py
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \

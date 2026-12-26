@@ -114,6 +114,8 @@ static word *glibc_stack(unsigned char *top) {
 #endif
 #ifdef LINXNU_QT
         "LC_CTYPE=C.utf8",
+        qt_streams[STREAM_NIRI] >= 0 ? "NIRI_SOCKET=/tmp/linxnu-niri" : NULL,
+        qt_streams[STREAM_SHELL] >= 0 ? "LINXNU_SHELL=/tmp/linxnu-shell" : NULL,
 #ifdef LINXNU_POND
         "LINXNU_POND=1", "QML_IMPORT_PATH=/usr/lib/qt6/qml",
 #endif
@@ -132,6 +134,7 @@ static word *glibc_stack(unsigned char *top) {
     for (int i = 0; i < glibc_argc + ENVC; ++i) {
         if (i == glibc_argc) header[used++] = 0;
         const char *s = !i ? glibc_program : i < glibc_argc ? glibc_argv[i] : env[i - glibc_argc];
+        if (!s) continue;
         size_t n = strlen(s) + 1;
         cursor -= n;
         memcpy(cursor, s, n);

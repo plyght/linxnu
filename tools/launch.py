@@ -1,0 +1,72 @@
+import argparse
+import contextlib
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from session import command_stream, desktop, root_image
+
+BUILD = Path(__file__).resolve().parents[1] / "build"
+
+
+def dismiss_overlay(seat):
+    for state in (1, 0):
+        ns = time.monotonic_ns()
+        seat.sendall(struct.pack("<qqHHi", ns // 10**9, ns // 1000 % 10**6, 1, 1, state))
+
+
+def running(notice, compositor, panel, shell):
+    if select.select([notice], [], [], 0.25)[0]:
+        if notice.recv(1) != b"C":
+            raise RuntimeError("Window controller disconnected")
+        return False
+    if compositor.poll() is not None:
+        raise RuntimeError("The Linux compositor stopped")
+    return panel.poll() is None and shell.poll() is None
+
+
+@contextlib.contextmanager
+def workstation(filesystem, fullscreen, errors):
+    if filesystem not in ("ext4", "btrfs-16"):
+        raise ValueError("Unknown test filesystem")
+    path = BUILD / "desktop-roots" / (filesystem + ".img")
+    command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
+    parent, window = socket.socketpair()
+    with parent, window, root_image(path) as image, tempfile.TemporaryDirectory() as cwd:
+        with desktop(command, cwd, None, subprocess.DEVNULL, errors, image, window) as (session, niri):
+            window.close()
+            dismiss_overlay(session.seat)
+            with command_stream([BUILD / "desktop-root"], image, cwd, errors) as (client, shell):
+                with session.connection() as events:
+                    channels = {"shell": client, "niri": events}
+                    with session.application([BUILD / "qs-client"], shell=True, channels=channels) as panel:
+                        client.close()
+                        events.close()
+                        yield session, parent, niri, panel, shell
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Open the read-only Arch Linux ARM test session on macOS")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--window", action="store_false", dest="fullscreen")
+    mode.add_argument("--fullscreen", action="store_true")
+    parser.set_defaults(fullscreen=True)
+    parser.add_argument("--filesystem", choices=("ext4", "btrfs-16"), default="ext4")
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        parser.error("The AppKit session requires macOS")
+    with workstation(args.filesystem, args.fullscreen, None) as (_, notice, niri, panel, shell):
+        try:
+            while running(notice, niri, panel, shell):
+                pass
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

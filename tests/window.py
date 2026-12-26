@@ -1,5 +1,6 @@
 import contextlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -13,15 +14,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from session import desktop, endpoints
 
 
+def metal_report(log):
+    def fields(pattern):
+        rows = re.findall(pattern, log, re.MULTILINE)
+        require(len(rows) == 1, f"Expected a single Metal report matching {pattern!r}")
+        return tuple(map(int, rows[0]))
+
+    completed, w, h, rw, rh, resized = fields(
+        rb"^PASS AppKit completed (\d+) Metal commands at (\d+)x(\d+) and (\d+)x(\d+), resized at command (\d+)$")
+    require(min(w, h, rw, rh) > 0 and (w, h) != (rw, rh) and resized > 1 and completed == resized + 24,
+            "Missing successful commands at both window sizes or incomplete cursor sequence")
+    require(f"Niri display server=0 frames={completed}\n".encode() in log, "Niri and Metal frame counts differ")
+    submitted, shown, dropped, pending = fields(
+        rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks \d+, no drawable \d+$")
+    rows = re.findall(rb"^Metal drawable (\d+) (?:presented ([1-9]\d*) us|(dropped|unreported))$", log, re.MULTILINE)
+    require(submitted == completed == len(rows) and all(int(row[0]) == i for i, row in enumerate(rows, 1)),
+            "Missing or out-of-order drawable report")
+    stamps = [int(stamp) if stamp else 0 for _, stamp, _ in rows]
+    require((shown, dropped, pending) == (sum(map(bool, stamps)), sum(row[2] == b"dropped" for row in rows),
+                                          sum(row[2] == b"unreported" for row in rows)),
+            "Drawable counts disagree with presentation timestamps")
+    gaps = sorted(b-a for a, b in zip(stamps[resized-1:], stamps[resized:]) if 0 < a < b)
+    skipped = b"SKIP Metal presentation timing" in log
+    if not gaps:
+        require(skipped and b"Metal presentation intervals" not in log, "Unverified Metal presentation timings")
+        return
+    timings = fields(rb"^Metal presentation intervals (\d+), p50 (\d+) us, p95 (\d+) us, longest (\d+) us$")
+    n = len(gaps)
+    require(not skipped and timings == (n, gaps[(n-1)//2], gaps[(95*n-1)//100], gaps[-1]),
+            "Metal presentation statistics disagree with drawable timestamps")
+
+
 def appkit(executable):
     command = [executable, "--window-check", "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
     with tempfile.TemporaryDirectory() as work:
         result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70)
     sys.stderr.buffer.write(result.stderr[:16384])
     require(result.returncode == 0 and not result.stdout, f"AppKit window failed with status {result.returncode}")
-    require(b"PASS AppKit direct Metal desktop at two window sizes" in result.stderr and
-            b"ANGLE Metal Renderer" in result.stderr, "Missing direct presentation or window resize")
-    print("PASS AppKit displayed the hosted compositor, resized and closed without exporting framebuffer data")
+    require(b"ANGLE Metal Renderer" in result.stderr, "Missing ANGLE Metal renderer")
+    metal_report(result.stderr)
+    print("PASS AppKit completed Metal rendering at two window sizes without exporting framebuffer data")
 
 
 def frame(frames, niri, offset, expected):

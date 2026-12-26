@@ -15,5 +15,6 @@ int lx_metal_wait(id<MTLCommandBuffer>,uint32_t);
 - (void)watch:(id<MTLDrawable>)drawable;
 - (void)idle;
 - (void)timeout;
+- (void)finishCheckFrom:(unsigned)first;
 - (void)finish;
 @end
