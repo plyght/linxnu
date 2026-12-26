@@ -227,6 +227,8 @@ done:
 int main(int argc, char **argv) {
 #ifdef LINXNU_ATTACHED_TEST
     if ((argc != 3 && !(argc == 4 && !strcmp(argv[3], "--request-fixture-release"))) || !geteuid()) return 64;
+#elif defined(LINXNU_MEDIA_FIXTURE)
+    if (argc != 3 || !geteuid()) return 64;
 #else
     if (argc != 2) return 64;
 #endif
@@ -239,6 +241,15 @@ int main(int argc, char **argv) {
     int status = rehearse(fd, &target, argc == 4);
     if (status) return status;
     if (close(fd) || !fixture(image, &target)) return 71;
+#elif defined(LINXNU_MEDIA_FIXTURE)
+    int fd = descriptor(argv[2]);
+    if (fd < 0 || fd == image) return 64;
+    unsigned long identity = linxnu_media_identity(fd, &target, 1);
+    if (!identity) return 89;
+    int ok = linxnu_lease_live() && stamped(fd, 0, &target) &&
+             linxnu_media_identity(fd, &target, 0) == identity && linxnu_lease_live();
+    if (!linxnu_lease_end() || linxnu_lease_live()) return 91;
+    if (!ok || close(fd) || !fixture(image, &target)) return 90;
 #endif
     return close(image) ? 71 : 0;
 }

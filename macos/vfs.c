@@ -372,6 +372,27 @@ static long translate_flags(slot flags) {
     return (long)((flags & ~0740000ul) | ((flags & 0140000) << 2) | ((flags & 0600000) >> 2));
 }
 
+#ifdef LINXNU_SESSION_CONFIG
+static struct {
+    const char *path;
+    int fd;
+} config_dirs[] = {{"/run/xdg", -1}, {"/run/fonts", -1}};
+enum { CONFIG_DIRS = sizeof config_dirs / sizeof *config_dirs };
+int desktop_assets(syscall_fn);
+
+static int inside(const char *path, const char *base) {
+    size_t n = strlen(base);
+    return !strncmp(path, base, n) && (!path[n] || path[n] == '/');
+}
+
+static int config_index(const char *path) {
+    if (!strcmp(path, "/xdg") || !strcmp(path, "/xdg/") ||
+        inside(path, "/xdg/niri") || inside(path, "/xdg/quickshell")) return 0;
+    if (!strcmp(path, "/fonts") || !strcmp(path, "/fonts/") || !strcmp(path, "/fonts/fonts.conf")) return 1;
+    return -1;
+}
+#endif
+
 static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     long nr = p->nr, path = (long)p->bytes;
     slot x = p->arg[0], y = p->arg[1], z = p->arg[2];
@@ -402,6 +423,10 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (!n || n > SESSION_IO) return -22;
         memset(p->bytes, 0, n);
         long rc = nr == 113 ? call(nr, x, path, 0, 0, 0) : call(nr, path, n, 0, 0, 0);
+#ifdef LINXNU_SESSION_CONFIG
+        if (nr == 17 && rc > 0 && s->graphical && !strncmp(name, "/run/", 5) && config_index(name + 4) >= 0)
+            memcpy(p->bytes + 1, "etc", 3);
+#endif
         if (rc >= 0) *out = nr == 17 ? (slot)rc : n;
         return rc;
     }
@@ -446,11 +471,21 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             return executable(name);
 #endif
         }
+#ifdef LINXNU_SESSION_CONFIG
+        int config = s->graphical && !strncmp(name, "/etc/", 5) ? config_index(name + 4) : -1;
+        if (config >= 0) {
+            dir = config_dirs[config].fd;
+            if (dir < 0 || strstr(name, "/.") || strstr(name, "//")) return -13;
+            name += strlen(config_dirs[config].path);
+            name = name[0] && name[1] ? name + 1 : ".";
+            path = (long)name;
+        }
+#endif
         if (nr == 49) return replace_directory(s, open_linux(dir, name, DIRECTORY, 0));
         if (nr == 437) {
-            if ((long)x != CWD || *name != '/' || (y != 04000 && y != DIRECTORY) || z != 5) return -22;
+            if ((long)x != CWD || *p->bytes != '/' || (y != 04000 && y != DIRECTORY) || z != 5) return -22;
             slot how[] = {y, 0, z};
-            long token = remember(s, call(nr, CWD, path, (long)how, sizeof how, 0));
+            long token = remember(s, call(nr, dir, path, (long)how, sizeof how, 0));
             if (token >= 0 && y == 04000) s->digestible[token] = 1;
             return token;
         }
@@ -677,6 +712,24 @@ static int runtime_setup(struct runtime *fs) {
            read_only("/dev", SAFE) || proc_files(fs);
 }
 
+#ifdef LINXNU_SESSION_CONFIG
+static int session_config(struct runtime *fs) {
+    for (int i = 0; i < CONFIG_DIRS; ++i) {
+        const char *path = config_dirs[i].path;
+        if (call(MKDIRAT, CWD, (long)path, 0755, 0, 0) ||
+            ram_directory(fs, path, SAFE | NO_DEV, 0755)) return -1;
+    }
+    if (desktop_assets(kernel)) return -1;
+    for (int i = 0; i < CONFIG_DIRS; ++i) {
+        const char *path = config_dirs[i].path;
+        if (read_only(path, SAFE | NO_DEV)) return -1;
+        config_dirs[i].fd = (int)open_linux(CWD, path, DIRECTORY, 0);
+        if (config_dirs[i].fd < 0) return -1;
+    }
+    return 0;
+}
+#endif
+
 static int runtime_session(int (*child)(int), const int *channels) {
     struct runtime fs = {0};
     int result = -1;
@@ -684,7 +737,16 @@ static int runtime_session(int (*child)(int), const int *channels) {
     if (mask < 0) return -1;
     int status = runtime_setup(&fs);
     if (!status && channels) status = call(MKDIRAT, CWD, (long)"/tmp/fontconfig", 0700, 0, 0) != 0;
+#ifdef LINXNU_SESSION_CONFIG
+    if (!status && channels) status = session_config(&fs);
+#endif
     if (single(UMASK, mask) >= 0 && !status) result = serve_processes(child, channels);
+#ifdef LINXNU_SESSION_CONFIG
+    for (int i = 0; i < CONFIG_DIRS; ++i) {
+        if (config_dirs[i].fd >= 0 && close_linux(config_dirs[i].fd)) result = -1;
+        config_dirs[i].fd = -1;
+    }
+#endif
     if (single(49, (long)"/")) result = -1;
     while (fs.count) {
         const char *path = fs.paths[--fs.count];

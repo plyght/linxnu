@@ -114,10 +114,8 @@ def arch_files(scripts=False):
     return files
 
 
-def roots(create, profile="", source=None):
+def root_files(profile, source, offline=False):
     BASE.mkdir(parents=True, exist_ok=True)
-    folder = Path("build", profile + "-roots") if profile else FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
     files = arch_files(scripts=profile == "desktop")
     _, extra = desktop_objects(profile)
     for path, elf in extra.items():
@@ -126,13 +124,20 @@ def roots(create, profile="", source=None):
         from bus import executable
         from clients import applications
         from root_ui import include
-        include(files, BASE, source=source)
+        include(files, BASE, offline=offline, source=source)
         for name, data in utilities().items():
             include_elf(files, Path(name), data)
         for name in BUS_CLIENTS:
             include_elf(files, Path("usr/bin", name), executable(name).data)
-        for path, data in applications().items():
+        for path, data in applications(offline=offline).items():
             include_elf(files, path, data)
+    return files
+
+
+def roots(create, profile="", source=None):
+    folder = Path("build", profile + "-roots") if profile else FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    files = root_files(profile, source)
     for kind in ("ext4", "btrfs-16"):
         size = BYTES
         if profile == "desktop":

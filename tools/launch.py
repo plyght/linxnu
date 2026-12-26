@@ -100,6 +100,15 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
             yield session, parent, niri, panel, shell
 
 
+def run_window(state):
+    _, notice, niri, panel, shell = state
+    try:
+        while running(notice, niri, panel, shell):
+            pass
+    except KeyboardInterrupt:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="Open the read-only Arch Linux ARM test session on macOS")
     mode = parser.add_mutually_exclusive_group()
@@ -117,12 +126,7 @@ def main():
         parser.error("The AppKit session requires macOS")
     with workstation(args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl,
                      foot=args.foot, app_egl=args.app_egl) as state:
-        _, notice, niri, panel, shell = state
-        try:
-            while running(notice, niri, panel, shell):
-                pass
-        except KeyboardInterrupt:
-            pass
+        run_window(state)
 
 
 if __name__ == "__main__":

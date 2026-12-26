@@ -1,0 +1,117 @@
+import hashlib
+import os
+import struct
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+from shared_root import CWD, DIGEST, call, check_digests, digest, root_image, shared_root
+
+LOADER = Path(__file__).resolve().parents[1] / "loader"
+sys.path.insert(0, str(LOADER))
+from assets import CONFIG
+
+
+def check_file(peer, shell, path, expected, installed):
+    directory, name = path.rsplit(b"/", 1)
+    call(peer, 437, CWD, 0o4000, 5, path)
+    stats = call(peer, 44)
+    if struct.unpack_from("<I", stats)[0] != 0x858458f6 or struct.unpack_from("<Q", stats, 80)[0] & 15 != 15:
+        raise ValueError("Expected read-only session configuration on ramfs")
+    if call(peer, DIGEST, 0, len(expected)) != hashlib.sha256(expected).digest():
+        raise ValueError("Wrong session configuration digest")
+    call(peer, 57)
+    call(peer, 56, CWD, 1, body=path, expected=-30)
+    call(peer, 437, CWD, 0o200000, 5, directory + b"\0")
+    call(peer, 50)
+    call(peer, 57)
+    if call(peer, 17, 0, len(directory) + 1, expected=len(directory) + 1) != directory + b"\0":
+        raise ValueError("Wrong configuration directory")
+    call(peer, 56, CWD, body=name)
+    if call(peer, 63, 0, len(expected), expected=len(expected)) != expected:
+        raise ValueError("Relative configuration read changed")
+    call(peer, 57)
+    call(peer, 49, CWD, body=b"/\0")
+    actual = path.replace(b"/etc/", b"/run/")
+    call(peer, 437, CWD, 0o4000, 5, actual, -18)
+    call(shell, 56, CWD, 1, body=actual, expected=-30)
+    if installed is None:
+        call(shell, 56, CWD, body=path, expected=-2)
+    else:
+        call(shell, 437, CWD, 0o4000, 5, path)
+        if call(shell, 63, 0, len(installed) + 1, expected=len(installed)) != installed:
+            raise ValueError("Session configuration covered the installed file")
+        call(shell, 57)
+
+
+def check_config(root, original):
+    check_digests(root)
+    for peer, path, data, local in (
+            (root.compositor, b"/etc/xdg/niri/config.kdl\0", (LOADER / "niri.kdl").read_bytes(), b"local-profile\n"),
+            (root.panel, b"/etc/xdg/quickshell/shell.qml\0", (LOADER / "shell.qml").read_bytes(), b"local-panel\n"),
+            (root.panel, b"/etc/fonts/fonts.conf\0", CONFIG, b"local-fonts\n")):
+        check_file(peer, root.shell, path, data, {"matching": data, "missing": None, "different": local}[original])
+    if original != "matching":
+        for peer in root:
+            call(peer, 437, CWD, 0o4000, 5, b"/etc/xdg/other.conf\0")
+            if call(peer, 63, 0, 16, expected=10) != b"unrelated\n":
+                raise ValueError("Unexpected change to another installed file")
+            call(peer, 57)
+
+
+def verify(root, original="matching"):
+    timeouts = [peer.gettimeout() for peer in root]
+    try:
+        for peer in root:
+            peer.settimeout(20)
+        check_config(root, original)
+    finally:
+        for peer, timeout in zip(root, timeouts, strict=True):
+            peer.settimeout(timeout)
+
+
+def run(path, original, command):
+    before = digest(path)
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+        try:
+            with root_image(path) as image, shared_root(command, image, cwd, errors) as root:
+                verify(root, original)
+        finally:
+            errors.seek(0)
+            log = errors.read(1 << 20)
+            sys.stderr.buffer.write(log[:2048])
+        if os.listdir(cwd) or digest(path) != before or log.count(b" unmounted, ") != 1:
+            raise ValueError("Expected one clean unmount and an unchanged image")
+    print(f"PASS {path.stem} verified private configuration and {original} installed files")
+
+
+def variants(command):
+    from compose import BASE, BYTES, make_image, root_files
+    files = root_files("desktop", os.environ.get("POND_SOURCE") or None, offline=True)
+    files = {name: item for name, item in files.items()
+             if not name.is_relative_to("etc/xdg") and not name.is_relative_to("etc/fonts")}
+
+    def setting(path, data):
+        entry = tarfile.TarInfo(path)
+        entry.mode = 0o444
+        files[Path(path)] = entry, data
+
+    setting("etc/xdg/other.conf", b"unrelated\n")
+    with tempfile.TemporaryDirectory(dir=BASE) as folder:
+        path = Path(folder) / "ext4.img"
+        make_image("ext4", files, path, "@", 2 * BYTES)
+        run(path, "missing", command)
+        setting("etc/xdg/niri/config.kdl", b"local-profile\n")
+        setting("etc/xdg/quickshell/shell.qml", b"local-panel\n")
+        setting("etc/fonts/fonts.conf", b"local-fonts\n")
+        path = Path(folder) / "btrfs-16.img"
+        make_image("btrfs-16", files, path, "@", 4 * BYTES)
+        run(path, "different", command)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--variants"]:
+        variants([*sys.argv[2:-1], Path(sys.argv[-1]).resolve()])
+    else:
+        run(Path(sys.argv[1]), sys.argv[2], [*sys.argv[3:-1], Path(sys.argv[-1]).resolve()])

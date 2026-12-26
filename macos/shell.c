@@ -734,6 +734,17 @@ int main(int argc, char **argv) {
 #if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
     int root_fd = -1;
 #endif
+#ifdef LINXNU_UI_ROOT
+    if (argc == 3 && !strcmp(argv[1], "--check-root-fd")) {
+        if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") || getenv("LINXNU_MEDIA_FD") ||
+            getenv("LINXNU_MEDIA_SELECTION") || (root_fd = desktop_channel(argv[2])) < 0 ||
+            root_client_start(root_fd) || !glibc_init(1, argv)) return 64;
+        int invalid = desktop_prepare(lkl_syscall);
+        glibc_fini();
+        if (close(root_fd)) invalid = 1;
+        return invalid ? 125 : 0;
+    }
+#endif
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
 #if defined(LINXNU_BUS) || defined(LINXNU_QT)
@@ -876,7 +887,7 @@ int main(int argc, char **argv) {
         if (argc == 2 && !strcmp(argv[1], "--command-stream")) session_mode = SESSION_STREAM;
         else session_mode = argc == 2 || isatty(STDIN_FILENO) ? SESSION_CONSOLE : SESSION_SCRIPT;
     }
-#if defined(LINXNU_PERSISTENCE) || defined(LINXNU_DIRECT_TEST)
+#if defined(LINXNU_PERSISTENCE) || defined(LINXNU_DIRECT_TEST) || defined(LINXNU_MEDIA_READER)
     if (!service_channels) return 64;
 #endif
 #ifdef LINXNU_NIRI_ROOT

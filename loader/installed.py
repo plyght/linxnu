@@ -118,7 +118,7 @@ def mounted(command, image, selection=None, *, attached_fd=None, direct=False):
 
 
 @contextlib.contextmanager
-def reader(command, handles, evidence=None):
+def reader(command, handles, evidence=None, *, report=None):
     client, server = socket.socketpair()
     with client, server, tempfile.TemporaryFile() as errors, handles as (fds, env), launch(
             command, stdin=server, stdout=server, stderr=errors, pass_fds=fds, env=env) as process:
@@ -134,8 +134,10 @@ def reader(command, handles, evidence=None):
                 pass
             client.close()
             code = process.wait(timeout=30)
-        errors.seek(0)
-        log = errors.read(16384)
+            errors.seek(0)
+            log = errors.read(16384)
+            if report is not None:
+                report(code, log)
         require(code == 0 and log.count(b" unmounted, ") == 1 and
                 (not evidence or log.count(evidence) == 1),
                 "Linux image inspection failed to unmount cleanly")

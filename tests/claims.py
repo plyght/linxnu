@@ -36,11 +36,16 @@ STAGES = {
     86: "fixture release not permitted",
     87: "fixture claim requires privileges",
     88: "fixture claim timed out",
+    89: "reader claim",
+    90: "claimed partition read",
+    91: "reader release",
 }
 
 
-def invoke(work, image, record, fd=None, *, negotiate=False):
+def invoke(work, image, record, fd=None, *, negotiate=False, reader=False):
     binary = "check-claims" if fd is None else "attached-claims"
+    if reader:
+        binary = "reader-claims"
     fds = [image.fileno()] if fd is None else [image.fileno(), fd]
     reader, writer = os.pipe()
     with os.fdopen(reader, "rb", buffering=0) as stream:
@@ -107,11 +112,17 @@ def test(live):
                         print("Awaiting Disk Arbitration on the marked blank test partition", flush=True)
                         status = invoke(work, image, record, fd, negotiate=True)
                 require(status == 0, "Claims rehearsal failed at " + STAGES.get(status, "service"))
+                with attached(path) as (parent, child, fd):
+                    record = selection(image, uid, parent, child)
+                    for _ in range(2):
+                        status = invoke(work, image, record, fd, reader=True)
+                        require(status == 0, "Reader rehearsal failed at " + STAGES.get(status, "service"))
         else:
             offline(work, path, source, uid)
         require(digest(path) == before and not os.listdir(work), "Claims fixture changed")
     if live:
         print("PASS two Disk Arbitration sessions, busy dissent, handoff and final release")
+        print("PASS worker thread claimed a fresh read-only attachment, verified it and claimed it again")
     else:
         print("PASS claims fixture rejects changed identity, geometry, GPT and marker")
 

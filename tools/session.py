@@ -175,8 +175,13 @@ def root_handles(image, selection=None, *, attached_fd=None, direct=False):
         yield fds, env
 
 
-@contextlib.contextmanager
 def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None, direct=False):
+    handles = root_handles(image, selection, attached_fd=attached_fd, direct=direct)
+    return root_service(command, handles, cwd, errors)
+
+
+@contextlib.contextmanager
+def root_service(command, source, cwd, errors):
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
         channels = []
         fds = []
@@ -185,7 +190,7 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
             channels.append(clients.enter_context(client))
             fds.append(services.enter_context(service).fileno())
         args = [*command, "--root-service", *map(str, fds)]
-        handles, env = services.enter_context(root_handles(image, selection, attached_fd=attached_fd, direct=direct))
+        handles, env = services.enter_context(source)
         with launch(args, cwd=cwd, pass_fds=[*handles, *fds], env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
             services.close()

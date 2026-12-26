@@ -89,6 +89,17 @@ def emit(out, linux, files):
     print(".byte 0\n.globl _lx_keymap_end\n_lx_keymap_end:", file=out)
 
 
+def session_files(files):
+    resources = {"run/xdg/niri/config.kdl": Path(__file__).with_name("niri.kdl").read_bytes(),
+                 "run/fonts/fonts.conf": files[Path("etc/fonts/fonts.conf")]}
+    for name, data in files.items():
+        if name.is_relative_to("etc/xdg/quickshell"):
+            require(name.suffix in (".qml", ".js"), "unexpected session configuration file")
+            resources["run/" + str(name.relative_to("etc"))] = data
+    require("run/xdg/quickshell/shell.qml" in resources, "missing Quickshell session configuration")
+    return assets.serialize(resources)
+
+
 def emit_qt(out, linux, work, source=None, offline=False):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         scratch = Path(folder).resolve()
@@ -96,6 +107,7 @@ def emit_qt(out, linux, work, source=None, offline=False):
         images, paths = qt.graph(scratch, source is not None)
         plugins = [Path(path[1:]) for path in paths if path]
         manifest(out, linux, images, plugins, files)
+        assets.assemble(scratch, session_files(files), work / "session-config.s", linux, work / "session-config.bin")
 
 
 if __name__ == "__main__":

@@ -104,7 +104,10 @@ static int acquire(DASessionRef session) {
     while (!(status = description(lease.disk))) {
         if (atomic_load(&lease.stop) || !service()) return 0;
     }
-    if (status < 0 || lease.invalid || atomic_load(&lease.stop) || DADiskIsClaimed(lease.disk)) return 0;
+    if (status < 0 || lease.invalid || atomic_load(&lease.stop)) return 0;
+#ifndef LINXNU_MEDIA_FIXTURE
+    if (DADiskIsClaimed(lease.disk)) return 0;
+#endif
     lease.pending = 1;
     DADiskClaim(lease.disk, kDADiskClaimOptionDefault, deny_release, NULL, claimed, NULL);
     while (lease.pending) {

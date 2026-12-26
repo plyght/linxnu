@@ -203,8 +203,11 @@ arm-inspect: build/ref-root.o
 mac-inspect:
 	$(MAC_CC) $(INSPECT) build/root.s -o build/inspect
 
-.PHONY: mac-media-inspect mac-media-check arm-media-check
-MEDIA_READER = $(INSPECT) -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
+.PHONY: mac-media-inspect mac-media-check arm-media-check mac-media-root mac-media-desktop arm-media-ready
+MEDIA_SUPPORT = -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
+MEDIA_READER = $(INSPECT) $(MEDIA_SUPPORT)
+SESSION_ROOT = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG macos/assets.c build/session-config.s
+MEDIA_ROOT = $(SESSION_ROOT) $(MEDIA_SUPPORT) build/desktop-root.s
 MEDIA_LIBS = build/root.s -framework CoreFoundation -framework IOKit -framework DiskArbitration
 mac-media-inspect:
 	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
@@ -213,6 +216,20 @@ mac-media-check: mac-media-inspect mac-desktop-root
 	python3 -B tests/partition_reader.py --devices
 arm-media-check: arm-desktop-root
 	python3 -B tests/partition_reader.py --images $(ARM_RUN) build/ref-inspect
+arm-media-ready: arm-desktop-root arm-winit-root arm-quickshell-root
+	python3 -B tests/partition_reader.py --readiness $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root
+	$(ARM_CC) $(SESSION_ROOT) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-session-root
+	python3 -B tests/session_config.py build/desktop-roots/ext4.img matching $(WINIT_RUN) build/ref-session-root
+	python3 -B tests/session_config.py build/desktop-roots/btrfs-16.img matching $(WINIT_RUN) build/ref-session-root
+.PHONY: arm-config-variants
+arm-config-variants: arm-media-ready
+	python3 -B tests/session_config.py --variants $(WINIT_RUN) build/ref-session-root
+mac-media-root: mac-desktop-root mac-quickshell-root
+	$(MAC_CC) $(MEDIA_ROOT) $(MEDIA_LIBS) -o build/media-root
+mac-media-desktop: mac-media-root mac-media-check mac-workstation
+	$(MAC_CC) $(MEDIA_ROOT) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-root
+	python3 -B tests/partition_reader.py --readiness $(NOTIFICATION_APPS) build/desktop-root
+	python3 -B tests/partition_reader.py --desktop-devices
 MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability
@@ -701,6 +718,7 @@ claims-offline: | build
 
 mac-claims: claims-offline
 	$(MAC_CC) -Wstrict-prototypes -Wformat=2 -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST macos/claims.c macos/attached.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/attached-claims
+	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_MEDIA_FIXTURE $(MEDIA_SUPPORT) macos/claims.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/reader-claims
 	python3 -B tests/claims.py --run
 
 .PHONY: mac-attached mac-direct mac-direct-desktop
