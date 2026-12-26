@@ -116,15 +116,19 @@ static void verify_relay(void) {
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, links));
     send_descriptor(pair[1], links[0], 'W');
     send_descriptor(pair[1], links[1], 'A');
+    assert(lx_pool_reply(pair[0], 'W', &peer));
+    assert(lx_pool_reply(pair[0], 'A', &allocator));
+    assert(lx_pool_tag(pair[0], 'R', -1));
+    assert(lx_pool_reply(pair[1], 'R', NULL));
     close(links[0]);
     close(links[1]);
     close(pair[1]);
-    assert(lx_pool_reply(pair[0], 'W', &peer));
-    assert(lx_pool_reply(pair[0], 'A', &allocator));
     assert(!lx_pool_reply(pair[0], 'K', NULL) && errno == ECONNRESET);
     assert(lx_pool_tag(allocator, 'K', -1));
-    close(allocator);
+    assert(!shutdown(allocator, SHUT_WR));
     assert(lx_pool_reply(peer, 'K', NULL));
+    assert(!lx_pool_reply(peer, 'K', NULL) && errno == ECONNRESET);
+    close(allocator);
     close(peer);
     close(pair[0]);
 }
@@ -133,8 +137,8 @@ int main(void) {
     verify(0);
     verify(1);
     verify_backpressure();
-    verify_relay();
-    puts("PASS keymap acknowledgement under backpressure and queued descriptors after relay close");
+    for (int i = 0; i < 32; ++i) verify_relay();
+    puts("PASS keymap acknowledgement under backpressure and 32 confirmed descriptor handoffs");
     puts("PASS delayed keymap and buffer replies on blocking and nonblocking aliases, invalid replies refused");
     return 0;
 }

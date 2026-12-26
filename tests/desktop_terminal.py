@@ -13,6 +13,20 @@ from volumes import digest
 from winit import require
 
 
+class Transcript(Screen):
+    def __init__(self):
+        super().__init__()
+        self.text = ()
+        self.prompt = ""
+
+    def update(self, data):
+        encoded = super().update(data)
+        rows, line, _ = json.loads(encoded)
+        self.text = (*self.text, *rows)[-16:]
+        self.prompt = line
+        return encoded
+
+
 def check_screen():
     display = Screen()
     text = json.loads(display.update(b"test\b \bX\r\nabc\r1\x1b[K\n\x1b[31mplain\x1b[0m"))
@@ -31,8 +45,9 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
+        transcript = Transcript()
         with command_terminal(bash, root, cwd, errors) as (terminal, shell), terminal_socket(
-                terminal) as client, session.connection() as ipc:
+                terminal, screen=transcript) as client, session.connection() as ipc:
             fd = terminal.fileno()
             channels = {"niri": ipc, "terminal": client}
             with session.application(panel, shell=True, channels=channels) as qs:
@@ -44,7 +59,7 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                     for frame in stream:
                         rows = output_rows(frame)
                         require(time.monotonic() < deadline and shell.poll() is None and qs.poll() is None,
-                                f"Missing {description}, saw {len(rows)} rows")
+                                f"Missing {description}, saw {len(rows)} rows, PTY {transcript.text!r}")
                         if ready(rows):
                             print(f"PASS {description}", flush=True)
                             return rows
@@ -60,9 +75,11 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 press(session.seat, 103, 28)
                 wait("Readline history", lambda rows: len(rows) == 5 and rows[:2] == rows[2:4])
                 type_line(session.seat, "read -p Ask answer; echo $answer")
-                wait("read input mode", lambda rows: len(rows) >= 6 and termios.tcgetattr(fd)[3] & termios.ICANON)
+                wait("read input mode", lambda rows: len(rows) >= 6 and transcript.prompt == "Ask"
+                     and termios.tcgetattr(fd)[3] & termios.ICANON)
                 type_line(session.seat, "42")
                 wait("read result", lambda rows: len(rows) == 8 and rows[6] == value)
+                require(transcript.text[-2:] == ("Ask42", "42"), f"Unexpected read result {transcript.text!r}")
                 type_line(session.seat, "tee")
                 wait("foreground Linux command", lambda rows: os.tcgetpgrp(fd) != shell.pid)
                 foreground = os.tcgetpgrp(fd)

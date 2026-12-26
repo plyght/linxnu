@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from desktop_commands import WIDTH, captures, dismiss, locked, require, type_line
+from desktop_commands import WIDTH, bash_prompt, captures, dismiss, locked, require, type_line
 from private_bus import session_bus
 from quickshell import LAYER
 from session import command_stream, desktop, root_image, shared_root
@@ -99,11 +99,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                 ipc.close()
                 channel.close()
                 window = focus(session, shell, qs, False)
-                deadline = time.monotonic() + 40
-                for frame in stream:
-                    if frame.count(bytes.fromhex("241810ff")) > 240000:
-                        break
-                    require(time.monotonic() < deadline, "Bash window did not draw")
+                bash_prompt(stream, shell, qs)
                 type_line(session.seat, "set -e; weston-simple-shm")
                 app = focus(session, shell, qs, True)
                 require(app["workspace_id"] == window["workspace_id"] and
@@ -120,6 +116,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                 require(session.request("Layers") == {"Layers": [LAYER]}, "Panel vanished during launch")
                 session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
                 require(focus(session, shell, qs, False)["id"] == window["id"], "Lost original shell")
+                bash_prompt(stream, shell, qs, submitted=True)
                 type_line(session.seat, "test $? -eq 0 && exit 23; exit 24")
                 status = shell.wait(timeout=40)
                 require(status == 23, f"Wayland client or next Bash command failed ({status})")

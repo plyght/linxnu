@@ -647,9 +647,11 @@ EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXN
 arm-egl-commands: arm-workstation
 	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -ldl -o build/ref-desktop-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img --foot-exec $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon
 mac-egl-commands: mac-workstation
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m build/desktop-root.s build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/desktop-egl
 	python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-egl build/dbus-daemon
+	python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img --foot-exec $(NOTIFICATION_APPS) build/desktop-egl build/dbus-daemon
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \

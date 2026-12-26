@@ -188,6 +188,7 @@ static int attach_client(void) {
     if (ok) {
         c->active = 1;
         ok = desktop_share(control, 'W', c->client, pair[1]);
+        if (ok && mode == DESKTOP_SESSION) ok = lx_pool_reply(control, 'R', NULL);
     } else {
         close(c->channel);
         if (c->client >= 0) desktop_wayland_disconnect(c->client);
@@ -200,6 +201,7 @@ static int share_ipc(void) {
     int ipc = desktop_listener_connect(DESKTOP_NIRI_IPC, 0);
     if (ipc < 0) return 0;
     int ok = desktop_share(control, 'I', ipc, input[1]);
+    if (ok && mode == DESKTOP_SESSION) ok = lx_pool_reply(control, 'R', NULL);
     close(ipc);
     return ok;
 }

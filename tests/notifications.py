@@ -88,7 +88,11 @@ def check_compositor(channel, session):
     with channel.makefile("rb") as stream:
         for request in ("workspaces", "version", "windows"):
             channel.sendall(f"niri msg -j {request} || echo failed\n".encode())
-            reply = json.loads(stream.readline(65536))
+            data = stream.readline(65536)
+            try:
+                reply = json.loads(data)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"Unexpected Niri {request} response {data[:512]!r}") from error
             field = request.title()
             current = session.request(field)[field]
             if request == "version":

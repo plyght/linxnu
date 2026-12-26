@@ -102,9 +102,12 @@ class SessionBus:
                             connections = [(tag, stack.enter_context(item))
                                            for tag, item in zip((b"W", b"A"), desktop.wayland(), strict=True)]
                         try:
+                            peer.settimeout(12)
                             for tag, link in connections:
                                 if socket.send_fds(peer, [tag], [link.fileno()]) != 1:
                                     raise OSError("Short desktop connection")
+                            if peer.recv(1) not in (b"R", b""):
+                                raise ValueError("Invalid desktop connection receipt")
                         except (BrokenPipeError, ConnectionResetError):
                             pass
                 else:

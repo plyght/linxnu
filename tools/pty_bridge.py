@@ -62,8 +62,7 @@ class Screen:
         return json.dumps([complete[-512:], line, position], separators=(",", ":")).encode() + b"\n"
 
 
-def relay(terminal, channel, closed):
-    screen = Screen()
+def relay(terminal, channel, closed, screen):
     fd = terminal.fileno()
     os.set_blocking(fd, False)
     channel.setblocking(False)
@@ -102,11 +101,11 @@ def relay(terminal, channel, closed):
 
 
 @contextlib.contextmanager
-def terminal_socket(terminal):
+def terminal_socket(terminal, *, screen=None):
     client, server = socket.socketpair()
     with client, server, ThreadPoolExecutor(max_workers=1) as pool:
         closed = threading.Event()
-        job = pool.submit(relay, terminal, server, closed)
+        job = pool.submit(relay, terminal, server, closed, Screen() if screen is None else screen)
         try:
             yield client
         finally:

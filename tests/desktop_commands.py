@@ -51,6 +51,18 @@ def output_rows(frame):
     return lines
 
 
+def bash_prompt(stream, shell, panel, *, submitted=False):
+    deadline = time.monotonic() + 40
+    background = bytes.fromhex("241810ff")
+    cursor = bytes.fromhex("fff5f1ff")
+    for frame in stream:
+        require(time.monotonic() < deadline and shell.poll() is None and panel.poll() is None,
+                "Bash input cursor did not appear")
+        if frame[680 * WIDTH * 4:].count(cursor) >= 8 and frame.count(background) > 240000:
+            if not submitted or output_rows(frame):
+                return
+
+
 def locked(path):
     with path.open("rb") as independent:
         try:

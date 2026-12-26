@@ -28,6 +28,8 @@ def endpoints(channel, tag, count):
             item = socket.socket(fileno=fd)
             result.append(item)
             item.set_inheritable(False)
+        if tag in (b"I", b"W"):
+            channel.sendall(b"R")
     except BaseException:
         for item in result:
             item.close()

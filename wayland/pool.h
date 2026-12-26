@@ -106,12 +106,7 @@ static inline int lx_pool_tag(int channel, unsigned char tag, int fd) {
     return lx_pool_send(channel, &tag, 1, fd);
 }
 
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
-static int anonymous(int fd, struct stat *st) {
-    return !fstat(fd,st) && S_ISREG(st->st_mode) && !st->st_nlink && st->st_uid == geteuid();
-}
-
-static int lx_pool_reply(int channel, unsigned char tag, int *fd) {
+static inline int lx_pool_reply(int channel, unsigned char tag, int *fd) {
     int64_t until = lx_pool_ms() + 10000;
     union lx_pool_control control = {0};
     unsigned char reply;
@@ -139,6 +134,11 @@ static int lx_pool_reply(int channel, unsigned char tag, int *fd) {
     }
     if (fd) *fd = delivered;
     return 1;
+}
+
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
+static int anonymous(int fd, struct stat *st) {
+    return !fstat(fd,st) && S_ISREG(st->st_mode) && !st->st_nlink && st->st_uid == geteuid();
 }
 
 static int lx_confirm_keymap(int channel, int fd) {

@@ -39,9 +39,10 @@ static int join_terminal(void) {
     int pair[2];
     if (pair_create(pair)) return -1;
     int32_t request[] = {getpid(), SESSION_PTY_CHILD};
-    int sent = desktop_rights(requests, request, sizeof request, pair[1], -1);
+    int joined = desktop_rights(requests, request, sizeof request, pair[1], -1) &&
+                 lx_pool_reply(pair[0], 'T', NULL);
     close(pair[1]);
-    if (sent && lx_pool_reply(pair[0], 'T', NULL)) return pair[0];
+    if (joined) return pair[0];
     close(pair[0]);
     return -1;
 }
@@ -76,17 +77,21 @@ static long command_peer(struct object *o, const char *path, int service) {
         close_pair(pair);
         return -111;
     }
-    close(pair[1]);
     if (service == SESSION_NIRI || service == SESSION_WAYLAND) {
         int wayland = service == SESSION_WAYLAND;
         int peer = receive_command_peer(pair[0], wayland ? 'W' : 'I');
         int allocator = wayland && peer >= 0 ? receive_command_peer(pair[0], 'A') : -1;
-        close(pair[0]);
-        if (peer < 0) return -111;
+        int received = peer >= 0 && (!wayland || allocator >= 0) && lx_pool_tag(pair[0], 'R', -1);
+        close_pair(pair);
+        if (!received) {
+            if (peer >= 0) close(peer);
+            if (allocator >= 0) close(allocator);
+            return -111;
+        }
         if (wayland) {
-            int flags = allocator >= 0 ? fcntl(allocator, F_GETFL) : -1;
+            int flags = fcntl(allocator, F_GETFL);
             if (flags < 0 || fcntl(allocator, F_SETFL, flags & ~O_NONBLOCK)) {
-                if (allocator >= 0) close(allocator);
+                close(allocator);
                 close(peer);
                 return -111;
             }
@@ -95,6 +100,7 @@ static long command_peer(struct object *o, const char *path, int service) {
         }
         o->handle = peer;
     } else {
+        close(pair[1]);
         o->handle = pair[0];
         o->peer_pid = session_pid;
     }
