@@ -6,14 +6,14 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from shared_root import CWD, DIGEST, call, check_digests, digest, root_image, shared_root
+from shared_root import CWD, DIGEST, call, check_digests, digest, root_image, session_owner, shared_root
 
 LOADER = Path(__file__).resolve().parents[1] / "loader"
 sys.path.insert(0, str(LOADER))
 from assets import CONFIG
 
 
-def check_file(peer, shell, path, expected, installed):
+def check_file(peer, shell, path, expected, installed, write_error):
     directory, name = path.rsplit(b"/", 1)
     call(peer, 437, CWD, 0o4000, 5, path)
     stats = call(peer, 44)
@@ -22,7 +22,7 @@ def check_file(peer, shell, path, expected, installed):
     if call(peer, DIGEST, 0, len(expected)) != hashlib.sha256(expected).digest():
         raise ValueError("Wrong session configuration digest")
     call(peer, 57)
-    call(peer, 56, CWD, 1, body=path, expected=-30)
+    call(peer, 56, CWD, 1, body=path, expected=write_error)
     call(peer, 437, CWD, 0o200000, 5, directory + b"\0")
     call(peer, 50)
     call(peer, 57)
@@ -35,7 +35,7 @@ def check_file(peer, shell, path, expected, installed):
     call(peer, 49, CWD, body=b"/\0")
     actual = path.replace(b"/etc/", b"/run/")
     call(peer, 437, CWD, 0o4000, 5, actual, -18)
-    call(shell, 56, CWD, 1, body=actual, expected=-30)
+    call(shell, 56, CWD, 1, body=actual, expected=write_error)
     if installed is None:
         call(shell, 56, CWD, body=path, expected=-2)
     else:
@@ -45,13 +45,14 @@ def check_file(peer, shell, path, expected, installed):
         call(shell, 57)
 
 
-def check_config(root, original):
+def check_config(root, original, user):
     check_digests(root)
     for peer, path, data, local in (
             (root.compositor, b"/etc/xdg/niri/config.kdl\0", (LOADER / "niri.kdl").read_bytes(), b"local-profile\n"),
             (root.panel, b"/etc/xdg/quickshell/shell.qml\0", (LOADER / "shell.qml").read_bytes(), b"local-panel\n"),
             (root.panel, b"/etc/fonts/fonts.conf\0", CONFIG, b"local-fonts\n")):
-        check_file(peer, root.shell, path, data, {"matching": data, "missing": None, "different": local}[original])
+        check_file(peer, root.shell, path, data, {"matching": data, "missing": None, "different": local}[original],
+                   -13 if user else -30)
     if original != "matching":
         for peer in root:
             call(peer, 437, CWD, 0o4000, 5, b"/etc/xdg/other.conf\0")
@@ -60,23 +61,33 @@ def check_config(root, original):
             call(peer, 57)
 
 
-def verify(root, original="matching"):
+def verify(root, original="matching", *, user=None):
     timeouts = [peer.gettimeout() for peer in root]
     try:
         for peer in root:
             peer.settimeout(20)
-        check_config(root, original)
+        check_config(root, original, user)
     finally:
         for peer, timeout in zip(root, timeouts, strict=True):
             peer.settimeout(timeout)
 
 
-def run(path, original, command):
+def run(path, original, command, user=None):
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
-            with root_image(path) as image, shared_root(command, image, cwd, errors) as root:
-                verify(root, original)
+            with root_image(path) as image, shared_root(command, image, cwd, errors, user=user) as root:
+                if user:
+                    if session_owner(root, user) != (1100, 1101):
+                        raise ValueError("Incorrect account with the private configuration")
+                    root.shell.settimeout(20)
+                    call(root.shell, 56, CWD, body=b"installed-note\0")
+                    data = b"existing home document\n"
+                    if call(root.shell, 63, 0, 256, expected=len(data)) != data:
+                        raise ValueError("Incorrect current directory or changed home file")
+                    call(root.shell, 57)
+                    call(root.shell, 56, CWD, 1, body=b"installed-note\0", expected=-30)
+                verify(root, original, user=user)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)
@@ -113,5 +124,7 @@ def variants(command):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--variants"]:
         variants([*sys.argv[2:-1], Path(sys.argv[-1]).resolve()])
+    elif sys.argv[1:2] == ["--split-user"]:
+        run(Path(sys.argv[2]), "matching", [*sys.argv[3:-1], Path(sys.argv[-1]).resolve()], "linxnu")
     else:
         run(Path(sys.argv[1]), sys.argv[2], [*sys.argv[3:-1], Path(sys.argv[-1]).resolve()])

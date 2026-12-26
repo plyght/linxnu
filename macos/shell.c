@@ -1033,9 +1033,14 @@ int main(int argc, char **argv) {
 #endif
     if (argc == 4 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service") &&
         !strcmp(argv[argc - 2], "--user")) {
+#ifdef LINXNU_MEDIA_READER
+        if (!getenv("LINXNU_MEDIA_FD") || !getenv("LINXNU_MEDIA_SELECTION") || getenv("LINXNU_DURABILITY") ||
+            getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT")) return 64;
+#else
         if (!getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
-            getenv("LINXNU_MEDIA_FD") || getenv("LINXNU_MEDIA_SELECTION") ||
-            session_user(argv[argc - 1])) return 64;
+            getenv("LINXNU_MEDIA_FD") || getenv("LINXNU_MEDIA_SELECTION")) return 64;
+#endif
+        if (session_user(argv[argc - 1])) return 64;
         argc -= 2;
     }
 #endif

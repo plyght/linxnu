@@ -30,7 +30,7 @@ def wait_window(state, errors, fullscreen):
     raise RuntimeError("Session closed during startup")
 
 
-def check_window(state, errors, fullscreen, *, motion=0):
+def check_window(state, errors, fullscreen, *, motion=0, home=False):
     wait_window(state, errors, fullscreen)
     session, _, niri, panel, shell = state
     if motion:
@@ -43,7 +43,11 @@ def check_window(state, errors, fullscreen, *, motion=0):
             sent += 1
             time.sleep(1/120)
         print(f"Sent {sent} pointer events over {motion} seconds of fullscreen operation")
-    type_line(session.seat, "test -f /etc/xdg/niri/config.kdl && exit $((7*3)); exit 22")
+    check = "test -f /etc/xdg/niri/config.kdl"
+    if home:
+        check += (' && test "$UID" = 1100 && test "$USER" = linxnu && test "$HOME" = /home/linxnu'
+                  ' && test "$PWD" = "$HOME" && test "$(cat installed-note)" = "existing home document"')
+    type_line(session.seat, check + " && exit $((7*3)); exit 22")
     require(shell.wait(timeout=20) == 21 and not running(*state),
             "Linux Bash did not receive the expression")
     require(niri.poll() is None and panel.poll() is None, "A desktop process stopped early")

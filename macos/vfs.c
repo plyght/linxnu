@@ -1179,6 +1179,14 @@ static int enter_account(void) {
     long home = open_home(NO_XDEV, NULL);
 #endif
     if (home < 0) return -1;
+#ifndef LINXNU_PERSISTENCE
+    enum { FSTATFS = 44, READONLY = 1 };
+    slot filesystem[16] = {0};
+    if (call(FSTATFS, home, (long)filesystem, 0, 0, 0) || !(filesystem[10] & READONLY)) {
+        close_linux(home);
+        return -1;
+    }
+#endif
     long rc = single(50, home);
     return close_linux(home) || rc;
 }

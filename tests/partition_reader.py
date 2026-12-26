@@ -14,7 +14,8 @@ from uuid import uuid4
 from attached import attached, diagnostic, require
 from launcher import check_log, check_window
 from niri_root import change
-from session import client_env, launch, media_handles, root_image, selection_bytes, selection_channel, shared_root
+from session import (account_source, client_env, launch, media_handles, root_image, selection_bytes, selection_channel,
+                     session_owner, shared_root)
 from volumes import digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
@@ -57,6 +58,10 @@ def offline():
                 continue
             raise ValueError("Invalid selection accepted")
         with tempfile.TemporaryFile() as regular:
+            with selection_channel(data) as channel:
+                handles = [regular.fileno(), channel]
+                env = {"LINXNU_MEDIA_FD": str(regular.fileno()), "LINXNU_MEDIA_SELECTION": str(channel)}
+                require(not account_source(handles, env), "Account check accepted a regular file as a partition")
             try:
                 with media_handles(regular.fileno(), valid):
                     raise AssertionError("Regular file accepted as a partition")
@@ -179,17 +184,22 @@ def window(fd, selection, kind, folder):
     from launch import mounted_workstation
     from session_config import verify
     fullscreen = kind == "btrfs-16"
+    user = "linxnu" if kind == "btrfs-split" else None
     work = Path(folder) / "work"
     work.mkdir()
     with tempfile.TemporaryFile() as errors:
         matches = {}
-        with desktop_root(fd, selection, work, errors, service=BUILD / "fixture-root", report=matches) as root:
+        with desktop_root(fd, selection, work, errors, service=BUILD / "fixture-root", report=matches,
+                          user=user) as root:
             require(set(matches) == commands() and all(matches.values()), "Incomplete attached command check")
+            identity = session_owner(root, user)
+            if user:
+                require(identity == (1100, 1101), "Wrong account on the selected volume")
             refused(FIXTURE, fd, selection, b"claim")
-            verify(root)
+            verify(root, user=user)
             with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True,
-                                     show_apps=True, verified=matches) as state:
-                check_window(state, errors, fullscreen)
+                                     show_apps=True, verified=matches, identity=identity) as state:
+                check_window(state, errors, fullscreen, home=bool(user))
         log = os.pread(errors.fileno(), 1 << 20, 0)
         require(not os.listdir(work) and log.count(RELEASED) == 1 and log.count(b" unmounted, ") == 1,
                 "Missing desktop shutdown or media release")

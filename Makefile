@@ -225,6 +225,7 @@ arm-media-ready: arm-desktop-root arm-winit-root arm-quickshell-root
 	$(ARM_CC) $(SESSION_ROOT) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-session-root
 	python3 -B tests/session_config.py build/desktop-roots/ext4.img matching $(WINIT_RUN) build/ref-session-root
 	python3 -B tests/session_config.py build/desktop-roots/btrfs-16.img matching $(WINIT_RUN) build/ref-session-root
+	python3 -B tests/session_config.py --split-user build/desktop-roots/btrfs-split.img $(WINIT_RUN) build/ref-session-root
 .PHONY: arm-config-variants
 arm-config-variants: arm-media-ready
 	python3 -B tests/session_config.py --variants $(WINIT_RUN) build/ref-session-root

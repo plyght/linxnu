@@ -8,6 +8,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -223,6 +224,22 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
     return root_service(command, handles, cwd, errors, user=user)
 
 
+def account_source(handles, env):
+    if len(handles) == 1:
+        return (env.get("LINXNU_SAMPLE_FD") == str(handles[0]) and
+                {"LINXNU_SAMPLE_GPT", "LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(env) and
+                stat.S_ISREG(os.fstat(handles[0]).st_mode))
+    if len(handles) != 2 or sys.platform != "darwin":
+        return False
+    device, selection = handles
+    return (device >= 3 and selection >= 3 and device != selection and
+            {"LINXNU_SAMPLE_FD", "LINXNU_SAMPLE_GPT", "LINXNU_DURABILITY"}.isdisjoint(env) and
+            env.get("LINXNU_MEDIA_FD") == str(device) and env.get("LINXNU_MEDIA_SELECTION") == str(selection) and
+            stat.S_ISBLK(os.fstat(device).st_mode) and stat.S_ISFIFO(os.fstat(selection).st_mode) and
+            fcntl.fcntl(device, fcntl.F_GETFL) & (os.O_ACCMODE | os.O_APPEND) == os.O_RDONLY and
+            fcntl.fcntl(selection, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY)
+
+
 @contextlib.contextmanager
 def root_service(command, source, cwd, errors, *, user=None):
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
@@ -236,9 +253,8 @@ def root_service(command, source, cwd, errors, *, user=None):
         handles, env = services.enter_context(source)
         if user is not None:
             if (not isinstance(user, str) or user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", user) or
-                    len(handles) != 1 or env.get("LINXNU_SAMPLE_FD") != str(handles[0]) or
-                    not stat.S_ISREG(os.fstat(handles[0]).st_mode)):
-                raise ValueError("Expected a regular image and a non-root Linux username")
+                    not account_source(handles, env)):
+                raise ValueError("Expected a regular image or a read-only media selection and a non-root Linux username")
             args.extend(("--user", user))
         with launch(args, cwd=cwd, pass_fds=[*handles, *fds], env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:

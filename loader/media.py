@@ -10,7 +10,7 @@ from pathlib import Path
 
 from elf import require
 from installed import reader
-from session import client_env, filesystem_request, media_handles, root_service, selection_bytes
+from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
 from storage import partition_id, snapshot
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
@@ -104,10 +104,11 @@ def check_desktop(root, cwd, errors, compositor, panel, *, foot=False):
 
 
 @contextlib.contextmanager
-def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None):
+def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None, user=None):
     binary = BUILD / "media-root" if service is None else service
     panel = BUILD / ("root-qs-egl" if egl else "root-qs")
-    with root_service([binary], media_handles(fd, selection), cwd, errors) as root:
+    with root_service([binary], media_handles(fd, selection), cwd, errors, user=user) as root:
+        session_owner(root, user)
         commands = check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel], foot=foot)
         if report is not None:
             report.update(commands)
@@ -120,29 +121,35 @@ def desktop(uid, args):
     with selected(uid) as (fd, selection), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
             with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
-                              foot=args.foot, report=report) as root:
+                              foot=args.foot, report=report, user=args.user) as root:
                 if args.desktop:
                     with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, foot=args.foot,
                                              egl=args.qt_egl, app_egl=args.app_egl, sidebar=args.pond_sidebar,
-                                             show_apps=True, verified=report) as state:
+                                             show_apps=True, verified=report, identity=session_owner(root, args.user)) as state:
                         run_window(state)
-        except (OSError, RuntimeError) as error:
+        except DesktopMismatch:
+            raise
+        except (OSError, RuntimeError, ValueError) as error:
             if b"Linux shell or dependency verification failed\n" in os.pread(errors.fileno(), 16384, 0):
                 raise DesktopMismatch("Bash, /bin/sh or a required library did not match this build.") from error
+            if args.user and not report:
+                raise DesktopMismatch("Could not verify the requested Linux account and its read-only desktop files.") from error
             raise
         log = os.pread(errors.fileno(), 1 << 20, 0)
         require(log.count(RELEASED) == 1 and log.count(b" unmounted, ") == 1, "Missing read-only release")
     if args.desktop:
         return ["Read-only session closed."]
-    return report_lines(report)
+    return report_lines(report, account=args.user is not None)
 
 
-def report_lines(report):
+def report_lines(report, *, account=False):
     unmatched = sorted(name for name, matched in report.items() if not matched)
     lines = ["Bash, Niri and Quickshell matched this build. No installed programs were started.",
              f"Matched {len(report) - len(unmatched)} of {len(report)} prepared commands and their required files."]
     if unmatched:
         lines.append("Commands with missing or different files include " + ", ".join(unmatched[:12]) + ".")
+    if account:
+        lines.append("The requested non-root Linux account and home directory were accessible.")
     lines.append("This verifies file compatibility only. Other installed programs were not checked.")
     return lines
 
@@ -158,10 +165,13 @@ def main():
     parser.add_argument("--app-egl", action="store_true")
     parser.add_argument("--qt-egl", action="store_true")
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
+    parser.add_argument("--user", help="Check or use the specified regular Linux account and its read-only home")
     args = parser.parse_args()
     if (not args.desktop and (args.window or args.app_egl)) or (
-            args.inspect and (args.qt_egl or args.foot or args.pond_sidebar)):
-        parser.error("Use --window and --app-egl with --desktop. Use panel and terminal options to check or start a desktop.")
+            args.inspect and (args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
+        parser.error("Use --window and --app-egl with --desktop. Use account, panel and terminal options to check or start a desktop.")
+    if args.user is not None and (args.user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", args.user)):
+        parser.error("Expected a non-root Linux username")
     try:
         uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
         result = inspect(uid) if args.inspect else desktop(uid, args)

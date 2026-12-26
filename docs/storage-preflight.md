@@ -91,6 +91,16 @@ write. The reader requires a clean unmount and claim release before reporting
 success. The attachment tests forcibly stop a reader on a disposable device,
 reacquire the claim and compare the backing image digest.
 
+Use `--user NAME` with either desktop mode to select an existing Linux
+account. The file service checks the local passwd record, requires a unique
+regular UID from 1000 to 60000, a nonzero primary GID up to 60000, a Bash
+login shell and a home directory at `/home/NAME`. The Linux session drops
+supplementary groups, uses that UID and GID, and checks the read-only flag
+on the opened home directory. That check also applies when home lives on a
+separate Btrfs subvolume. A rejected account stops the session. Without
+`--user` the Linux library uses UID 0. The macOS process always runs as an
+unprivileged user. Selecting a Linux account grants no additional disk access.
+
 For trusted compatible installations only, `python3 -B loader/media.py --desktop`
 repeats that check, keeps the same claim and opens an AppKit session. It uses
 fullscreen by default. `--window` and `--foot` select a window and the installed
