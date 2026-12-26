@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import os
 import shutil
 import signal
@@ -19,6 +20,7 @@ from session import (account_source, client_env, launch, media_handles, root_ima
 from volumes import digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+from access import AUTHOPEN, received
 from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
 from desktop_packages import AURORA, PROFILE, WAYLAND_SERVER, matching_profile
@@ -49,7 +51,48 @@ def check_summary(files):
             f"Unexpected command inventory or dependencies {result!r}")
 
 
+def check_handoff():
+    with tempfile.NamedTemporaryFile() as chosen, tempfile.NamedTemporaryFile() as other:
+        chosen.write(b"selected")
+        chosen.flush()
+        expected = os.fstat(chosen.fileno())
+        with open(chosen.name, "rb") as source, open(other.name, "rb") as wrong:
+            valid = source.fileno()
+            for files in ((), (wrong.fileno(),), (chosen.fileno(),), (valid, valid), (valid,)):
+                sender, channel = socket.socketpair()
+                with sender, channel:
+                    if files:
+                        socket.send_fds(sender, [b"\0"], files)
+                    else:
+                        sender.sendall(b"\0")
+                    sender.shutdown(socket.SHUT_WR)
+                    try:
+                        with received(channel, expected) as fd:
+                            if files != (valid,):
+                                raise AssertionError("Accepted an invalid read-only handoff")
+                            require(not os.get_inheritable(fd) and os.pread(fd, 8, 0) == b"selected",
+                                    "Incorrect or inheritable read-only descriptor")
+                    except ValueError:
+                        if files == (valid,):
+                            raise
+                        continue
+                    try:
+                        os.fstat(fd)
+                    except OSError as error:
+                        require(error.errno == errno.EBADF, "Unexpected descriptor error")
+                    else:
+                        raise AssertionError("Received descriptor left open")
+    print("PASS accepted one read-only file and refused missing, different, writable or extra descriptors")
+    command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--inspect", "--authorize-read"]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    require(result.returncode == 2 and not result.stdout and b"foreground macOS terminal" in result.stderr,
+            "Noninteractive read authorization accepted")
+    if sys.platform == "darwin":
+        print("macOS authopen executable available" if os.access(AUTHOPEN, os.X_OK) else "macOS authopen unavailable")
+
+
 def offline():
+    check_handoff()
     for sector in (512, 4096):
         uid = uuid4()
         valid = (uid, "disk0", "disk0s4", 2 << 40, sector, 2 << 20, 512 << 30, "ARM64 root")

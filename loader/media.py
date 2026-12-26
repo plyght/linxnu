@@ -11,6 +11,7 @@ from pathlib import Path
 from desktop_packages import matching_profile
 from elf import require
 from installed import reader
+from access import interactive, open_partition, unprivileged
 from launch import MetalUnavailable, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
 from storage import partition_id, snapshot
@@ -20,12 +21,8 @@ RELEASED = b"PASS selected child read-only, claim released\n"
 TARGETS = ("bash", "niri", "quickshell", "foot")
 
 
-def unprivileged():
-    return os.getuid() == os.geteuid() != 0 and os.getgid() == os.getegid()
-
-
 @contextlib.contextmanager
-def selected(uid):
+def selected(uid, *, authorize=False):
     require(sys.platform == "darwin" and unprivileged(), "Expected an unprivileged macOS process")
     selection = snapshot(uid)
     selection_bytes(selection)
@@ -33,8 +30,7 @@ def selected(uid):
     path = Path("/dev", selection[2])
     node = path.lstat()
     require(stat.S_ISBLK(node.st_mode), "Missing partition device")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    try:
+    with open_partition(selection, node, authorize) as fd:
         current = os.fstat(fd)
         require(stat.S_ISBLK(current.st_mode) and os.path.samestat(node, current) and
                 node.st_rdev == current.st_rdev and snapshot(uid) == selection, "Partition changed on open")
@@ -42,8 +38,6 @@ def selected(uid):
         final = path.lstat()
         require(os.path.samestat(node, final) and node.st_rdev == final.st_rdev and
                 snapshot(uid) == selection, "Partition changed during inspection")
-    finally:
-        os.close(fd)
 
 
 def summary(files):
@@ -76,8 +70,8 @@ def inspection_report(files):
     return result
 
 
-def inspect(uid):
-    with selected(uid) as (fd, selection), reader(
+def inspect(uid, *, authorize=False):
+    with selected(uid, authorize=authorize) as (fd, selection), reader(
             [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED) as files:
         result = inspection_report(files)
     return result
@@ -137,7 +131,8 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
 
 def desktop(uid, args):
     report = {}
-    with selected(uid) as (fd, selection), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+    with selected(uid, authorize=args.authorize_read) as (fd, selection), tempfile.TemporaryDirectory() as cwd, \
+            tempfile.TemporaryFile() as errors:
         try:
             with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
                               foot=args.foot, report=report, user=args.user) as root:
@@ -173,12 +168,25 @@ def report_lines(report, *, account=False):
     return lines
 
 
+def check_tools(args):
+    programs = ["media-inspect"] if args.inspect else [
+        "media-root", "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
+    if args.desktop:
+        programs.extend(["dbus-daemon", "desktop-egl" if args.app_egl else "desktop-root"])
+    for name in programs:
+        path = BUILD / name
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            raise DesktopMismatch(f"Prepare build/{name} before requesting partition access.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Read one unmounted internal Linux GPT PARTUUID from standard input")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect", action="store_true", help="Resolve dependencies without starting programs")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
     mode.add_argument("--desktop", action="store_true", help="Start a matching trusted read-only desktop")
+    parser.add_argument("--authorize-read", action="store_true",
+                        help="Ask macOS for read-only access to the selected Linux partition")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--foot", action="store_true")
     parser.add_argument("--app-egl", action="store_true")
@@ -199,14 +207,19 @@ def main():
             parser.error("Metal preflight requires an unprivileged process.")
         args.qt_egl = args.app_egl = True
     try:
+        if args.authorize_read and not interactive():
+            parser.error("--authorize-read requires a foreground macOS terminal and a regular user account.")
         with metal_buffers(args.metal_buffers):
+            check_tools(args)
+            if args.authorize_read:
+                print("Enter the Linux partition UUID. macOS may request approval for read-only access.", file=sys.stderr)
             uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
-            result = inspect(uid) if args.inspect else desktop(uid, args)
+            result = inspect(uid, authorize=args.authorize_read) if args.inspect else desktop(uid, args)
     except (DesktopMismatch, MetalUnavailable) as reason:
         print(reason, file=sys.stderr)
         return 1
     except PermissionError:
-        print("macOS denied access. Operation stopped.", file=sys.stderr)
+        print("Read access denied or unavailable. Operation stopped.", file=sys.stderr)
         return 1
     except Exception:
         print("Partition access, file verification or session failed. No results accepted.", file=sys.stderr)

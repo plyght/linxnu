@@ -60,12 +60,34 @@ block discovery.
 The separate [reader](../loader/media.py) is experimental. For a trusted,
 cleanly shut down Linux installation, `python3 -B loader/media.py --inspect`
 accepts one GPT partition UUID on standard input. It requires the
-`mac-media-inspect` build and an unprivileged macOS account that can already
-open the selected partition. It has no elevation path. It rescans the
+`mac-media-inspect` build and an unprivileged macOS account. By default
+that account must already have read access to the selected partition. It rescans the
 metadata around the open, checks the device node and passes the child
 descriptor and selection record to a private inspection process. It never
 opens the whole disk. It relies on the partition geometry reported by
 macOS and cannot independently verify the parent's two GPT copies.
+
+[Apple's storage driver](https://github.com/apple-oss-distributions/IOStorageFamily/blob/7edb88fbae296fb7c8ce2f64e115e116e566d51c/IOMediaBSDClient.cpp#L3636-L3664)
+creates device nodes with default owner `root`, group `operator` and mode
+`0640`. The driver can override those defaults. An ordinary account may
+therefore see the partition in Disk Utility and still lack read access.
+
+The optional `--authorize-read` flag requests a single read-only handle
+using the macOS [authopen command](https://keith.github.io/xcode-man-pages/authopen.1.html).
+It works only from a foreground macOS terminal as a regular user. It is
+experimental and follows [Apple's guidance for interactive tools](https://developer.apple.com/forums/thread/708765).
+The ordinary launcher never requests authorization automatically. The
+terminal asks only for the partition UUID. Use only the system dialog for
+any authentication. macOS controls whether a dialog appears.
+
+After two matching metadata scans, the tool passes the selected child path
+to `/usr/libexec/authopen -stdoutpipe`. The launcher accepts exactly one
+read-only descriptor, checks the device identity and rescans the metadata
+before the reader can use it. Cancellation, a timeout or a rejected handle
+stops the operation. The desktop runs without administrator privileges.
+The offline tests pass real temporary file descriptors over a private socket.
+They never request authorization. Whether macOS will grant access to an
+internal Linux partition on a particular machine remains unknown.
 
 The [native verifier](../macos/attached.c) checks the IOKit ancestry, Linux
 type, partition UUID, block size, offset and length. The [claim worker](../macos/lease.c)
@@ -85,7 +107,7 @@ still receive a refusal from the active session.
 The claim can coordinate cooperating clients. It cannot exclude independent
 raw writers, establish a clean shutdown or make write-back safe. Do not use
 the reader on a hibernated, damaged or concurrently used installation.
-The authorization path for internal partition I/O remains unverified. macOS [sandbox and Full Disk Access
+macOS [sandbox and Full Disk Access
 controls](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)
 are separate from metadata discovery. A successful query cannot establish TCC
 authorization or confer a raw descriptor. This check requests no security
