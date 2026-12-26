@@ -9,6 +9,8 @@ import stat
 import struct
 import subprocess
 import tempfile
+import termios
+import time
 from typing import NamedTuple
 from uuid import UUID
 
@@ -76,7 +78,7 @@ def root_env(image, selection_fd=None):
     return env
 
 
-def selection_record(image, selection):
+def selection_record(image, selection, *, direct=False):
     if not isinstance(selection, tuple) or len(selection) != 8:
         raise ValueError("Invalid Linux image selection")
     uid, parent, child, size, sector, start, length, kind = selection
@@ -84,9 +86,19 @@ def selection_record(image, selection):
             not re.fullmatch(r"disk(?:0|[1-9][0-9]*)", parent) or not isinstance(child, str) or
             not re.fullmatch(parent + r"s[1-9][0-9]*", child) or kind not in ("data", "ARM64 root") or
             not all(type(v) is int and 0 < v < 1 << 63 for v in (size, sector, start, length)) or
-            sector not in (512, 4096) or size != os.fstat(image.fileno()).st_size or
+            sector not in (512, 4096) or
             size % sector or start % sector or length % 4096 or not 128 << 20 <= length <= 2 << 40 or
             start < 2 * sector + 16384 or start + length > size - sector - 16384):
+        raise ValueError("Invalid Linux image selection")
+    info = os.fstat(image.fileno())
+    if direct:
+        if (not stat.S_ISBLK(info.st_mode) or image.fileno() < 3 or
+                fcntl.fcntl(image.fileno(), fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY or
+                uid.version != 4 or parent == "disk0" or child != parent + "s2" or kind != "data" or
+                sector != 512 or start != 2 << 20 or length not in (256 << 20, 512 << 20) or
+                size != length + (3 << 20)):
+            raise ValueError("Invalid test image parent")
+    elif size != info.st_size:
         raise ValueError("Invalid Linux image selection")
     return struct.pack("<16sQQQII", uid.bytes_le, size, start, length, sector, 1 if kind == "data" else 2)
 
@@ -105,7 +117,9 @@ class SharedRoot(NamedTuple):
 
 
 @contextlib.contextmanager
-def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None):
+def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None, direct=False):
+    if direct and (selection is None or attached_fd is None or attached_fd == image.fileno()):
+        raise ValueError("Missing test partition")
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
         channels = []
         fds = []
@@ -116,7 +130,7 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
         args = [*command, "--root-service", *map(str, fds)]
         selection_fd = None
         if selection is not None:
-            payload = selection_record(image, selection)
+            payload = selection_record(image, selection, direct=direct)
             selection_fd, writer = os.pipe()
             services.callback(os.close, selection_fd)
             with os.fdopen(writer, "wb", buffering=0) as pipe:
@@ -130,7 +144,8 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
                     not stat.S_ISBLK(os.fstat(attached_fd).st_mode) or
                     fcntl.fcntl(attached_fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
                 raise ValueError("Invalid read-only test partition")
-            env["LINXNU_SAMPLE_GPT"] = f"attached-v1:{attached_fd}:{selection_fd}"
+            mode = "direct-v1" if direct else "attached-v1"
+            env["LINXNU_SAMPLE_GPT"] = f"{mode}:{attached_fd}:{selection_fd}"
             fds.append(attached_fd)
         with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
@@ -159,6 +174,26 @@ def command_stream(command, root, cwd, errors):
             raise RuntimeError(f"Linux command process exited with status {code}")
 
 
+def finish_terminal(terminal, shell):
+    if terminal.closed or shell.poll() is not None:
+        return
+    fd = terminal.fileno()
+    try:
+        group = os.tcgetpgrp(fd)
+        if group <= 0 or group == shell.pid or os.getsid(group) != shell.pid:
+            return
+        settings = termios.tcgetattr(fd)
+        if not settings[3] & termios.ISIG or settings[6][termios.VINTR] != b"\x03":
+            return
+        os.set_blocking(fd, False)
+        os.write(fd, b"\x03")
+        end = time.monotonic() + 2
+        while shell.poll() is None and os.tcgetpgrp(fd) == group and time.monotonic() < end:
+            time.sleep(0.01)
+    except (OSError, termios.error):
+        pass
+
+
 @contextlib.contextmanager
 def command_terminal(command, root, cwd, errors):
     client, server = socket.socketpair()
@@ -178,7 +213,10 @@ def command_terminal(command, root, cwd, errors):
         with os.fdopen(files[0], "r+b", buffering=0) as terminal:
             os.set_inheritable(terminal.fileno(), False)
             client.close()
-            yield terminal, shell
+            try:
+                yield terminal, shell
+            finally:
+                finish_terminal(terminal, shell)
         code = shell.wait(timeout=20)
         if (code < 0 and code != -signal.SIGHUP) or code == 125:
             raise RuntimeError(f"Linux interactive shell exited with status {code}")
@@ -219,8 +257,11 @@ class Desktop:
             return reply["Ok"]
 
     @contextlib.contextmanager
-    def application(self, command, shell=False, channels=None):
-        if channels and (not shell or set(channels) - {"niri", "shell"}):
+    def application(self, command, shell=False, channels=None, *, bus=None):
+        if bus is not None and not shell:
+            raise ValueError("Expected a Quickshell session bus client")
+        if channels and (not shell or set(channels) - {"niri", "shell", "terminal"} or
+                         {"shell", "terminal"} <= set(channels)):
             raise ValueError("Expected private Quickshell channels")
         self.channel.sendall(b"W")
         display, allocator = endpoints(self.channel, b"W", 2)
@@ -248,8 +289,11 @@ class Desktop:
                     extra += (self.image.fileno(),)
                     env = root_env(self.image)
                 args.append("--no-color")
-            process = stack.enter_context(launch(args, pass_fds=extra, cwd=self.cwd, env=env,
-                                                 stdin=display, stdout=allocator, stderr=self.errors))
+            options = dict(pass_fds=extra, cwd=self.cwd, env=env, stdin=display,
+                           stdout=allocator, stderr=self.errors)
+            task = (bus.client(command, args[len(command):], **options) if bus is not None
+                    else launch(args, **options))
+            process = stack.enter_context(task)
             display.close()
             allocator.close()
             if shell:

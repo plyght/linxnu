@@ -19,6 +19,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c
+	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_BUS -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/bus.c threads/runtime.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/winit.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -DLINXNU_WINDOW -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/winit.c macos/keyboard.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -DLINXNU_ROOT -DLINXNU_WINIT_ROOT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/winit.c macos/root_ui.c macos/storage.c

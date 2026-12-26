@@ -7,6 +7,12 @@ ShellRoot {
         source: "CommandWindow.qml"
     }
 
+    Loader {
+        active: format.active && !!Quickshell.env("DBUS_SESSION_BUS_ADDRESS")
+        source: "Notifications.qml"
+        onLoaded: item.hour12 = Qt.binding(() => !!format.item?.checked)
+    }
+
     SystemClock {
         id: clock
         precision: SystemClock.Seconds

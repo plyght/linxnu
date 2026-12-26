@@ -62,6 +62,7 @@ build/kernel.s: build/payload.elf tools/macho.py build/probe.elf tests/hosted.py
 .PHONY: mac-check mac-display
 mac-check: | build
 	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST -fsyntax-only macos/attached.c macos/storage.c
+	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST -DLINXNU_DIRECT_TEST -fsyntax-only macos/attached.c macos/storage.c
 	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -DLINXNU_WINIT -DLINXNU_WINDOW -DWAYLAND_EGL -c macos/desktop.m -o build/desktop-window.o
@@ -395,6 +396,22 @@ mac-egl: build/egl-index.json
 	python3 -B tests/wayland_egl.py native build/egl-reference.bin build/egl-window
 
 DESKTOP_FLAGS = $(ARCH_FLAGS) -DLINXNU_DESKTOP $(THREADED_SH) macos/events.c
+BUS_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_BUS macos/bus.c
+BUS_PROGRAMS = dbus-daemon dbus-send gdbus
+BUS_BINARIES = $(addprefix build/,$(BUS_PROGRAMS))
+.PHONY: arm-bus mac-bus
+arm-bus: build/desktop-index.json desktop-packages build/ref-kernel.o
+	@set -e; for program in $(BUS_PROGRAMS); do \
+		python3 -B loader/bus.py $$program --linux > build/$$program.log; \
+		$(ARM_CC) $(BUS_FLAGS) $(ARM_KERNEL) build/$$program.s $$(tail -1 build/$$program.log) -o build/$$program; \
+	done
+	python3 -B tests/session_bus.py $(ARM_RUN) $(BUS_BINARIES)
+mac-bus: build/desktop-index.json desktop-packages build/kernel.s
+	@set -e; for program in $(BUS_PROGRAMS); do \
+		python3 -B loader/bus.py $$program; \
+		$(MAC_CC) $(BUS_FLAGS) build/kernel.s build/$$program.s -o build/$$program; \
+	done
+	python3 -B tests/session_bus.py $(BUS_BINARIES)
 MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
 WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DLINXNU_TRACE_FAULT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
 QT_FILES = -DLINXNU_QT macos/qt_files.c macos/assets.c build/qt-assets.s
@@ -525,7 +542,7 @@ mac-root-session: mac-winit-root mac-quickshell-root mac-weston-client
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/desktop_session.py --image build/desktop-roots/$$image.img metal $(POND_TEST) build/root-winit build/root-qs build/weston-client; \
 	done
-.PHONY: arm-workstation mac-workstation arm-pty mac-pty
+.PHONY: arm-workstation mac-workstation arm-pty mac-pty arm-terminal-ui mac-terminal-ui
 arm-pty: arm-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/interactive.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
@@ -534,19 +551,29 @@ mac-pty: mac-desktop-root
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/interactive.py build/desktop-roots/$$image.img build/desktop-root; \
 	done
-arm-workstation: arm-root-session arm-desktop-root
+arm-terminal-ui: arm-workstation arm-pty
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_terminal.py build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root
+mac-terminal-ui: mac-workstation mac-pty
+	python3 -B tests/desktop_terminal.py build/desktop-roots/ext4.img build/root-winit build/root-qs build/desktop-root
+arm-workstation: arm-root-session arm-desktop-root arm-bus
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
 		python3 -B tests/selection.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
-mac-workstation: mac-root-session mac-desktop-root
+mac-workstation: mac-root-session mac-desktop-root mac-bus
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img build/desktop-root; \
 		python3 -B tests/selection.py build/desktop-roots/$$image.img build/desktop-root; \
 		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
 	python3 -B tests/launcher.py
+.PHONY: arm-notifications mac-notifications
+NOTIFICATION_APPS = build/root-winit build/root-qs
+arm-notifications: arm-workstation
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/notifications.py build/desktop-roots/ext4.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon build/gdbus
+mac-notifications: mac-workstation
+	python3 -B tests/notifications.py build/desktop-roots/ext4.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon build/gdbus
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \
@@ -598,10 +625,13 @@ mac-claims: claims-offline
 	$(MAC_CC) -Wstrict-prototypes -Wformat=2 -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST macos/claims.c macos/attached.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/attached-claims
 	python3 -B tests/claims.py --run
 
-.PHONY: mac-attached
+.PHONY: mac-attached mac-direct
 mac-attached: mac-desktop-root
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST macos/attached.c build/desktop-root.s build/root.s -framework CoreFoundation -framework IOKit -o build/attached-root
 	python3 -B tests/attached.py --run
+mac-direct: mac-desktop-root
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST -DLINXNU_DIRECT_TEST macos/attached.c build/desktop-root.s build/root.s -framework CoreFoundation -framework IOKit -o build/direct-root
+	python3 -B tests/attached.py --direct
 
 .PHONY: arm-persistence mac-persistence
 arm-persistence: arm-desktop-root build/ref-persistence.o

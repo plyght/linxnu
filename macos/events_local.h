@@ -3,6 +3,7 @@ enum { NODE_COUNT = 32, BACKLOG = 16, UNIX_PATH = 108 };
 struct queued_client {
     int handle;
     word client;
+    int pid;
 };
 
 struct node {
@@ -24,8 +25,9 @@ static pthread_cond_t local_change = PTHREAD_COND_INITIALIZER;
 static int online;
 static word incarnation;
 
-#ifdef LINXNU_QT
-static int streams[STREAM_COUNT] = {-1, -1};
+#if defined(LINXNU_QT) || defined(LINXNU_BUS)
+static int streams[STREAM_COUNT] = {-1, -1, -1};
+static int daemon_pid;
 
 int desktop_import(enum desktop_stream stream, int fd) {
     if ((unsigned)stream >= STREAM_COUNT || fd < 3) return 0;
@@ -38,6 +40,12 @@ int desktop_import(enum desktop_stream stream, int fd) {
     return ok;
 }
 
+int desktop_bus_import(int fd, int pid) {
+    if (pid < 1 || !desktop_import(STREAM_BUS, fd)) return 0;
+    daemon_pid = pid;
+    return 1;
+}
+
 static long imported_peer(struct object *o, enum desktop_stream stream, const char *path) {
     pthread_mutex_lock(&local_lock);
     int fd = streams[stream];
@@ -46,6 +54,7 @@ static long imported_peer(struct object *o, enum desktop_stream stream, const ch
     if (fd < 0) return -2;
     o->handle = fd;
     o->kind = PEER;
+    if (stream == STREAM_BUS) o->peer_pid = daemon_pid;
     memcpy(o->peer, path, strlen(path) + 1);
     refresh(o, IN | OUT | HUP);
     return 0;
@@ -77,7 +86,7 @@ static void listeners_start(void) {
 static void listeners_stop(void) {
     pthread_mutex_lock(&local_lock);
     online = 0;
-#ifdef LINXNU_QT
+#if defined(LINXNU_QT) || defined(LINXNU_BUS)
     for (int i = 0; i < STREAM_COUNT; ++i) {
         if (streams[i] >= 0) close(streams[i]);
         streams[i] = -1;
@@ -119,6 +128,9 @@ static enum desktop_endpoint classify(const char *path, int *lock_file) {
     *lock_file = 0;
     if (strncmp(path, "/tmp/", 5)) return 0;
     const char *cursor = path + 5;
+#ifdef LINXNU_BUS
+    if (!strcmp(cursor, "linxnu-bus")) return DESKTOP_BUS;
+#endif
 #ifdef LINXNU_QT
     const char directory[] = "quickshell/by-id/";
     if (!strncmp(cursor, directory, sizeof directory - 1)) {
@@ -271,6 +283,30 @@ static long file_lock(const word *r, int fd, struct object *o) {
     }
 }
 
+static int queue_peer(struct node *n, int handle, word client, int pid) {
+    if (!n || !n->limit || n->count >= n->limit) return 0;
+    unsigned char byte = 1;
+    ssize_t written;
+    do written = write(n->writer, &byte, 1); while (written < 0 && errno == EINTR);
+    if (written != 1) return 0;
+    n->queued[n->count++] = (struct queued_client){handle, client, pid};
+    return 1;
+}
+
+#ifdef LINXNU_BUS
+int desktop_bus_accept(int fd, int pid) {
+    if (fd < 3 || pid < 1 || configure(fd)) return 0;
+#ifdef SO_NOSIGPIPE
+    int on = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on)) return 0;
+#endif
+    pthread_mutex_lock(&local_lock);
+    int ok = online && queue_peer(find_node("/tmp/linxnu-bus"), fd, 0, pid);
+    pthread_mutex_unlock(&local_lock);
+    return ok;
+}
+#endif
+
 static int queue_client(struct node *n, int host) {
     if (!n->limit) return -111;
     if (n->count >= n->limit) return -11;
@@ -288,15 +324,11 @@ static int queue_client(struct node *n, int host) {
         close_pair(pair);
         return -24;
     }
-    unsigned char byte = 1;
-    ssize_t written;
-    do written = write(n->writer, &byte, 1); while (written < 0 && errno == EINTR);
-    if (written != 1) {
+    if (!queue_peer(n, pair[1], client, 0)) {
         if (client) forget_peer(pair[0]);
         close_pair(pair);
         return -5;
     }
-    n->queued[n->count++] = (struct queued_client){pair[1], client};
     return pair[0];
 }
 
@@ -387,6 +419,9 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
     if (name.family != 1) return -97;
     int lock_file, bind_name = r[8] == 200;
     if (!memchr(name.path, 0, sizeof name.path)) return -36;
+#if defined(LINXNU_QT) || defined(LINXNU_BUS)
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return imported_peer(o, STREAM_BUS, name.path);
+#endif
 #ifdef LINXNU_QT
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-niri")) return imported_peer(o, STREAM_NIRI, name.path);
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-shell")) return imported_peer(o, STREAM_SHELL, name.path);
@@ -494,6 +529,7 @@ static long accept_local(const word *r, thread_range valid, int fd, struct objec
             struct object *peer = lookup(accepted);
             memcpy(peer->address, o->address, sizeof peer->address);
             peer->client = q.client;
+            peer->peer_pid = q.pid;
             peer->passcred = o->passcred;
             long rc = r[1] ? address_output(valid, r[1], r[2], "", 1) : 0;
             if (rc || consumed != 1) {
@@ -536,7 +572,7 @@ static long socket_options(const word *r, thread_range valid, struct object *o) 
     case 16: answer[0] = o->passcred; break;
     case 17:
         if (o->kind != PEER && o->kind != DISPLAY) return -107;
-        answer[0] = getpid();
+        answer[0] = o->peer_pid ? o->peer_pid : getpid();
         length = 12;
         break;
     case 30: answer[0] = o->kind == LISTENER; break;

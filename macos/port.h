@@ -16,7 +16,10 @@ struct volume_selection {
     unsigned long parent, start, length;
     unsigned int sector, kind;
 };
-#ifdef LINXNU_ATTACHED_TEST
+#ifdef LINXNU_DIRECT_TEST
+unsigned long linxnu_pair(int, int, const struct volume_selection *, unsigned long *);
+int linxnu_pair_live(int, int, const struct volume_selection *);
+#elif defined(LINXNU_ATTACHED_TEST)
 unsigned long linxnu_attachment(int, const struct volume_selection *);
 #endif
 #endif

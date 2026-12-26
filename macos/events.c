@@ -37,7 +37,7 @@ struct object {
     int refs, flags, handle, semaphore, monotonic, cursor;
     uint64_t value, deadline, interval, mask;
     word size, identity, client;
-    int seals, readonly, maps, passcred, locked, imported, temporary;
+    int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid;
     struct node *node;
     char address[108], peer[108];
 };
@@ -623,6 +623,15 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
         if (slots[fd - FIRST].generation != token) return -9;
         if (!valid(r[1], maximum * sizeof(struct event), 1)) return -14;
         signal_pending();
+#ifdef LINXNU_BUS
+        if (pending & (1ul << 14)) {
+            long status = bus_interrupt();
+            if (status != -11) {
+                pending &= ~(1ul << 14);
+                return status;
+            }
+        }
+#endif
         struct survey s = {.until = until};
         int count = 0, origin = o->cursor;
         for (int i = 0; i < WATCHES && count < maximum; ++i) {

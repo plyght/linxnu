@@ -8,17 +8,25 @@
 #include "../core/host.h"
 #include "session.h"
 #endif
-#if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
+#if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT) || defined(LINXNU_BUS)
 #include "channel.h"
 #endif
 #ifdef LINXNU_DESKTOP
 #include "events.h"
 static syscall_fn ram_call;
+#ifdef LINXNU_BUS
+#include "../core/host.h"
+static int bus_control = -1;
+#endif
+#if defined(LINXNU_BUS) || defined(LINXNU_QT)
+static int bus_fd = -1, bus_pid;
+#endif
 #ifdef LINXNU_QT
 #include "channel.h"
 #include "qt_files.h"
 static int qt_control = -1;
-static int qt_streams[STREAM_COUNT] = {-1, -1};
+static int qt_terminal;
+static int qt_streams[STREAM_COUNT] = {-1, -1, -1};
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
 #include "disposition.h"
@@ -289,6 +297,27 @@ long ash_syscall(const word *r) {
 #ifdef GLIBC
     long result;
     if (glibc_call(r, &result)) return result;
+#ifdef LINXNU_BUS
+    if (bus_control >= 0 && r[8] == 134 && r[0] == 15) return bus_action(r, valid);
+    if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~(word)(3 | 02000000))) {
+        const char *paths[] = {"/dev/null", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf"};
+        for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+            if (!glibc_path(r[1], paths[i])) continue;
+            if (i && (r[2] & 3)) return -13;
+            word request[9] = {(word)paths[i], r[2], [8] = STREAM_OPEN};
+            return dispatch(request, NULL, NULL, NULL);
+        }
+    }
+    if (r[8] == 169 && !r[1]) {
+        if (!r[0]) return 0;
+        if (!valid(r[0], 16, 1)) return -14;
+        struct timespec ts;
+        if (clock_gettime(CLOCK_REALTIME, &ts)) return -5;
+        long fields[2] = {ts.tv_sec, ts.tv_nsec / 1000};
+        memcpy((void *)r[0], fields, sizeof fields);
+        return 0;
+    }
+#endif
 #ifdef LINXNU_DESKTOP
     if (desktop_events_call(r, valid, &result)) {
 #ifdef LINXNU_QT
@@ -431,6 +460,9 @@ static const char *ram_file;
 
 static int supply_file(syscall_fn call) {
     ram_call = call;
+#ifdef LINXNU_BUS
+    if (bus_files(call)) return -1;
+#endif
     const char *dirs[] = {"/usr", "/usr/bin", "/usr/lib", "/tmp"};
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
         long args[6] = {-100, (long)dirs[i], 0755};
@@ -508,6 +540,18 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #ifdef LINXNU_THREADS
 #ifdef LINXNU_DESKTOP
     if (!desktop_events_start()) return 1;
+#if defined(LINXNU_BUS) || defined(LINXNU_QT)
+    if (bus_fd >= 0 && !desktop_bus_import(bus_fd, bus_pid)) {
+        desktop_events_reset();
+        return 1;
+    }
+#endif
+#ifdef LINXNU_BUS
+    if (bus_control >= 0 && !bus_start(bus_control)) {
+        desktop_events_reset();
+        return 1;
+    }
+#endif
 #ifdef LINXNU_QT
     for (int i = 0; i < STREAM_COUNT; ++i) {
         if (qt_streams[i] >= 0 && !desktop_import(i, qt_streams[i])) {
@@ -537,6 +581,9 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
     exit_status = (int)(thread_run(sp, valid, ash_syscall, 0, NULL) & 255);
 #ifdef LINXNU_DESKTOP
+#ifdef LINXNU_BUS
+    if (bus_control >= 0) bus_stop();
+#endif
 #ifdef LINXNU_DISPLAY_FIXTURE
     if (test_display && !stop_server() && !exit_status) exit_status = 126;
     if (test_listener && !stop_client() && !exit_status) exit_status = 126;
@@ -607,15 +654,35 @@ int main(int argc, char **argv) {
 #endif
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
-#ifdef LINXNU_QT
-    if (argc >= 2 && !strcmp(argv[1], "--ipc-fd")) {
-        if (argc < 3 || (qt_control = desktop_channel(argv[2])) < 0) return 64;
+#if defined(LINXNU_BUS) || defined(LINXNU_QT)
+    if (argc >= 2 && !strcmp(argv[1], "--bus-fd")) {
+        if (argc < 4 || (bus_fd = desktop_channel(argv[2])) < 0 ||
+            !*argv[3] || argv[3][strspn(argv[3], "0123456789")]) return 64;
+        long pid = strtol(argv[3], NULL, 10);
+        if (pid <= 0 || pid > INT_MAX) return 64;
+        bus_pid = (int)pid;
+        argc -= 3;
+        argv += 3;
+    }
+#endif
+#ifdef LINXNU_BUS
+    if (argc >= 2 && !strcmp(argv[1], "--bus-control")) {
+        if (argc < 3 || bus_fd >= 0 || (bus_control = desktop_channel(argv[2])) < 0) return 64;
         argc -= 2;
         argv += 2;
-        while (argc >= 2 && (!strcmp(argv[1], "--niri-fd") || !strcmp(argv[1], "--shell-fd"))) {
+    }
+#endif
+#ifdef LINXNU_QT
+    if (argc >= 2 && !strcmp(argv[1], "--ipc-fd")) {
+        if (argc < 3 || (qt_control = desktop_channel(argv[2])) < 0 || qt_control == bus_fd) return 64;
+        argc -= 2;
+        argv += 2;
+        while (argc >= 2 && (!strcmp(argv[1], "--niri-fd") || !strcmp(argv[1], "--shell-fd") ||
+                             !strcmp(argv[1], "--terminal-fd"))) {
+            if (!strcmp(argv[1], "--terminal-fd")) qt_terminal = 1;
             int i = !strcmp(argv[1], "--niri-fd") ? STREAM_NIRI : STREAM_SHELL;
             int fd = argc < 3 ? -1 : desktop_channel(argv[2]);
-            if (fd < 0 || fd == qt_control || qt_streams[i] >= 0) return 64;
+            if (fd < 0 || fd == qt_control || fd == bus_fd || qt_streams[i] >= 0) return 64;
             for (int j = 0; j < STREAM_COUNT; ++j) if (qt_streams[j] == fd) return 64;
             qt_streams[i] = fd;
             argc -= 2;
@@ -651,7 +718,7 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_WINIT_ROOT
         if (controller < 0 || root_fd == controller) return 64;
 #else
-        if (qt_control < 0 || root_fd == qt_control) return 64;
+        if (qt_control < 0 || root_fd == qt_control || root_fd == bus_fd) return 64;
         for (int i = 0; i < STREAM_COUNT; ++i) if (root_fd == qt_streams[i]) return 64;
 #endif
         if (root_client_start(root_fd)) return 64;
@@ -703,7 +770,7 @@ int main(int argc, char **argv) {
         if (argc == 2 && !strcmp(argv[1], "--command-stream")) session_mode = SESSION_STREAM;
         else session_mode = argc == 2 || isatty(STDIN_FILENO) ? SESSION_CONSOLE : SESSION_SCRIPT;
     }
-#ifdef LINXNU_PERSISTENCE
+#if defined(LINXNU_PERSISTENCE) || defined(LINXNU_DIRECT_TEST)
     if (!service_channels) return 64;
 #endif
 #ifdef LINXNU_NIRI_ROOT

@@ -90,15 +90,59 @@ static int matches(CFDictionaryRef part, CFDictionaryRef disk, dev_t device,
            number(part, CFSTR("Base"), target->start) && number(part, CFSTR("Size"), target->length);
 }
 
-unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
-    struct stat st, node;
+static int block_node(int fd, char *path, struct stat *st) {
+    struct stat node;
     int flags = fcntl(fd, F_GETFL);
+    return geteuid() && flags >= 0 && (flags & (O_ACCMODE | O_APPEND | O_EVTONLY)) == O_RDONLY &&
+           !fstat(fd, st) && S_ISBLK(st->st_mode) && !fcntl(fd, F_GETPATH, path) &&
+           !strncmp(path, "/dev/disk", 9) && path[9] != '0' &&
+           !lstat(path, &node) && S_ISBLK(node.st_mode) && node.st_rdev == st->st_rdev &&
+           node.st_ino == st->st_ino && node.st_dev == st->st_dev;
+}
+
+static int geometry(int fd, unsigned int sector, unsigned long length) {
+    uint64_t blocks = 0;
+    uint32_t size = 0, writable = 1;
+    return sector && !(length % sector) && !ioctl(fd, DKIOCGETBLOCKSIZE, &size) && size == sector &&
+           !ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) && blocks == length / size &&
+           !ioctl(fd, DKIOCISWRITABLE, &writable) && !writable;
+}
+
+#ifdef LINXNU_DIRECT_TEST
+int linxnu_pair_live(int whole, int slice, const struct volume_selection *target) {
+    char path[MAXPATHLEN];
+    return !fcntl(whole, F_GETPATH, path) && !strncmp(path, "/dev/disk", 9) &&
+           path[9] >= '1' && path[9] <= '9' && !path[9 + strspn(path + 9, "0123456789")] &&
+           unmounted(path + 5) && geometry(whole, target->sector, target->parent) &&
+           geometry(slice, target->sector, target->length);
+}
+
+static int same_parent(int fd, const char *name, io_registry_entry_t disk, CFDictionaryRef props,
+                       unsigned long *saved) {
+    char path[MAXPATHLEN];
+    struct stat st;
+    if (!block_node(fd, path, &st) || strcmp(path + 5, name) ||
+        !number(props, CFSTR("BSD Major"), major(st.st_rdev)) ||
+        !number(props, CFSTR("BSD Minor"), minor(st.st_rdev))) return 0;
+    CFMutableDictionaryRef match = IOBSDNameMatching(kIOMainPortDefault, 0, name);
+    if (!match) return 0;
+    io_service_t parent = IOServiceGetMatchingService(kIOMainPortDefault, match);
+    if (!parent) return 0;
+    uint64_t serial = 0;
+    int ok = IOObjectIsEqualTo(parent, disk) && !IORegistryEntryGetRegistryEntryID(parent, &serial) &&
+             serial && (!*saved || *saved == serial);
+    if (ok) *saved = (unsigned long)serial;
+    IOObjectRelease(parent);
+    return ok;
+}
+
+unsigned long linxnu_pair(int whole_fd, int fd, const struct volume_selection *target, unsigned long *saved) {
+#else
+unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
+#endif
+    struct stat st;
     char path[MAXPATHLEN], parent[32];
-    if (!geteuid() || flags < 0 || (flags & (O_ACCMODE | O_APPEND | O_EVTONLY)) != O_RDONLY ||
-        fstat(fd, &st) || !S_ISBLK(st.st_mode) || fcntl(fd, F_GETPATH, path) ||
-        strncmp(path, "/dev/disk", 9) || path[9] == '0' ||
-        lstat(path, &node) || !S_ISBLK(node.st_mode) || node.st_rdev != st.st_rdev ||
-        node.st_ino != st.st_ino || node.st_dev != st.st_dev) return 0;
+    if (!block_node(fd, path, &st)) return 0;
     const char *name = path + 5;
     size_t n = 4 + strspn(name + 4, "0123456789");
     if (n == 4 || n >= sizeof parent || name[n] != 's' || name[n + 1] < '1' || name[n + 1] > '9' ||
@@ -111,8 +155,7 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
     if (!part) return 0;
     io_registry_entry_t scheme = IO_OBJECT_NULL, disk = IO_OBJECT_NULL;
     CFMutableDictionaryRef child = NULL, whole = NULL;
-    uint64_t blocks = 0, serial = 0;
-    uint32_t sector = 0, writable = 1;
+    uint64_t serial = 0;
     int ok = attachment_check(IOObjectConformsTo(part, "IOMedia") &&
                    !IORegistryEntryGetParentEntry(part, kIOServicePlane, &scheme) &&
                    IOObjectConformsTo(scheme, "IOGUIDPartitionScheme") &&
@@ -122,10 +165,13 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
                    !IORegistryEntryCreateCFProperties(disk, &whole, NULL, 0) && whole &&
                    matches(child, whole, st.st_rdev, name, parent, target), "metadata") &&
              attachment_check(unmounted(parent), "mounts") &&
-             attachment_check(!ioctl(fd, DKIOCGETBLOCKSIZE, &sector) && sector && sector == target->sector &&
-                   !ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) && blocks == target->length / sector &&
-                   !ioctl(fd, DKIOCISWRITABLE, &writable) && !writable, "geometry") &&
+             attachment_check(geometry(fd, target->sector, target->length), "geometry") &&
              attachment_check(!IORegistryEntryGetRegistryEntryID(part, &serial), "identity");
+#ifdef LINXNU_DIRECT_TEST
+    if (ok) ok = attachment_check(!strcmp(name + n, "s2") && whole_fd != fd &&
+                    same_parent(whole_fd, parent, disk, whole, saved) && serial != *saved &&
+                    geometry(whole_fd, target->sector, target->parent), "parent");
+#endif
     if (whole) CFRelease(whole);
     if (child) CFRelease(child);
     if (disk) IOObjectRelease(disk);

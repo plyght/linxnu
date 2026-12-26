@@ -1,4 +1,5 @@
 #ifdef LINXNU_QT
+#include <stdio.h>
 #include "../core/host.h"
 #include "../wayland/pool.h"
 #include "../wayland/server.h"
@@ -625,11 +626,17 @@ static int backing_change(const word *r, long *result) {
     return 0;
 }
 
-static long outgoing(const struct linux_message *header, struct rights *rights) {
+static long outgoing(const struct linux_message *header, struct rights *rights, int credentials) {
     if (!header->bytes) return 0;
     struct linux_ancillary c;
     if (header->bytes < sizeof c + 4 || header->bytes > sizeof c + MAX_RIGHTS * 4) return -22;
     memcpy(&c, (void *)header->control, sizeof c);
+    if (credentials && c.level == 1 && c.type == 2) {
+        if (c.length != sizeof c + 12 || (header->bytes != c.length && header->bytes != 32)) return -22;
+        int id[3];
+        memcpy(id, (void *)(header->control + sizeof c), sizeof id);
+        return id[0] == getpid() && !id[1] && !id[2] ? 0 : -1;
+    }
     if (c.level != 1 || c.type != 1 || c.length < sizeof c + 4 || c.length > header->bytes ||
         c.length % 4 || (header->bytes != c.length &&
                          header->bytes != ((c.length + 7) & ~7ul))) return -22;
@@ -728,6 +735,10 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
     ssize_t bytes = recvmsg(o->handle, msg, options);
     if (bytes < 0) return failure(errno);
     header->flags = (msg->msg_flags & MSG_CTRUNC) ? 8 : 0;
+#ifdef LINXNU_QT
+    if (o->kind == DISPLAY && header->flags)
+        fputs("Wayland keymap control data truncated\n", stderr);
+#endif
     int descriptors[MAX_RIGHTS], count = 0;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg, c)) {
         if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
@@ -753,6 +764,11 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
                 !fcntl(host, F_SETFD, FD_CLOEXEC))
                 guest = backing_install(host, (flags & 0x40000000) ? CE : 0, !o->client,
                                         o->client ? 7 : 15);
+#ifdef LINXNU_QT
+            if (o->kind == DISPLAY)
+                fputs(!allowed ? "Wayland keymap identity rejected\n" :
+                      guest < 0 ? "Wayland keymap import failed\n" : "Wayland keymap accepted\n", stderr);
+#endif
             if (guest < 0) {
                 close(host);
                 header->flags |= 8;
@@ -769,6 +785,18 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
         memset((void *)header->control, 0, header->bytes);
         memcpy((void *)header->control, &answer, sizeof answer);
         memcpy((void *)(header->control + 16), descriptors, count * 4);
+    } else if (bytes && o->peer_pid && o->passcred) {
+        struct linux_ancillary answer = {28, 1, 2};
+        int id[3] = {o->peer_pid};
+        if (header->bytes >= 28) {
+            if (header->bytes > 32) header->bytes = 32;
+            memset((void *)header->control, 0, header->bytes);
+            memcpy((void *)header->control, &answer, sizeof answer);
+            memcpy((void *)(header->control + sizeof answer), id, sizeof id);
+        } else {
+            header->flags |= 8;
+            header->bytes = 0;
+        }
     } else header->bytes = 0;
     header->name_length = 0;
     return bytes;
@@ -789,7 +817,7 @@ static long message_call(const word *r, thread_range valid, int fd, struct objec
     if (!req.total || req.total > (1 << 20)) return -22;
     struct rights rights = {0};
     if (!receive) {
-        rc = outgoing(&header, &rights);
+        rc = outgoing(&header, &rights, o->peer_pid);
         if (rc) return rc;
     }
     word token = slots[fd - FIRST].generation;

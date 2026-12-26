@@ -45,6 +45,8 @@ struct thread {
     struct frame frame;
     pthread_t pthread;
     int finished;
+    int interrupt;
+    word handler;
 };
 
 _Static_assert(offsetof(struct thread, shadow) == 8 && offsetof(struct thread, host_sp) == 16,
@@ -74,6 +76,14 @@ extern long enter_thread(struct thread *, word, const struct frame *) __asm__("_
 long thread_service(struct frame *) __asm__("_thread_service");
 
 #ifdef LINXNU_THREADS
+long thread_interrupt_handler(int number, word handler) {
+    if (!self || number < 1 || number > 64 || handler <= 1 || (handler & 3)) return -22;
+    if (self->sigmask & (1ul << (number - 1))) return -11;
+    self->interrupt = number;
+    self->handler = handler;
+    return -4;
+}
+
 struct poll_wait {
     struct poll_wait *next;
     struct pollfd *fds;
@@ -499,10 +509,20 @@ long thread_service(struct frame *frame) {
     if (exiting) {
         r[8] = 93;
         rc = group_status;
-    } else if (r[8] == 133 && rc > 1) {
+    } else if ((r[8] == 133 && rc > 1) || self->interrupt) {
         word copy = frame->sp - sizeof(struct delivery);
         if (frame->sp < sizeof(struct delivery) || !valid(copy, sizeof(struct delivery), 1)) rc = -14;
-        else *(struct delivery *)copy = (struct delivery){*frame, self->tls, self->shadow};
+        else {
+            struct delivery *delivery = (void *)copy;
+            *delivery = (struct delivery){*frame, self->tls, self->shadow};
+            delivery->saved.x[0] = self->interrupt ? (word)self->interrupt : 17;
+            if (self->interrupt) {
+                r[8] = 133;
+                rc = (long)self->handler;
+            }
+        }
+        self->interrupt = 0;
+        self->handler = 0;
     }
     pthread_mutex_unlock(&lock);
     return rc;

@@ -418,17 +418,29 @@ jobs:
           name: root-data
           path: build
       - run: python3 -B loader/pond.py --fetch
-      - name: Run Arch Niri, Quickshell and Weston on Apple silicon using ANGLE Metal
+      - name: Prepare the shared root and installed Arch executables on Apple silicon
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-desktop-session mac-workstation POND_SOURCE=build/pond
+          make mac-desktop-root POND_SOURCE=build/pond
+      - name: Run Arch Niri, Quickshell and Weston using ANGLE Metal
+        if: runner.os == 'macOS' && !cancelled()
+        run: make mac-desktop-session POND_SOURCE=build/pond
+      - name: Verify repeated keyboard setup across Quickshell restarts
+        if: runner.os == 'macOS' && !cancelled()
+        run: python3 -B tests/keymap.py build/winit build/qs-client
+      - name: Launch a private D-Bus and the shared desktop on Apple silicon
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-desktop-root -o desktop-root-files mac-workstation POND_SOURCE=build/pond
       - name: Retest saved documents in a new read-only Mac session
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-persistence POND_SOURCE=build/pond
       - name: Verify private Bash terminal and foreground interrupts
         if: runner.os == 'macOS' && !cancelled()
-        run: make -o mac-desktop-root mac-pty
+        run: make -o mac-desktop-root -o mac-workstation mac-terminal-ui POND_SOURCE=build/pond
+      - name: Check D-Bus notifications on the shared Linux desktop
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-workstation mac-notifications POND_SOURCE=build/pond
       - name: Prepare installed commands on Apple silicon and check both filesystems
         if: runner.os == 'macOS' && !cancelled()
         run: |
@@ -441,12 +453,16 @@ jobs:
       - name: Read a partition of a read-only hdiutil attachment
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-attached POND_SOURCE=build/pond
+      - name: Read the GPT and filesystem only from the two verified test devices
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-desktop-root mac-direct POND_SOURCE=build/pond
       - name: Run the hosted desktop session on ARM Linux using Mesa
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
           sudo apt-get update && sudo apt-get install -y gcc binutils llvm libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg e2fsprogs btrfs-progs
-          make -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-workstation arm-egl-session arm-pty arm-persistence arm-installed CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          make -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-egl-session arm-terminal-ui arm-persistence arm-installed CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/keymap.py build/winit build/qs-client
           python3 -B tests/llvm_annotations.py
           python3 -B tests/installed.py build/ref-inspect build/ref-installed
   desktop:

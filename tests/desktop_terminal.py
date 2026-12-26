@@ -1,0 +1,103 @@
+import json
+import os
+import sys
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+from desktop_commands import KEYS, captures, dismiss, locked, output_rows, send_input, type_line
+from pty_bridge import Screen, terminal_socket
+from session import command_terminal, desktop, root_image, shared_root
+from volumes import digest
+from winit import require
+
+
+def check_screen():
+    display = Screen()
+    text = json.loads(display.update(b"test\b \bX\r\nabc\r1\x1b[K\n\x1b[31mplain\x1b[0m"))
+    require(text == [["tesX", "1"], "plain", 5], "Terminal cursor and formatting")
+    display.update(b"\r\n\xc3")
+    require(json.loads(display.update(b"\xa9")) == [[], "é", 1], "Split UTF-8 character")
+    require(len(json.loads(display.update(b"\n" * 600))[0]) == 512, "Unbounded terminal update")
+
+
+def press(seat, *codes):
+    send_input(seat, [(1, key, state) for key in codes for state in (1, 0)])
+
+
+def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
+    with shared_root(bash, image, cwd, errors) as root, desktop(
+            compositor, cwd, None, frames, errors, root=root) as (session, niri):
+        stream = captures(frames, niri)
+        dismiss(session, stream, next(stream))
+        with command_terminal(bash, root, cwd, errors) as (terminal, shell), terminal_socket(
+                terminal) as client, session.connection() as ipc:
+            fd = terminal.fileno()
+            channels = {"niri": ipc, "terminal": client}
+            with session.application(panel, shell=True, channels=channels) as qs:
+                client.close()
+                ipc.close()
+
+                def wait(description, ready):
+                    deadline = time.monotonic() + 50
+                    for frame in stream:
+                        rows = output_rows(frame)
+                        require(time.monotonic() < deadline and shell.poll() is None and qs.poll() is None,
+                                f"Missing {description}, saw {len(rows)} rows")
+                        if ready(rows):
+                            print(f"PASS {description}", flush=True)
+                            return rows
+
+                wait("interactive Bash prompt", lambda rows: len(rows) == 1 and 5 <= len(rows[0]) <= 24
+                     and os.tcgetpgrp(fd) == shell.pid)
+                window, = session.request("Windows")["Windows"]
+                require(window["title"] == "Bash" and window["is_focused"], "Interactive Bash lacks focus")
+                locked(path)
+                press(session.seat, *(KEYS[c] for c in "echo 2"), 105, KEYS["4"], 106, 28)
+                first = wait("Readline cursor edit", lambda rows: len(rows) == 3)
+                value = first[1]
+                press(session.seat, 103, 28)
+                wait("Readline history", lambda rows: len(rows) == 5 and rows[:2] == rows[2:4])
+                type_line(session.seat, "read -p Ask answer; echo $answer")
+                wait("read input mode", lambda rows: len(rows) >= 6 and termios.tcgetattr(fd)[3] & termios.ICANON)
+                type_line(session.seat, "42")
+                wait("read result", lambda rows: len(rows) == 8 and rows[6] == value)
+                type_line(session.seat, "tee")
+                wait("foreground Linux command", lambda rows: os.tcgetpgrp(fd) != shell.pid)
+                foreground = os.tcgetpgrp(fd)
+                require(foreground > 0 and os.getsid(foreground) == shell.pid, "Foreign foreground group")
+                type_line(session.seat, "42")
+                wait("TTY echo and Linux tee output", lambda rows: len(rows) == 10 and rows[-2:] == [value, value])
+                send_input(session.seat, ((1, 29, 1), (1, 46, 1), (1, 46, 0), (1, 29, 0)))
+                wait("Ctrl-C returned to Bash", lambda rows: len(rows) >= 11 and os.tcgetpgrp(fd) == shell.pid)
+                type_line(session.seat, "echo $?; echo 130; seq 42 42")
+                wait("status 130 and next command", lambda rows: len(rows) >= 15 and
+                     rows[-4] == rows[-3] != value and rows[-2] == value)
+                type_line(session.seat, "exit 0")
+                require(shell.wait(timeout=30) == 0, "Interactive shell failed to exit")
+                require(niri.poll() is None and qs.poll() is None, "Shell exit stopped the desktop")
+        require(session.request("Windows") == {"Windows": []}, "Bash window survived Quickshell")
+        locked(path)
+
+
+def run(path, *args):
+    require(len(args) >= 3, "Expected Niri, Quickshell and Bash executables")
+    commands = [[*args[:-3], Path(binary).resolve()] for binary in args[-3:]]
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
+        with root_image(path) as image:
+            before = digest(path)
+            try:
+                exercise(cwd, frames, errors, path, image, *commands)
+            finally:
+                errors.seek(0)
+                log = errors.read(16384)
+                sys.stderr.buffer.write(log)
+        require(not os.listdir(cwd) and before == digest(path), "Terminal changed the root or host")
+        require(log.count(b" unmounted, ") == 1 and b"WARN scene" not in log, "Desktop shutdown failed")
+    print("PASS interactive desktop terminal, one clean Linux unmount")
+
+
+if __name__ == "__main__":
+    check_screen()
+    run(Path(sys.argv[1]), *sys.argv[2:])

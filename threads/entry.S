@@ -98,7 +98,7 @@ _ash_service:
     ldr x10,[sp,#264]
     sub x10,x10,#800
     mov sp,x10
-    mov x0,#17
+    ldr x0,[sp]
     blr x9
     bl _thread_resolve
     ldr x9,[sp,#784]

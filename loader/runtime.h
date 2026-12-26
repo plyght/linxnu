@@ -107,6 +107,9 @@ static int active_range(word p, word n, int write_access) {
 #else
 static word *glibc_stack(unsigned char *top) {
     const char *env[] = {"HOME=/", "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C",
+#if defined(LINXNU_BUS) || defined(LINXNU_QT)
+        bus_fd >= 0 ? "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus" : NULL,
+#endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
         "XDG_RUNTIME_DIR=/tmp", "XDG_CACHE_HOME=/tmp", "XDG_SESSION_TYPE=wayland",
         "WAYLAND_DISPLAY=linxnu-private", "WAYLAND_SOCKET=64", "XKB_CONFIG_ROOT=/usr/share/X11/xkb",
@@ -116,6 +119,7 @@ static word *glibc_stack(unsigned char *top) {
         "LC_CTYPE=C.utf8",
         qt_streams[STREAM_NIRI] >= 0 ? "NIRI_SOCKET=/tmp/linxnu-niri" : NULL,
         qt_streams[STREAM_SHELL] >= 0 ? "LINXNU_SHELL=/tmp/linxnu-shell" : NULL,
+        qt_terminal ? "LINXNU_TERMINAL=1" : NULL,
 #ifdef LINXNU_POND
         "LINXNU_POND=1", "QML_IMPORT_PATH=/usr/lib/qt6/qml",
 #endif

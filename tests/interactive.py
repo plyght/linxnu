@@ -52,6 +52,20 @@ def refused(command, cwd, errors):
             os.close(slave)
 
 
+def start_tee(terminal, shell):
+    fd = terminal.fileno()
+    exchange(terminal, b"tee\r", b"tee\r\n")
+    end = time.monotonic() + 20
+    while os.tcgetpgrp(fd) == shell.pid:
+        require(time.monotonic() < end, "Bash did not hand off the terminal")
+        time.sleep(0.005)
+    group = os.tcgetpgrp(fd)
+    require(group > 0 and group != shell.pid and os.getsid(group) == shell.pid and
+            os.getpgid(group) == group, "Linux utility lacks a private foreground group")
+    exchange(terminal, b"marker\r", b"marker\r\nmarker\r\n")
+    return group
+
+
 def exercise(command, cwd, errors, image):
     with shared_root(command, image, cwd, errors) as root, command_terminal(
             command, root, cwd, errors) as (terminal, shell):
@@ -69,23 +83,30 @@ def exercise(command, cwd, errors, image):
         require(b"\nedited\r\n" in exchange(terminal, b"\x10\r"), "Bash history failed")
         exchange(terminal, b"read -r -p 'ready> ' answer; echo got=$answer\r", b"\nready> ")
         require(b"\ngot=a b\r\n" in exchange(terminal, b"a b\r"), "Interactive read failed")
-        exchange(terminal, b"tee\r", b"tee\r\n")
-        end = time.monotonic() + 20
-        while os.tcgetpgrp(fd) == shell.pid:
-            require(time.monotonic() < end, "Bash did not hand off the terminal")
-            time.sleep(0.005)
-        group = os.tcgetpgrp(fd)
-        require(group > 0 and group != shell.pid and os.getsid(group) == shell.pid and
-                os.getpgid(group) == group, "Linux utility lacks a private foreground group")
-        exchange(terminal, b"marker\r", b"marker\r\nmarker\r\n")
+        start_tee(terminal, shell)
         exchange(terminal, b"\x03")
         require(os.tcgetpgrp(fd) == shell.pid, "Bash did not reclaim the terminal")
         expected = f"\nstatus=130 shell={shell.pid}\r\n".encode()
         require(expected in exchange(terminal, b"echo status=$? shell=$$\r"), "Unexpected SIGINT result")
         require(b"\n42\r\n" in exchange(terminal, b"seq 42 42\r"), "Post-interrupt command failed")
+        output = exchange(terminal, b"seq 2 3 | wc -l\r")
+        require(b"\n2\r\n" in output and os.tcgetpgrp(fd) == shell.pid, "Foreground pipeline failed")
+        output = exchange(terminal, b"seq 42 42 & wait $!; echo done=$?\r")
+        require(b"\n42\r\n" in output and b"\ndone=0\r\n" in output and
+                os.tcgetpgrp(fd) == shell.pid, "Background command or wait failed")
         terminal.write(b"exit 0\r")
         require(shell.wait(timeout=20) == 0, "Interactive shell exit failed")
-        print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130")
+        print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130, pipeline and wait")
+    with shared_root(command, image, cwd, errors) as root, command_terminal(
+            command, root, cwd, errors) as (terminal, shell):
+        exchange(terminal, b"")
+        group = start_tee(terminal, shell)
+    try:
+        os.getpgid(group)
+    except ProcessLookupError:
+        print("PASS closed terminal reaped its foreground command")
+    else:
+        raise ValueError("Terminal left an unfinished Linux command")
     with shared_root(command, image, cwd, errors) as root, command_stream(
             command, root, cwd, errors) as (client, shell):
         client.settimeout(20)
@@ -107,7 +128,7 @@ def run(path, *args):
             errors.seek(0)
             log = errors.read(16384)
             sys.stderr.buffer.write(log)
-        require(log.count(b" unmounted, ") == 2, "Missing clean root unmount")
+        require(log.count(b" unmounted, ") == 3, "Missing clean root unmount")
     print("PASS terminal setup restrictions and original socket commands")
 
 

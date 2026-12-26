@@ -36,7 +36,7 @@ def digest(path):
     return h.digest()
 
 
-def table(source, target, sector, invalid="", selected=ID):
+def table(source, target, sector, invalid="", selected=ID, *, direct=False):
     start = (2 << 20) // sector
     length = source.stat().st_size // sector
     last = start + length + (1 << 20) // sector - 1
@@ -49,6 +49,8 @@ def table(source, target, sector, invalid="", selected=ID):
     struct.pack_into("<16s16sQQ", entries, 128, kind, selected, start,
                      last if invalid == "outside" else start + length - 1)
     mbr = bytearray(sector)
+    if direct:
+        mbr[:32] = b"LINXNU-DIRECT-V1" + selected
     mbr[450] = 0xee
     struct.pack_into("<II", mbr, 454, 1, last)
     mbr[510:512] = b"\x55\xaa"

@@ -67,15 +67,21 @@ static int assets(void) {
         entries("/usr/lib/qt6/plugins/wayland-shell-integration", "libxdg-shell.so")) return __LINE__;
 #ifdef LINXNU_POND
     const char *calendar = "/etc/xdg/quickshell/calendar";
+    const char *notifications = "/etc/xdg/quickshell/notifications";
     if (entries(dir, "Workspaces.qml") || entries(dir, "NiriMsg.qml") || entries(dir, "Card.qml") ||
         entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
         entries(dir, "IconButton.qml") || entries(dir, "PanelBackground.qml") || entries(dir, "HoverAnimation.qml") ||
         entries(calendar, "Card.qml") || entries(calendar, "Window.qml") || entries(calendar, "Dates.js") ||
+        entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") ||
+        entries(notifications, "Card.qml") || entries(notifications, "CloseButton.qml") ||
+        entries(notifications, "State.qml") || entries(notifications, "Style.qml") ||
         entries("/usr/lib/qt6/qml/QtCore", "qmldir") ||
         !ignored(56, -100, name("/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so"), 0) ||
         !ignored(56, -100, name("/usr/lib/libQt6QmlCore.so.6"), 0) ||
         request(56, -100, name("/usr/lib/qt6/qml/QtCore/qmldir"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/calendar/Dates.js"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/notifications/Card.qml"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/Notifications.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Toggle.qml"), 01001, 0, 0) != -13) return __LINE__;
 #endif
     if (request(49, name(dir), 0, 0, 0, 0) ||

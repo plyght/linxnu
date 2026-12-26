@@ -16,6 +16,9 @@ typedef unsigned long word;
 #if defined(LINXNU_ATTACHED_TEST) && (!defined(__APPLE__) || !defined(LINXNU_ROOT) || defined(LINXNU_WRITE_TEST))
 #error Incompatible attached image test mode
 #endif
+#if defined(LINXNU_DIRECT_TEST) && (!defined(LINXNU_ATTACHED_TEST) || !defined(LINXNU_NIRI_ROOT))
+#error Direct reads require the attached image root service
+#endif
 
 extern long linxnu_volume(void *, word, void (*)(const char *, int), unsigned long long (*)(void),
                           const struct volume_source *, enum volume_format, exercise_fn)
@@ -31,6 +34,9 @@ struct file {
     struct volume_selection target;
     int slice, failed;
     word serial, verified;
+#ifdef LINXNU_DIRECT_TEST
+    word parent_serial;
+#endif
 #endif
 #ifdef LINXNU_WRITE_TEST
     const struct stat *original;
@@ -90,7 +96,36 @@ static int read_exact(int fd, word pos, void *dst, word n) {
     return rc < 0 || (word)rc != n ? -1 : 0;
 }
 
-#ifdef LINXNU_ATTACHED_TEST
+#ifdef LINXNU_DIRECT_TEST
+static int read_gpt(void *context, word pos, void *dst, word n) {
+    struct file *file = context;
+    const word end = file->target.parent - 512;
+    if (!((n == 512 && (pos == 0 || pos == 512 || pos == end)) ||
+          (n == 16384 && (pos == 1024 || pos == end - 16384)))) return -1;
+    if (read_exact(file->fd, pos, dst, n)) return -1;
+    if (!pos && (memcmp(dst, "LINXNU-DIRECT-V1", 16) ||
+                 memcmp((unsigned char *)dst + 16, file->target.id, 16))) return -1;
+    return 0;
+}
+
+static int direct_match(struct file *file) {
+    const struct volume_selection *target = &file->target;
+    if ((target->id[7] >> 4) != 4 || (target->id[8] & 0xc0) != 0x80 ||
+        target->sector != 512 || target->kind != PARTITION_DATA || target->start != (2ul << 20) ||
+        (target->length != (256ul << 20) && target->length != (512ul << 20)) ||
+        target->parent != target->length + (3ul << 20)) return 0;
+    word serial = linxnu_pair(file->fd, file->slice, target, &file->parent_serial);
+    if (!serial || (file->serial && file->serial != serial)) return 0;
+    struct volume_source disk = {.read = read_gpt, .context = file, .length = target->parent};
+    struct volume_range range;
+    if (!linux_partition(&disk, target->sector, target->id, &range) ||
+        range.kind != target->kind || range.start != target->start || range.length != target->length ||
+        serial != linxnu_pair(file->fd, file->slice, target, &file->parent_serial)) return 0;
+    file->serial = serial;
+    file->size = range.length;
+    return 1;
+}
+#elif defined(LINXNU_ATTACHED_TEST)
 static int slice_read(struct file *file, word pos, unsigned char *dst, word n) {
     unsigned char expected[4096];
     if (file->failed || read_exact(file->slice, pos, dst, n)) return -1;
@@ -107,6 +142,16 @@ static int slice_read(struct file *file, word pos, unsigned char *dst, word n) {
 static int read_at(void *context, word pos, void *dst, word n) {
     struct file *file = context;
     if (!n || pos > file->size || n > file->size - pos || n > 16384) return -1;
+#ifdef LINXNU_DIRECT_TEST
+    if (!file->serial || !file->parent_serial || file->failed ||
+        !linxnu_pair_live(file->fd, file->slice, &file->target) ||
+        read_exact(file->slice, pos, dst, n) || !linxnu_pair_live(file->fd, file->slice, &file->target)) {
+        memset(dst, 0, n);
+        file->failed = 1;
+        return -1;
+    }
+    file->verified++;
+#else
 #ifdef LINXNU_ATTACHED_TEST
     if (file->serial) {
         if (slice_read(file, pos, dst, n)) {
@@ -116,6 +161,7 @@ static int read_at(void *context, word pos, void *dst, word n) {
     } else
 #endif
     if (read_exact(file->fd, file->offset + pos, dst, n)) return -1;
+#endif
     file->count++;
     file->transferred += n;
     return 0;
@@ -182,7 +228,11 @@ static int read_selection(const char *number, struct volume_selection *record) {
 static int select_volume(struct file *file) {
     const char *table = getenv("LINXNU_SAMPLE_GPT");
 #ifdef LINXNU_ATTACHED_TEST
+#ifdef LINXNU_DIRECT_TEST
+    static const char prefix[] = "direct-v1:";
+#else
     static const char prefix[] = "attached-v1:";
+#endif
     if (!table || strncmp(table, prefix, sizeof prefix - 1)) return 0;
     const char *number = table + sizeof prefix - 1;
     size_t digits = strspn(number, "0123456789");
@@ -190,10 +240,15 @@ static int select_volume(struct file *file) {
     errno = 0;
     long fd = strtol(number, NULL, 10);
     if (errno || fd < 3 || fd > INT_MAX || fd == file->fd ||
-        !read_selection(number + digits + 1, &file->target) || file->target.parent != file->size) return 0;
+        !read_selection(number + digits + 1, &file->target)) return 0;
     file->slice = (int)fd;
+#ifdef LINXNU_DIRECT_TEST
+    return direct_match(file);
+#else
+    if (file->target.parent != file->size) return 0;
     unsigned int sector = file->target.sector;
     const unsigned char *id = file->target.id;
+#endif
 #else
     if (!table) return 1;
     unsigned int sector = !strcmp(table, "4096") ? 4096 : !strcmp(table, "512") ? 512 : 0;
@@ -212,6 +267,7 @@ static int select_volume(struct file *file) {
     }
 #endif
 #endif
+#ifndef LINXNU_DIRECT_TEST
     struct volume_source disk = {.read = read_at, .context = file, .length = file->size};
     struct volume_range area;
     if (!linux_partition(&disk, sector, id, &area)) return 0;
@@ -230,6 +286,7 @@ static int select_volume(struct file *file) {
     file->offset = area.start;
     file->size = area.length;
     return 1;
+#endif
 }
 
 static int same_file(const struct stat *before, int fd) {
@@ -260,6 +317,10 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     else if (strcmp(action, "verify")) return -1;
 #endif
     struct stat info;
+#ifdef LINXNU_DIRECT_TEST
+    if (getenv("LINXNU_DURABILITY") || fstat((int)fd, &info) || !S_ISBLK(info.st_mode)) return -1;
+    struct file file = {.fd = (int)fd};
+#else
     if (fstat((int)fd, &info) || !S_ISREG(info.st_mode) || info.st_size < (1 << 20) ||
         (fcntl((int)fd, F_GETFL) & O_ACCMODE) != mode) return -1;
     struct file file = {.fd = (int)fd, .size = (word)info.st_size};
@@ -271,7 +332,11 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #endif
 #endif
     if (flock(file.fd, LOCK_EX | LOCK_NB)) return -1;
+#endif
     enum volume_format format = select_volume(&file) ? detect(&file) : VOLUME_UNKNOWN;
+#ifdef LINXNU_DIRECT_TEST
+    word initial = file.verified;
+#endif
     long result = -1;
     if (format != VOLUME_UNKNOWN && same_file(&info, file.fd)) {
         struct volume_source volume = {.read = read_at, .context = &file, .length = file.size};
@@ -289,8 +354,12 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #endif
     if (mode == O_RDONLY && !same_file(&info, file.fd)) result = -1;
 #ifdef LINXNU_ATTACHED_TEST
+#ifdef LINXNU_DIRECT_TEST
+    if (file.failed || file.verified <= initial || !file.serial || !direct_match(&file)) result = -1;
+#else
     if (file.failed || !file.verified || !file.serial ||
         file.serial != linxnu_attachment(file.slice, &file.target)) result = -1;
+#endif
     if (file.slice && close(file.slice)) result = -1;
 #endif
 #ifndef LINXNU_ROOT
@@ -298,7 +367,9 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
 #endif
     if (close(file.fd)) result = -1;
     if (result > 0) {
-#ifdef LINXNU_ATTACHED_TEST
+#ifdef LINXNU_DIRECT_TEST
+        fprintf(stderr, "PASS read-only device, %lu direct partition reads\n", file.verified - initial);
+#elif defined(LINXNU_ATTACHED_TEST)
         fprintf(stderr, "PASS read-only attached image, %lu verified partition reads\n", file.verified);
 #endif
 #ifdef LINXNU_WRITE_TEST

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from attached import Rejected, attached, diagnostic, require
+from attached import Rejected, attached, diagnostic, reference_image, require
 from session import root_image, selection_record
 from volumes import digest, table
 
@@ -41,6 +41,9 @@ def selection(image, uid, parent, child):
 
 
 def offline(work, path, source, uid):
+    with root_image(path), reference_image(path, source, uid) as independent:
+        record = selection(independent, uid, "disk7", "disk7s2")
+        require(invoke(work, independent, record) == 0, "Independent reference rejected")
     with root_image(path) as image:
         record = selection(image, uid, "disk7", "disk7s2")
         require(invoke(work, image, record) == 0, "Valid claims fixture rejected")
@@ -77,7 +80,7 @@ def test(live):
         path.chmod(0o400)
         before = digest(path)
         if live:
-            with attached(path) as (parent, child, fd), root_image(path) as image:
+            with reference_image(path, source, uid) as image, attached(path) as (parent, child, fd):
                 status = invoke(work, image, selection(image, uid, parent, child), fd)
                 require(status == 0, "Claims rehearsal failed at " + STAGES.get(status, "service"))
         else:

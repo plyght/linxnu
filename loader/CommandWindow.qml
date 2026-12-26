@@ -10,6 +10,9 @@ FloatingWindow {
     implicitHeight: 460
     visible: true
 
+    readonly property bool interactive: Quickshell.env("LINXNU_TERMINAL") === "1"
+    property string line: ""
+    property int column: 0
     property var commands: []
     property int position: 0
     property string draft: ""
@@ -29,12 +32,56 @@ FloatingWindow {
         input.cursorPosition = input.text.length
     }
 
+    function receive(data) {
+        if (!interactive) {
+            append(data, false)
+            return
+        }
+        const update = JSON.parse(data)
+        for (const row of update[0])
+            append(row, false)
+        line = update[1]
+        column = update[2]
+        Qt.callLater(output.positionViewAtEnd)
+    }
+
+    function sendKey(event) {
+        if (!shell.connected || !interactive)
+            return
+        let key = event.text
+        if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
+            key = String.fromCharCode(event.key - Qt.Key_A + 1)
+            if (event.key === Qt.Key_L)
+                history.clear()
+        } else {
+            switch (event.key) {
+                case Qt.Key_Enter:
+                case Qt.Key_Return: key = "\r"; break
+                case Qt.Key_Backspace: key = "\x7f"; break
+                case Qt.Key_Delete: key = "\x1b[3~"; break
+                case Qt.Key_Escape: key = "\x1b"; break
+                case Qt.Key_Tab: key = "\t"; break
+                case Qt.Key_Home: key = "\x01"; break
+                case Qt.Key_End: key = "\x05"; break
+                case Qt.Key_Left: key = "\x02"; break
+                case Qt.Key_Right: key = "\x06"; break
+                case Qt.Key_Up: key = "\x10"; break
+                case Qt.Key_Down: key = "\x0e"; break
+            }
+        }
+        if (!key)
+            return
+        shell.write(key)
+        shell.flush()
+        event.accepted = true
+    }
+
     Socket {
         id: shell
         path: Quickshell.env("LINXNU_SHELL")
         connected: true
         parser: SplitParser {
-            onRead: line => terminal.append(line, false)
+            onRead: data => terminal.receive(data)
         }
     }
 
@@ -66,8 +113,33 @@ FloatingWindow {
         }
     }
 
+    Component {
+        id: currentLine
+        TextEdit {
+            width: output.width
+            font.family: "DejaVu Sans Mono"
+            font.pixelSize: 14
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.WrapAnywhere
+            readOnly: true
+            activeFocusOnPress: false
+            color: "#f1f5ff"
+            text: terminal.line
+            cursorPosition: Math.min(length, terminal.column)
+            cursorVisible: shell.connected
+            cursorDelegate: Rectangle {
+                color: "#50dcb6"
+                width: 2
+                height: 16
+            }
+        }
+    }
+
     ListView {
         id: output
+        focus: terminal.interactive
+        Keys.onPressed: event => terminal.sendKey(event)
+        footer: terminal.interactive ? currentLine : null
         anchors {
             top: bar.bottom
             bottom: entry.top
@@ -94,8 +166,9 @@ FloatingWindow {
 
     Rectangle {
         id: entry
+        visible: !terminal.interactive
         width: parent.width
-        height: 42
+        height: visible ? 42 : 0
         anchors.bottom: parent.bottom
         color: "#172334"
         Text {
@@ -117,7 +190,7 @@ FloatingWindow {
                 verticalCenter: parent.verticalCenter
             }
             clip: true
-            focus: true
+            focus: !terminal.interactive
             readOnly: !shell.connected
             maximumLength: 4095
             font.family: "DejaVu Sans Mono"

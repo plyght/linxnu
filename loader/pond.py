@@ -25,6 +25,11 @@ FILES = {
     "shell/calendar/Card.qml": (5754, "2ff05493acf43c91a1bb3ddfe2bef7f2ccef43be808dd3776449c8b5d02cd2ca"),
     "shell/calendar/Dates.js": (935, "a47e0b15ac11b0cdc0e9726442d0a408d6f63642fde6b044d2be1bbc3722acf7"),
     "shell/calendar/Window.qml": (1683, "6eaa1e89afe1a41895b89803d5741c341e0decb496dc39a238a3759c8bafb20b"),
+    "shell/Motion.qml": (130, "7d47cdde0b90364f1a7a841168ad2bf28a4578a45a3c4d0f35702861cdde11f3"),
+    "shell/notifications/Card.qml": (4713, "161b5421056c35faff0cc96e20bf91cfbd491f662483f82912f26aec9ffe0a25"),
+    "shell/notifications/CloseButton.qml": (1364, "d414013c9df85648b52e8754242349bd823cb0ac0f89459f99d46485f1c139eb"),
+    "shell/notifications/State.qml": (8908, "ad914c6a3307363bc764022c23a8deb5b2eec5b6f03c5b66f88e8bc2e4353f24"),
+    "shell/notifications/Style.qml": (978, "9cc9d31362617a1041b9fe631cc21884fb22dc503cb10c60ae9a49e93b90f366"),
     "shell/NiriMsg.qml": (18444, "66d82feffe3304eb667be868dcd0a8139f50b47aea742299cb2046e6222b550c"),
     "shell/Toggle.qml": (2567, "50a4357f330c54b1710292e56f38edb77a7d2d7d82218ba7eab0896a843658b8"),
     "shell/PanelStyle.qml": (3787, "8f367d757dd9a417688142a99f31e170b2db59ad81d6bb960465d7e86baf2586"),
@@ -90,16 +95,54 @@ def navigation_button(data):
     return data[:data.index(b"  Image {")] + glyph.encode() + data[data.index(b"  MouseArea {"):]
 
 
+def notification_card(data):
+    data = data.replace(b"import Quickshell.Widgets\n", b"")
+    data = data[:data.index(b"    Shell.PanelBorder {")] + (
+        b"    border.color: Shell.PanelStyle.panelBorder\n    border.width: 1\n"
+    ) + data[data.index(b"    Behavior on color"):]
+    data = data[:data.index(b"  IconImage {")] + data[data.index(b"  Text {"):]
+    data = data.replace(b"root.padding + (root.inlinePreview ? 0 : root.iconSize + 4)", b"root.padding")
+    return data[:data.index(b"    text: !root.notification")] + (
+        b'    text: root.notification?.time || ""\n'
+    ) + data[data.index(b"    color: Notifications.Style.foreground"):]
+
+
+def notification_state(data):
+    return data[:data.index(b"import Quickshell")] + b"\nQtObject {\n" + (
+        data[data.index(b"  function title("):data.index(b"  function relativeTimeLabel(")]
+    ) + b"}\n"
+
+
+def notification_close(data):
+    data = data.replace(b"import QtQuick.Effects\n", b"")
+    glyph = """
+  Text {
+    anchors.centerIn: parent
+    color: Notifications.Style.foreground
+    font.family: "DejaVu Sans"
+    font.pixelSize: Notifications.Style.closeIconSize
+    text: "×"
+  }
+
+"""
+    return data[:data.index(b"  Image {")] + glyph.encode() + data[data.index(b"  MouseArea {"):]
+
+
 def components(root):
     root = Path(root)
     require(".." not in root.parts, "ambiguous Pond path")
     adapters = {"shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
+                "shell/notifications/Card.qml": notification_card,
+                "shell/notifications/CloseButton.qml": notification_close,
+                "shell/notifications/State.qml": notification_state,
                 "shell/IconButton.qml": navigation_button, "shell/PanelBackground.qml": panel_background}
     files = {}
     for src, spec in FILES.items():
         path = root / src
         require(not any(p.is_symlink() for p in path.parents), "redirected Pond component")
         data = regular(path, *spec)
+        if src.startswith("shell/notifications/"):
+            data = data.replace(b'import ".." as Shell', b'import qs as Shell')
         target = "usr/share/licenses/pond-interface/LICENSE" if src == "LICENSE" else (
             "etc/xdg/quickshell/" + src.removeprefix("shell/"))
         files[target] = adapters[src](data) if src in adapters else data
@@ -110,6 +153,8 @@ def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
                                                         2536, "1e1258104c86156b6683175471a6f745aaca3a573e52307c85db5ffa89fdc9a7")
+    files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),
+                                                           2609, "bf01e96840ae8d67c39b9f3c892ab91b38dbe31e4a3e2b0c6c30c3c0b6aea564")
     module = str(PLUGIN.parent / "qmldir")
     source = str(CORE) + ".12.1"
     qt = members(assets.package(work, PACKAGE, offline), [module, str(PLUGIN), source])

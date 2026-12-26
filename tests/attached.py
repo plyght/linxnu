@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from shared_root import exercise
-from session import root_image, shared_root
+from session import root_image, selection_record, shared_root
 from volumes import digest, table
 
 
@@ -101,66 +101,114 @@ def hdiutil(*args):
 
 
 @contextlib.contextmanager
-def attached(path):
+def block_node(name):
+    before = os.lstat(name)
+    require(stat.S_ISBLK(before.st_mode), "Expected a block device")
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        current = os.fstat(fd)
+        require(stat.S_ISBLK(current.st_mode) and os.path.samestat(current, before) and
+                current.st_rdev == before.st_rdev, "Device changed while opening")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def attached(path, *, direct=False):
     receipt = hdiutil("attach", "-readonly", "-nomount", "-plist",
                       "-imagekey", "diskimage-class=CRawDiskImage",
                       "-drivekey", "linxnu-image-test=readonly", str(path))
     try:
         parent, child = verify(receipt, hdiutil("info", "-plist"), path)
-        before = os.lstat(child)
-        require(stat.S_ISBLK(before.st_mode), "Expected a block partition")
-        fd = os.open(child, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        try:
-            current = os.fstat(fd)
-            require(stat.S_ISBLK(current.st_mode) and os.path.samestat(current, before) and
-                    current.st_rdev == before.st_rdev, "Partition changed while opening")
+        with block_node(child) as fd, contextlib.ExitStack() as stack:
+            nodes = Path(parent).name, Path(child).name, fd
+            if direct:
+                whole = stack.enter_context(block_node(parent))
+                nodes += (stack.enter_context(os.fdopen(whole, "rb", buffering=0, closefd=False)),)
             verify(receipt, hdiutil("info", "-plist"), path)
-            yield Path(parent).name, Path(child).name, fd
-        finally:
-            os.close(fd)
+            yield nodes
+            if direct:
+                verify(receipt, hdiutil("info", "-plist"), path)
     finally:
         parent = cleanup_parent(receipt, hdiutil("info", "-plist"), path)
         hdiutil("detach", parent)
 
 
-def run():
+@contextlib.contextmanager
+def reference_image(path, source, uid):
+    reference = path.with_name("reference.img")
+    if os.path.lexists(reference):
+        raise Rejected("Expected an empty reference path")
+    table(source, reference, 512, selected=uid.bytes_le)
+    reference.chmod(0o400)
+    expected = digest(path)
+    require(not os.path.samefile(reference, path) and digest(reference) == expected,
+            "Attachment and reference do not match")
+    with root_image(reference) as image:
+        yield image
+    require(digest(reference) == expected, "Attached image reference changed")
+
+
+def run(*, direct=False):
     require(sys.platform == "darwin" and os.geteuid() != 0, "Use an unprivileged macOS runner")
     source = Path("build/desktop-roots/ext4.img")
-    command = [Path("build/attached-root").resolve()]
+    command = [Path("build/direct-root" if direct else "build/attached-root").resolve()]
     require(stat.S_ISREG(source.lstat().st_mode), "Expected the generated desktop image")
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder).resolve() / "work"
         work.mkdir()
         path = work.parent / "test.img"
         uid = uuid4()
-        table(source, path, 512, selected=uid.bytes_le)
+        table(source, path, 512, selected=uid.bytes_le, direct=direct)
         path.chmod(0o400)
         before = digest(path)
-        with attached(path) as (parent, child, fd), root_image(path) as image:
-            selection = (uid, parent, child, path.stat().st_size, 512, 2 << 20, source.stat().st_size, "data")
+        total, length = path.stat().st_size, source.stat().st_size
+        with contextlib.ExitStack() as stack:
+            if direct:
+                parent, child, fd, image = stack.enter_context(attached(path, direct=True))
+            else:
+                image = stack.enter_context(reference_image(path, source, uid))
+                parent, child, fd = stack.enter_context(attached(path))
+            selection = (uid, parent, child, total, 512, 2 << 20, length, "data")
             with tempfile.TemporaryFile() as errors:
                 try:
-                    with shared_root(command, image, work, errors, selection, attached_fd=fd) as root:
+                    with shared_root(command, image, work, errors, selection, attached_fd=fd, direct=direct) as root:
                         exercise(root)
                 except Exception:
                     errors.seek(0)
                     log = errors.read(1 << 20)
-                    for stage in ("protocol", "marker", "ancestry", "metadata", "mounts", "geometry", "identity"):
+                    for stage in ("protocol", "marker", "ancestry", "metadata", "mounts", "geometry", "identity",
+                                  "parent"):
                         if f"Attachment rejected at {stage}\n".encode() in log:
                             raise Rejected("Read-only attachment rejected at " + stage) from None
                     raise
                 errors.seek(0)
                 log = errors.read(1 << 20)
-                require(log.count(b" unmounted, ") == 1 and log.count(b" verified partition reads") == 1,
+                marker = b" direct partition reads" if direct else b" verified partition reads"
+                require(log.count(b" unmounted, ") == 1 and log.count(marker) == 1,
                         "Missing verified partition reads or clean unmount")
                 require(all(token not in log.lower() for token in
                             (str(uid).encode(), uid.bytes_le.hex().encode(), parent.encode())),
                         "Private selection data exposed")
         require(not os.listdir(work) and digest(path) == before, "Host directory or test image changed")
-    print("PASS attached read-only GPT block partition, Linux root clients and unchanged image")
+    if direct:
+        print("PASS direct read-only parent GPT, Linux root clients on the child and unchanged image")
+    else:
+        print("PASS attached read-only GPT block partition, Linux root clients and unchanged image")
 
 
 def offline():
+    selection = (uuid4(), "disk7", "disk7s2", 259 << 20, 512, 2 << 20, 256 << 20, "data")
+    with tempfile.TemporaryFile() as image:
+        image.truncate(selection[3])
+        selection_record(image, selection)
+        try:
+            selection_record(image, selection, direct=True)
+        except ValueError:
+            pass
+        else:
+            raise Rejected("Regular file accepted as a direct parent")
     try:
         raise BlockingIOError(errno.EAGAIN, "private", "/dev/disk7s2")
     except BlockingIOError as exc:
@@ -210,6 +258,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--run"]:
             run()
+        elif sys.argv[1:] == ["--direct"]:
+            run(direct=True)
         elif len(sys.argv) == 1:
             offline()
         else:
