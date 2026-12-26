@@ -37,6 +37,10 @@ static long unmap(word p, word n) {
     return call(215, p, n, 0, 0, 0, 0);
 }
 
+static long discard(word p, word n) {
+    return call(233, p, n, 4, 0, 0, 0);
+}
+
 static long resize(word p, word old, word n, word flags) {
     return call(216, p, old, n, flags, 0, 0);
 }
@@ -82,6 +86,7 @@ static void boundaries(void) {
     word h = ((word)host + P - 1) & ~(word)(P - 1);
     *(unsigned char *)h = 42;
     CHECK(!memory_valid(h, 1, 1));
+    CHECK(discard(h, P) == -12);
     CHECK(protect(h, P, 0) < 0 && unmap(h, P) < 0 && resize(h, P, 2 * P, 1) < 0);
     CHECK(call(222, h, P, 3, 0x32, ~0ul, 0) < 0);
     CHECK(call(222, h, P, 3, 0x100022, ~0ul, 0) < 0);
@@ -140,18 +145,60 @@ static void heap_test(void) {
     *(unsigned char *)base = 31;
     *(unsigned char *)(base + 2 * P) = 47;
     CHECK(protect(base + P, P, 1) == 0);
+    CHECK(discard(base, 3 * P) < 0 && *(unsigned char *)base == 31);
+    CHECK(discard(base + 4 * P, P) < 0);
+    CHECK(discard(base + P, 1) == 0);
     CHECK(memory_valid(base, 2 * P, 0) && !memory_valid(base, 2 * P, 1));
     readonly(base + P);
     CHECK(unmap(base, P) < 0 && resize(base, P, 2 * P, 1) < 0);
     CHECK(set_break(base + P) == base + P);
     CHECK(!memory_valid(base + P, 1, 0));
+    CHECK(discard(base + P, P) < 0);
+    inaccessible(base + P);
     CHECK(set_break(base + 80 * M) == base + 80 * M);
     CHECK(memory_valid(base, 80 * M, 1));
     CHECK(*(unsigned char *)base == 31 && *(unsigned char *)(base + 2 * P) == 0);
+    CHECK(discard(base, P) == 0 && *(unsigned char *)base == 0);
     *(unsigned char *)(base + 80 * M - 1) = 18;
     CHECK(set_break(base + 512 * M) == base + 80 * M);
     CHECK(set_break(base) == base);
     CHECK(!memory_valid(base, 1, 0));
+    memory_reset();
+}
+
+static void reclaim(void) {
+    word p = mapping(5 * P, 3);
+    unsigned char *data = (void *)p;
+    memset(data, 47, 5 * P);
+    CHECK(discard(p, 0) == 0);
+    CHECK(discard(p + 1, P) == -22 && discard(p + 1, 0) == -22);
+    CHECK(discard(ULONG_MAX - P + 1, P) == -22 && discard(p, ULONG_MAX) == -22);
+    CHECK(discard(p - P, P + 1) < 0 && discard(p + 4 * P, P + 1) < 0);
+    CHECK(call(233, p, P, 99, 0, 0, 0) == -22);
+    CHECK(discard(p + P, P + 1) == 0 && memory_valid(p, 5 * P, 1));
+    for (word i = 0; i < 5 * P; ++i)
+        CHECK(data[i] == (i >= P && i < 3 * P ? 0 : 47));
+    data[P] = 85;
+    CHECK(protect(p + P, P, 1) == 0 && discard(p + P, P) == 0);
+    CHECK(!data[P] && !memory_valid(p + P, P, 1));
+    readonly(p + P);
+    CHECK(protect(p + 3 * P, P, 0) == 0 && discard(p + 3 * P, P) == 0);
+    inaccessible(p + 3 * P);
+    CHECK(protect(p + 3 * P, P, 3) == 0 && !data[3 * P]);
+    CHECK(unmap(p + 2 * P, P) == 0 && discard(p + 2 * P, P) < 0);
+    CHECK(discard(p, 5 * P) < 0 && data[0] == 47 && data[4 * P] == 47);
+    memory_reset();
+
+    CHECK(memory_file(0) < 0 && memory_file(ULONG_MAX) < 0);
+    long file = memory_file(2 * P);
+    CHECK(file > 0);
+    p = (word)file;
+    *(unsigned char *)p = 17;
+    CHECK(protect(p, P, 1) == 0 && discard(p, P) == -22);
+    CHECK(protect(p, P, 3) == 0 && discard(p + P, P) == -22);
+    file = resize(p, 2 * P, 6 * P, 1);
+    CHECK(file > 0 && (word)file != p && discard((word)file, 2 * P) == -22);
+    CHECK(*(unsigned char *)file == 17);
     memory_reset();
 }
 
@@ -176,6 +223,33 @@ static void remaps(void) {
     memory_reset();
 }
 
+static word resident(word p, word n, word step) {
+    unsigned char *state = calloc(n / step, 1);
+    CHECK(state && mincore((void *)p, n, (void *)state) == 0);
+    word total = 0;
+    for (word i = 0; i < n / step; ++i) total += (state[i] & 1) * step;
+    free(state);
+    return total;
+}
+
+static void residency(void) {
+    word n = 64 * M, p = mapping(n, 3), step = (word)sysconf(_SC_PAGESIZE);
+    CHECK(step && P % step == 0);
+    volatile unsigned char *data = (void *)p;
+    word before = resident(p, n, step);
+    for (word i = 0; i < n; i += step) data[i] = 77;
+    word dirty = resident(p, n, step);
+    CHECK(discard(p + M, n - 2 * M) == 0);
+    word after = resident(p, n, step);
+    for (word i = 0; i < n; i += step) {
+        CHECK(data[i] == (i < M || i >= n - M ? 77 : 0));
+        data[i] = 19;
+    }
+    printf("Resident bytes reserved=%lu dirty=%lu discarded=%lu reused=%lu\n",
+           before, dirty, after, resident(p, n, step));
+    memory_reset();
+}
+
 static void pressure(void) {
     word p = mapping(128 * M, 0);
     CHECK(protect(p, P, 3) == 0 && protect(p + 128 * M - P, P, 3) == 0);
@@ -194,6 +268,7 @@ static void pressure(void) {
     CHECK(protect(p, 8194 * P, 1) == 0 && memory_valid(p, 8194 * P, 0));
     CHECK(unmap(p, 8194 * P) == 0);
     p = mapping(1024ul * M, 0);
+    CHECK(discard(p, P) == 0);
     CHECK(call(222, 0, P, 3, 0x22, ~0ul, 0) < 0);
     CHECK(unmap(p, 1024ul * M) == 0);
     memory_reset();
@@ -208,6 +283,8 @@ static void inheritance(void) {
     CHECK(pid >= 0);
     if (!pid) {
         CHECK(memory_valid(p, P, 1) && memory_valid(b, P, 1));
+        CHECK(discard(p, P) == 0 && discard(b, P) == 0);
+        CHECK(!*(unsigned char *)p && !*(unsigned char *)b);
         *(unsigned char *)p = 5;
         *(unsigned char *)b = 11;
         memory_reset();
@@ -226,7 +303,9 @@ int main(void) {
     boundaries();
     protections();
     heap_test();
+    reclaim();
     remaps();
+    residency();
     pressure();
     inheritance();
     puts("PASS demand-backed 16 KiB pages, bounds, protections, unmap, brk, mremap, fork and reset");

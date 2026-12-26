@@ -895,6 +895,7 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
            ((services & SESSION_NIRI) && pack("NIRI_SOCKET=/tmp/linxnu-niri", 1)) ||
            ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=/tmp/linxnu-wayland", 1)) ||
 #ifdef LINXNU_ROOT
+           ((services & SESSION_WAYLAND) && pack(SESSION_CURSOR_PATH, 1)) ||
            pack(runtime, 1) || pack("TMPDIR=/tmp", 1) ||
            pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||
 #else

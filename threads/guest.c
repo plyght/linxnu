@@ -167,6 +167,14 @@ int main(int argc, char **argv) {
         syscall(SYS_futex, &destination, FUTEX_WAKE_BITSET_PRIVATE, 1, NULL, NULL, 2) != 1) return 31;
     if (pthread_join(*threads, &result) || result != &value) return 32;
     if (status) return status;
+    enum { PAGE = 16384, M = 1 << 20, SIZE = 64 * M };
+    unsigned char *pages = aligned_alloc(PAGE, SIZE);
+    if (!pages) return 35;
+    for (int i = 0; i < SIZE; i += 4096) pages[i] = 42;
+    if (syscall(SYS_madvise, pages + M, SIZE - 2 * M, 4)) return 36;
+    for (int i = 0; i < SIZE; i += 4096)
+        if (pages[i] != (i < M || i >= SIZE - M ? 42 : 0)) return 37;
+    free(pages);
     const char msg[] = "guest pass TLS, x18, SIMD, mutex, barrier, condvar, join, reuse, futex\n";
     return write(1, msg, sizeof msg - 1) == sizeof msg - 1 ? 0 : 33;
 }

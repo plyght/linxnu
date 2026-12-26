@@ -226,6 +226,9 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     unsigned _completed, _resized;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
     BOOL _verifyDrawable, _verified, _entered;
+    BOOL _pacing;
+    double _handoff;
+    char _reportedScale;
     int _reply, _argc, _notice;
     char **_argv;
 }
@@ -245,6 +248,8 @@ static int present(void *context, const struct lx_frame *frame) {
     self = [super init];
     if (!self) return nil;
     _status = 1;
+    const char *pacing = getenv("LINXNU_PACING");
+    _pacing = pacing && !strcmp(pacing,"1");
     _fullscreen = !strcmp(argv[1],"--fullscreen");
     _check = !strcmp(argv[1],"--window-check");
     _verifyDrawable = argc >= 3 && !strcmp(argv[2],"--verify-drawable");
@@ -281,6 +286,16 @@ static int present(void *context, const struct lx_frame *frame) {
     _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30,hz),hz,hz);
     return hz;
 }
+- (BOOL)reportScale {
+    if (_notice < 0) return YES;
+    char scale = _window.backingScaleFactor >= 1.5 ? '2' : '1';
+    if (scale == _reportedScale) return YES;
+    ssize_t n;
+    do n = send(_notice,&scale,1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    if (n != 1) return NO;
+    _reportedScale = scale;
+    return YES;
+}
 - (void)resize {
     if (!_layer || _closing) return;
     NSSize size = [_view convertRectToBacking:_view.bounds].size;
@@ -289,6 +304,7 @@ static int present(void *context, const struct lx_frame *frame) {
     CGSize next = CGSizeMake(MAX(1,floor(size.width*factor)),MAX(1,floor(size.height*factor)));
     _layer.contentsScale = _window.backingScaleFactor;
     _layer.drawableSize = next;
+    if (_running && ![self reportScale]) { [self closeSession]; return; }
     if (!_running || _view.inLiveResize || CGSizeEqualToSize(next,_requested)) return;
     if ([_view send:LX_RESIZE code:(uint16_t)next.width value:(int32_t)next.height]) _requested = next;
 }
@@ -312,11 +328,13 @@ static int present(void *context, const struct lx_frame *frame) {
     dispatch_semaphore_signal(_released);
 }
 - (int)submit:(const struct lx_frame *)image {
+    double handoff = _pacing ? CACurrentMediaTime() : 0;
     struct lx_frame frame = *image;
     dispatch_async(dispatch_get_main_queue(),^{
         if (self->_closing) { [self releaseImage:1]; return; }
         self->_pending = frame;
-        self->_link.paused = NO;
+        self->_handoff = handoff;
+        if (self->_link.paused) self->_link.paused = NO;
     });
     dispatch_semaphore_wait(_released,DISPATCH_TIME_FOREVER);
     return _reply;
@@ -375,10 +393,15 @@ static int present(void *context, const struct lx_frame *frame) {
     return YES;
 }
 - (void)tick:(CADisplayLink *)link {
-    if (!_pending.image) { link.paused = YES; return; }
+    if (_pacing) [_metrics displayLink:link.timestamp];
+    if (!_pending.image) {
+        if (_pacing) [_metrics idle];
+        else link.paused = YES;
+        return;
+    }
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
     if (!drawable) { [_metrics timeout]; return; }
-    link.paused = YES;
+    if (!_pacing) link.paused = YES;
     struct lx_frame frame = _pending;
     _pending.image = 0;
     id<MTLCommandBuffer> command = [_projector draw:frame.image to:drawable.texture];
@@ -388,7 +411,7 @@ static int present(void *context, const struct lx_frame *frame) {
         [self releaseImage:-1];
         return;
     }
-    [_metrics watch:drawable];
+    [_metrics watch:drawable handoff:_handoff];
     CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
     _view.viewport = size;
     BOOL matched = _check && size.width == drawable.texture.width && size.height == drawable.texture.height;
@@ -442,6 +465,7 @@ static int present(void *context, const struct lx_frame *frame) {
     return NSTerminateCancel;
 }
 - (void)start {
+    if (![self reportScale]) { [self finish:1]; return; }
     _requested = _layer.drawableSize;
     _view.viewport = _requested;
     int hz = [self refresh];
@@ -456,6 +480,7 @@ static int present(void *context, const struct lx_frame *frame) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {
             int status = desktop_linux_main(self->_argc,self->_argv);
+            if (self->_pacing) dispatch_sync(dispatch_get_main_queue(),^{ self->_link.paused = YES; });
             [self->_metrics finishCheckFrom:self->_resized];
             dispatch_async(dispatch_get_main_queue(),^{
                 int result = status;

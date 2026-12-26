@@ -540,7 +540,7 @@ long ash_syscall(const word *r) {
     case 73: return wait_socket(r);
     case 96: case 113: case 172: case 178: return dispatch(r,valid,NULL,NULL);
     case 211: case 212: return !closed && r[0] == CHANNEL ? messages(r) : -9;
-    case 214: case 216: return memory_call(r);
+    case 214: case 216: case 233: return memory_call(r);
     case 215: return unmap(r);
     case 222: return map(r);
     case 226: return protect(r);

@@ -1,3 +1,4 @@
+import contextlib
 import os
 import re
 import sys
@@ -6,21 +7,62 @@ import time
 from pathlib import Path
 
 from desktop_commands import bash_prompt, locked, type_line
-from desktop_session import LAYER, captures, dismiss, require, triangle
+from desktop_session import HEIGHT, LAYER, WIDTH, captures, dismiss, require, send_input, triangle
 from egl_reports import check_buffers
 from foot import focused
 from launch import desktop_clients
 from private_bus import session_bus
-from session import desktop, root_image, shared_root
+from pty_bridge import terminal_socket
+from session import command_stream, desktop, root_image, shared_root
 from volumes import digest
+
+
+def pointer(frame, x, y):
+    pixels = memoryview(frame).cast("I")
+    region = [pixels[(y + row) * WIDTH + x + col] for row in range(-1, 23) for col in range(-1, 23)]
+    return region.count(0xff112137) >= 100 and region.count(0xfffaffff) >= 50
+
+
+class Transcript:
+    def __init__(self):
+        self.data = bytearray()
+
+    def update(self, data):
+        self.data.extend(data[:4096 - len(self.data)])
+        return data
+
+
+@contextlib.contextmanager
+def clients(session, root, bus, cwd, errors, bash, panel, foot):
+    if foot:
+        with desktop_clients(session, root, bus, cwd, errors, bash, panel, foot=True) as pair:
+            yield pair
+        return
+    trace = Transcript()
+    with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (channel, shell):
+        channel.sendall(b"set -x\n")
+        try:
+            with terminal_socket(channel, screen=trace) as client, session.connection() as ipc, session.application(
+                    panel, shell=True, channels={"niri": ipc, "shell": client}, bus=bus) as qs:
+                client.close()
+                ipc.close()
+                yield qs, shell
+            require(b"+ weston-simple-egl\n" in trace.data and b"+ test 0 -eq 0\n" in trace.data and
+                    b"+ exit 23\n" in trace.data, "Missing Bash trace for the graphics client")
+            require(b"simple-egl exiting" in trace.data and b"unable to load default left pointer" not in trace.data,
+                    "OpenGL ES client did not load the cursor or exit normally")
+        except Exception:
+            print(f"Graphics test Bash trace {bytes(trace.data)!r}", file=sys.stderr)
+            raise
 
 
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foot):
     with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
-        dismiss(session, stream, next(stream))
-        with desktop_clients(session, root, bus, cwd, errors, bash, panel, foot=foot) as (qs, shell):
+        blank = dismiss(session, stream, next(stream))
+        require(pointer(blank, WIDTH // 2, HEIGHT // 2), "Niri did not render the session cursor")
+        with clients(session, root, bus, cwd, errors, bash, panel, foot) as (qs, shell):
             original = focused(session, qs, shell, "foot" if foot else "org.quickshell", 1)
             background = bytes.fromhex("242424ff" if foot else "241810ff")
             if foot:
@@ -33,15 +75,17 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foo
             app = focused(session, qs, shell, "org.freedesktop.weston.simple-egl", 2)
             require(app["title"] == "simple-egl" and app["workspace_id"] == original["workspace_id"],
                     "Unexpected OpenGL ES client")
+            x, y = WIDTH - 80, HEIGHT - 80
+            send_input(session.seat, ((3, x, y),))
             widths = set()
             for _ in range(48):
                 frame = next(stream)
                 width = triangle(frame)
-                if width is not None and frame.count(background) >= 180000:
+                if width is not None and frame.count(background) >= 180000 and pointer(frame, x, y):
                     widths.add(width)
                 if len(widths) >= 2:
                     break
-            require(len(widths) >= 2, "Missing animated OpenGL ES triangle beside Bash")
+            require(len(widths) >= 2, "Missing animated OpenGL ES triangle or pointer beside Bash")
             require(session.request("Layers") == {"Layers": [LAYER]}, "Pond disappeared during launch")
             session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
             if not foot:
@@ -71,6 +115,7 @@ def run(path, *args):
                 locked(path)
             log = os.pread(errors.fileno(), 1 << 20, 0)
             require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log, "Unclean shutdown")
+            require(b"no default icon" not in log, "Missing Niri pointer theme")
             displays = re.findall(rb"Wayland GLES renderer (.+)", log)
             require(len(displays) == 2 and all(renderer in name for name in displays), "Unexpected GLES renderer")
             check_buffers(log, mode, 1, "App")

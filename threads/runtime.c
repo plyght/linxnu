@@ -467,7 +467,7 @@ static long syscall_locked(const word *r, const struct frame *frame) {
     case 135: return signal_mask(r);
     case 172: return getpid();
     case 178: return (long)self->tid;
-    case 215: case 216: case 226: return change_memory(r);
+    case 215: case 216: case 226: case 233: return change_memory(r);
     case 220: case 435: return clone_thread(r, frame);
     default: return forward_call(r);
     }

@@ -14,6 +14,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from session import desktop, endpoints
 
 
+def pacing_report(log, submitted, shown, idle, timeouts):
+    rows = re.findall(rb"^Pacing display links (\d+), sampled (\d+), changed (\d+), held (\d+), unknown (\d+)$",
+                      log, re.MULTILINE)
+    require(len(rows) == 1, "Missing display link counts")
+    ticks, sampled, changed, held, unknown = map(int, rows[0])
+    require(ticks == submitted + idle + timeouts and changed + held + unknown == sampled == min(ticks, 512),
+            "Inconsistent display link counts")
+    require(changed <= max(0, shown-1) and (shown or not held), "No presented drawable for link samples")
+    for name, lower, upper in ((b"link intervals", changed + held, min(ticks, 512)-1),
+                               (b"Linux handoff intervals", 1, min(submitted, 512)-1),
+                               (b"handoff to presentation", 0, min(shown, 512))):
+        rows = re.findall(rb"^Pacing " + name + rb" (\d+) samples"
+                          rb"(?:, p50 (\d+) us, p95 (\d+) us, p99 (\d+) us, longest (\d+) us)?$", log, re.MULTILINE)
+        require(len(rows) == 1, "Missing pacing distribution")
+        count, *times = rows[0]
+        require(lower <= int(count) <= upper and bool(int(count)) == bool(times[0]), "Invalid pacing sample count")
+        if times[0]:
+            values = list(map(int, times))
+            require(values == sorted(values), "Pacing percentiles out of order")
+
+
 def metal_report(log):
     def fields(pattern):
         rows = re.findall(pattern, log, re.MULTILINE)
@@ -25,8 +46,8 @@ def metal_report(log):
     require(min(w, h, rw, rh) > 0 and (w, h) != (rw, rh) and resized > 1 and completed == resized + 24,
             "Missing successful commands at both window sizes or incomplete cursor sequence")
     require(f"Niri display server=0 frames={completed}\n".encode() in log, "Niri and Metal frame counts differ")
-    submitted, shown, dropped, pending = fields(
-        rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks \d+, no drawable \d+$")
+    submitted, shown, dropped, pending, idle, timeouts = fields(
+        rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks (\d+), no drawable (\d+)$")
     rows = re.findall(rb"^Metal drawable (\d+) (?:presented ([1-9]\d*) us|(dropped|unreported))$", log, re.MULTILINE)
     require(submitted == completed == len(rows) and all(int(row[0]) == i for i, row in enumerate(rows, 1)),
             "Missing or out-of-order drawable report")
@@ -34,6 +55,7 @@ def metal_report(log):
     require((shown, dropped, pending) == (sum(map(bool, stamps)), sum(row[2] == b"dropped" for row in rows),
                                           sum(row[2] == b"unreported" for row in rows)),
             "Drawable counts disagree with presentation timestamps")
+    pacing_report(log, submitted, shown, idle, timeouts)
     gaps = sorted(b-a for a, b in zip(stamps[resized-1:], stamps[resized:]) if 0 < a < b)
     skipped = b"SKIP Metal presentation timing" in log
     if not gaps:
@@ -48,7 +70,8 @@ def metal_report(log):
 def appkit(executable):
     command = [executable, "--window-check", "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
     with tempfile.TemporaryDirectory() as work:
-        result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70)
+        result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70,
+                                env=dict(os.environ, LINXNU_PACING="1"))
     sys.stderr.buffer.write(result.stderr[:16384])
     require(result.returncode == 0 and not result.stdout, f"AppKit window failed with status {result.returncode}")
     require(b"ANGLE Metal Renderer" in result.stderr, "Missing ANGLE Metal renderer")

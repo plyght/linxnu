@@ -50,7 +50,7 @@ static long service(const word *r) {
         if (r[0] != 1 && r[0] != 2) return -9;
         if (r[2] > 65536 || !valid(r[1], r[2], 0)) return -14;
         return write((int)r[0], (void *)r[1], r[2]);
-    case 214: case 215: case 216: case 222: case 226: return memory_call(r);
+    case 214: case 215: case 216: case 222: case 226: case 233: return memory_call(r);
     default: return -38;
     }
 }

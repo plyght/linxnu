@@ -694,6 +694,35 @@ static int ram_directory(struct runtime *fs, const char *path, long flags, long 
            call(FCHMODAT, CWD, (long)path, mode, 0, 0);
 }
 
+static int session_cursor(struct runtime *fs) {
+    enum { SIDE = 24, HEADER = 16 };
+    static const char shape[SIDE][SIDE] = {
+        "#", "##", "#o#", "#oo#", "#ooo#", "#oooo#", "#ooooo#",
+        "#oooooo#", "#ooooooo#", "#oooooooo#", "#ooooooooo#",
+        "#oooooooooo#", "#ooooooooooo#", "#oooooooooooo#",
+        "#ooooooo#######", "#oooo#oo#", "#ooo##ooo#", "#oo# #ooo#",
+        "#o#   #ooo#", "##    #ooo#", "#      #ooo#", "       #oo#",
+        "        ##"
+    };
+    uint32_t data[HEADER + SIDE * SIDE] = {
+        0x72756358, 16, 0x10000, 1, 0xfffd0002, SIDE, 28,
+        36, 0xfffd0002, SIDE, 1, SIDE, SIDE, 1, 1, 0
+    };
+    for (unsigned y = 0; y < SIDE; ++y)
+        for (unsigned x = 0; x < SIDE; ++x)
+            data[HEADER + y * SIDE + x] = shape[y][x] == '#' ? 0xfffaffff :
+                                          shape[y][x] == 'o' ? 0xff112137 : 0;
+    const char *root = "/run/icons";
+    if (call(MKDIRAT, CWD, (long)root, 0755, 0, 0) ||
+        ram_directory(fs, root, SAFE | NO_DEV, 0755) ||
+        call(MKDIRAT, CWD, (long)"/run/icons/default", 0755, 0, 0) ||
+        call(MKDIRAT, CWD, (long)"/run/icons/default/cursors", 0755, 0, 0)) return -1;
+    long fd = open_linux(CWD, SESSION_POINTER, 0301, 0444);
+    if (fd < 0) return -1;
+    long n = call(64, fd, (long)data, sizeof data, 0, 0);
+    return close_linux(fd) || n != sizeof data || read_only(root, SAFE | NO_DEV);
+}
+
 static int runtime_setup(struct runtime *fs) {
     char path[64];
     long uid = single(GETEUID, 0);
@@ -736,6 +765,7 @@ static int runtime_session(int (*child)(int), const int *channels) {
     long mask = single(UMASK, 0);
     if (mask < 0) return -1;
     int status = runtime_setup(&fs);
+    if (!status && channels) status = session_cursor(&fs);
     if (!status && channels) status = call(MKDIRAT, CWD, (long)"/tmp/fontconfig", 0700, 0, 0) != 0;
 #ifdef LINXNU_SESSION_CONFIG
     if (!status && channels) status = session_config(&fs);

@@ -18,9 +18,9 @@ def evidence_for(fullscreen):
 
 def check_window(state, errors, fullscreen):
     evidence = evidence_for(fullscreen)
-    session, notice, niri, panel, shell = state
+    session, _, niri, panel, shell = state
     limit = time.monotonic() + 55
-    while running(notice, niri, panel, shell):
+    while running(*state):
         windows = session.request("Windows")["Windows"]
         if len(windows) == 1 and windows[0]["is_focused"] and windows[0]["title"] == "Bash":
             log = os.pread(errors.fileno(), 1 << 20, 0)
@@ -30,7 +30,7 @@ def check_window(state, errors, fullscreen):
     else:
         raise RuntimeError("Session closed during startup")
     type_line(session.seat, "test -f /etc/xdg/niri/config.kdl && exit $((7*3)); exit 22")
-    require(shell.wait(timeout=20) == 21 and not running(notice, niri, panel, shell),
+    require(shell.wait(timeout=20) == 21 and not running(*state),
             "Linux Bash did not receive the expression")
     require(niri.poll() is None and panel.poll() is None, "A desktop process stopped early")
 
@@ -69,8 +69,18 @@ def check(fullscreen):
             sys.stderr.buffer.write(log[:16384])
     require(digest(root) == before and log.count(b" unmounted, ") == 1, "Unclean Linux filesystem shutdown")
     check_log(log, fullscreen, filesystem)
+    if fullscreen:
+        from window import pacing_report
+        counts = re.findall(rb"^Metal submitted (\d+), shown (\d+), dropped \d+, unreported \d+, "
+                            rb"idle ticks (\d+), no drawable (\d+)$", log, re.MULTILINE)
+        require(len(counts) == 1, "Missing fullscreen timing counts")
+        pacing_report(log, *map(int, counts[0]))
+    else:
+        require(b"Pacing display links" not in log, "Idle pacing measurement active by default")
 
 
 if __name__ == "__main__":
+    os.environ.pop("LINXNU_PACING", None)
     check(False)
+    os.environ["LINXNU_PACING"] = "1"
     check(True)

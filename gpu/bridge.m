@@ -100,17 +100,12 @@ int lx_metal_capture(uint32_t token, uint32_t width, uint32_t height) {
 }
 #endif
 
-enum { HISTORY = 512 };
-
-static int compare_time(const void *left, const void *right) {
-    unsigned long long a = *(const unsigned long long *)left, b = *(const unsigned long long *)right;
-    return (a>b)-(a<b);
-}
+#include "pacing.c"
 
 static void presentation(const unsigned long long *times, unsigned long long submitted, unsigned first) {
     unsigned long long gaps[HISTORY], previous = 0;
     unsigned count = 0;
-    for (unsigned long long i = submitted > HISTORY ? submitted-HISTORY : 0; i < submitted; ++i) {
+    for (unsigned long long i = lx_begin(submitted); i < submitted; ++i) {
         unsigned long long t = times[i%HISTORY];
         if (first) {
             if (t == ULLONG_MAX || !t)
@@ -133,6 +128,7 @@ static void presentation(const unsigned long long *times, unsigned long long sub
 
 @implementation LXMetrics {
     dispatch_group_t _pending;
+    struct lx_pacing _pacing;
     unsigned long long _submitted, _shown, _dropped, _idle, _timeouts, _times[HISTORY];
 }
 - (instancetype)init {
@@ -147,15 +143,23 @@ static void presentation(const unsigned long long *times, unsigned long long sub
     @synchronized (self) { ++_timeouts; }
 }
 - (void)watch:(id<MTLDrawable>)drawable {
+    [self watch:drawable handoff:0];
+}
+- (void)displayLink:(double)time {
+    @synchronized (self) {
+        _pacing.links[_pacing.ticks++%HISTORY] = lx_microseconds(time);
+    }
+}
+- (void)watch:(id<MTLDrawable>)drawable handoff:(double)time {
     unsigned long long index;
     @synchronized (self) {
         index = _submitted++;
         _times[index%HISTORY] = ULLONG_MAX;
+        _pacing.handoffs[index%HISTORY] = lx_microseconds(time);
     }
     dispatch_group_enter(_pending);
     [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
-        double t = frame.presentedTime;
-        unsigned long long us = t > 0 && t < (double)ULLONG_MAX/1e6 ? (unsigned long long)(t*1e6+0.5) : 0;
+        unsigned long long us = lx_microseconds(frame.presentedTime);
         @synchronized (self) {
             if (us) ++self->_shown;
             else ++self->_dropped;
@@ -173,6 +177,7 @@ static void presentation(const unsigned long long *times, unsigned long long sub
         fprintf(stderr,"Metal submitted %llu, shown %llu, dropped %llu, unreported %llu, idle ticks %llu, no drawable %llu\n",
                 _submitted,_shown,_dropped,_submitted-_shown-_dropped,_idle,_timeouts);
         presentation(_times,_submitted,first);
+        if (_pacing.ticks) lx_pacing_print(stderr,&_pacing,_times,_submitted);
     }
 }
 @end

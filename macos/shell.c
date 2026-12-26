@@ -152,8 +152,8 @@ static long mapped_file(const word *r) {
     word flags = r[3] & ~0x4000ul;
     int shared = flags == 1 && r[2] == 1;
     if (r[2] & ~3ul || (!shared && flags != 2)) return -13;
-    word request[9] = {0, length, 3, 0x22, ~0ul, [8] = 222};
-    long addr = memory_call(request);
+    word request[9] = {0, length};
+    long addr = memory_file(length);
     if (addr < 0) return addr;
     request[0] = (word)addr;
     word stat[9] = {r[4], (word)addr, [8] = 80};
@@ -328,6 +328,13 @@ long ash_syscall(const word *r) {
 #ifdef GLIBC
     long result;
     if (glibc_call(r, &result)) return result;
+#ifdef LINXNU_WINIT_ROOT
+    if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~(word)02000000) &&
+        glibc_path(r[1], SESSION_POINTER)) {
+        word request[9] = {(word)SESSION_POINTER, r[2], [8] = STREAM_OPEN};
+        return dispatch(request, NULL, NULL, NULL);
+    }
+#endif
 #ifdef LINXNU_BUS
     if (bus_control >= 0 && r[8] == 134 && r[0] == 15) return bus_action(r, valid);
     if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~(word)(3 | 02000000))) {
@@ -389,7 +396,7 @@ long ash_syscall(const word *r) {
     if (r[8] == 134 && r[0] == 13) return pipe_action(r);
 #endif
 #ifdef SESSION
-    if (r[8] != 214 && r[8] != 215 && r[8] != 216 && r[8] != 222 && r[8] != 226)
+    if (r[8] != 214 && r[8] != 215 && r[8] != 216 && r[8] != 222 && r[8] != 226 && r[8] != 233)
         return session_call(r);
 #endif
     switch (r[8]) {
@@ -427,7 +434,7 @@ long ash_syscall(const word *r) {
     case 172: case 173: case 174: case 175: case 176: case 177: case 178:
         return dispatch(r, valid, receive, send_bytes);
     case 65: case 66: return vectors(r);
-    case 214: case 215: case 216: case 222: case 226: return memory(r);
+    case 214: case 215: case 216: case 222: case 226: case 233: return memory(r);
     default: return -38;
     }
 }

@@ -13,7 +13,7 @@ enum {
 
 struct region {
     word first, start, end, last;
-    unsigned access;
+    unsigned access, file_copy;
 };
 
 static struct region regions[MAX_RANGES + 2], heap;
@@ -41,7 +41,7 @@ static int reserve(struct region *r, word bytes) {
         return 0;
     }
     word start = round_up(first) + PAGE;
-    *r = (struct region){first, start, start, first + length, 0};
+    *r = (struct region){first, start, start, first + length, 0, 0};
     return 1;
 }
 
@@ -107,13 +107,14 @@ static size_t split(word p) {
 static void merge(size_t index) {
     if (!index || index >= count) return;
     struct region *left = &regions[index - 1], *right = &regions[index];
-    if (left->end != right->start || left->access != right->access) return;
+    if (left->end != right->start || left->access != right->access ||
+        left->file_copy != right->file_copy) return;
     left->end = right->end;
     left->last = right->last;
     remove_span(index, 1);
 }
 
-static long allocate(word n, word access) {
+static long allocate(word n, word access, unsigned file_copy) {
     if (count >= MAX_RANGES || n > MAP_BUDGET - used) return -12;
     struct region r;
     word extra = n < GROW_LIMIT ? n : GROW_LIMIT;
@@ -123,10 +124,35 @@ static long allocate(word n, word access) {
         return -12;
     }
     r.access = (unsigned)access;
+    r.file_copy = file_copy;
     r.end = r.start + n;
     insert(locate(r.start), r);
     used += n;
     return (long)r.start;
+}
+
+long memory_file(word length) {
+    if (!length || length > MAP_BUDGET) return -22;
+    return allocate(round_up(length), 3, 1);
+}
+
+static long replace_pages(word p, word n, unsigned access) {
+    void *fresh = mmap((void *)p, n, protection(access), MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0);
+    return fresh == MAP_FAILED ? -12 : 0;
+}
+
+static long discard(word p, word n) {
+    if (p >= heap.start && p + n <= heap.end) {
+        word first = (p - heap.start) / PAGE;
+        unsigned access = heap_access[first];
+        for (word i = 1; i < n / PAGE; ++i)
+            if (heap_access[first + i] != access) return -22;
+        return replace_pages(p, n, access);
+    }
+    size_t i = locate(p);
+    if (i == count || p < regions[i].start || p + n > regions[i].end) return -12;
+    if (regions[i].file_copy) return -22;
+    return replace_pages(p, n, regions[i].access);
 }
 
 static long change(word p, word n, word access, int unmap) {
@@ -182,7 +208,7 @@ static long resize(word p, word old, word length, word flags) {
     }
     if (!flags || old > MOVE_LIMIT) return -12;
     if (!(access & 1)) return -14;
-    long dest = allocate(n, 3);
+    long dest = allocate(n, 3, r->file_copy);
     if (dest < 0) return dest;
     memcpy((void *)dest, (const void *)p, old);
     long rc = access == 3 ? 0 : change((word)dest, n, access, 0);
@@ -204,13 +230,7 @@ static long set_break(word requested) {
             return (long)current_break;
         memset(heap_access + (heap.end - heap.start) / PAGE, 3, (end - heap.end) / PAGE);
     } else if (end < heap.end) {
-        word length = heap.last - end;
-        if (munmap((void *)end, length)) return (long)current_break;
-        void *tail = mmap((void *)end, length, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (tail != (void *)end) {
-            if (tail != MAP_FAILED) munmap(tail, length);
-            heap.last = end;
-        }
+        if (replace_pages(end, heap.end - end, 0)) return (long)current_break;
     }
     heap.end = end;
     current_break = requested;
@@ -221,15 +241,19 @@ long memory_call(const word *r) {
     if (!r) return -14;
     word nr = r[8], p = r[0], n = r[1], access = r[2];
     if (nr == 214) return set_break(p);
-    if (nr != 215 && nr != 216 && nr != 222 && nr != 226) return -38;
+    if (nr == 233) {
+        if (access != 4 || p % PAGE) return -22;
+        if (!n) return 0;
+    } else if (nr != 215 && nr != 216 && nr != 222 && nr != 226) return -38;
     if (!n || n > MAP_BUDGET) return -22;
     n = round_up(n);
     if (nr == 222) {
         if (access & ~3ul) return -13;
         if ((r[3] & ~0x24000ul) != 0x22 || (r[4] != ~0ul && r[4] != 0xfffffffful) || r[5]) return -22;
-        return allocate(n, access);
+        return allocate(n, access, 0);
     }
     if (p % PAGE || p > ULONG_MAX - n) return -22;
+    if (nr == 233) return discard(p, n);
     if (nr == 216) return resize(p, n, access, r[3]);
     if (nr == 226 && (access & ~3ul)) return -13;
     return change(p, n, access, nr == 215);

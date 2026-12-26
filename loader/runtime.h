@@ -111,6 +111,9 @@ static word *glibc_stack(unsigned char *top) {
         bus_fd >= 0 ? "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus" : NULL,
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
+#ifdef LINXNU_WINIT_ROOT
+        SESSION_CURSOR_PATH,
+#endif
         "XDG_RUNTIME_DIR=/tmp", "XDG_CACHE_HOME=/tmp", "XDG_SESSION_TYPE=wayland",
         "WAYLAND_DISPLAY=linxnu-private", "WAYLAND_SOCKET=64", "XKB_CONFIG_ROOT=/usr/share/X11/xkb",
         "XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose", "FONTCONFIG_FILE=/etc/fonts/fonts.conf",
@@ -286,8 +289,8 @@ static long plugin_metadata(const struct mapped_image *m, const word *r) {
         return 0;
     }
     if (r[0] || r[1] != length || r[2] != 1 || r[3] != 1 || r[5]) return -13;
-    word request[9] = {0, length, 3, 0x22, ~0ul, [8] = 222};
-    long address = memory_call(request);
+    word request[9] = {0, length};
+    long address = memory_file(length);
     if (address < 0) return address;
     request[0] = (word)address;
 #ifdef LINXNU_QT_ROOT

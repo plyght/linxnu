@@ -25,11 +25,30 @@ def dismiss_overlay(seat):
         seat.sendall(struct.pack("<qqHHi", ns // 10**9, ns // 1000 % 10**6, 1, 1, state))
 
 
-def running(notice, compositor, panel, shell):
+def output_scale(session, event):
+    if event not in (b"1", b"2"):
+        raise RuntimeError("Invalid AppKit backing scale")
+    scale = int(event)
+    output = session.request("Outputs")["Outputs"]["winit"]
+    if output["logical"]["scale"] != scale:
+        action = {"Scale": {"scale": {"Specific": scale}}}
+        reply = session.request({"Output": {"output": "winit", "action": action}})
+        if reply.get("OutputConfigChanged") != "Applied":
+            raise RuntimeError("Niri refused the AppKit backing scale")
+        output = session.request("Outputs")["Outputs"]["winit"]
+        if output["logical"]["scale"] != scale:
+            raise RuntimeError("Niri did not apply the AppKit backing scale")
+    return output
+
+
+def running(session, notice, compositor, panel, shell):
     if select.select([notice], [], [], 0.25)[0]:
-        if notice.recv(1) != b"C":
+        event = notice.recv(1)
+        if not event:
             raise RuntimeError("Window controller disconnected")
-        return False
+        if event == b"C":
+            return False
+        output_scale(session, event)
     if compositor.poll() is not None:
         raise RuntimeError("The Linux compositor stopped")
     return panel.poll() is None and shell.poll() is None
@@ -92,6 +111,9 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
             [BUILD / "dbus-daemon"], cwd, errors) as bus, desktop(
                 command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
         window.close()
+        parent.settimeout(10)
+        output_scale(session, parent.recv(1))
+        parent.settimeout(None)
         dismiss_overlay(session.seat)
         client_name = "root-qs-egl" if egl else "root-qs"
         runner = "desktop-egl" if app_egl else "desktop-root"
@@ -101,9 +123,8 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
 
 
 def run_window(state):
-    _, notice, niri, panel, shell = state
     try:
-        while running(notice, niri, panel, shell):
+        while running(*state):
             pass
     except KeyboardInterrupt:
         pass

@@ -647,6 +647,11 @@ mac-workstation: mac-root-session mac-desktop-root mac-bus
 	python3 -B tests/launcher.py
 .PHONY: arm-notifications mac-notifications arm-wayland-commands mac-wayland-commands arm-foot mac-foot
 NOTIFICATION_APPS = build/root-winit build/root-qs
+.PHONY: arm-scale mac-scale
+arm-scale: arm-workstation
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_scale.py build/desktop-roots/ext4.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
+mac-scale: mac-workstation
+	python3 -B tests/desktop_scale.py build/desktop-roots/ext4.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 arm-notifications: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/notifications.py build/desktop-roots/ext4.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon build/gdbus
 mac-notifications: mac-workstation

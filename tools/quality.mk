@@ -1,10 +1,16 @@
 .PHONY: format-check lint typecheck quality blood-quality check-pool check-scripts check-input-flow
 
 check: check-pool check-scripts check-input-flow
+.PHONY: check-pacing
+check: check-pacing
+check-pacing: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/pacing.c -o build/test-pacing
+	./build/test-pacing
+
 .PHONY: check-client-exec check-desktop-imports
 check: check-client-exec check-desktop-imports
 check-desktop-imports:
-	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config'
+	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config, desktop_scale'
 	PYTHONPATH=tests python3 -B -c 'import partition_reader, launcher, session_config'
 	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline
 ifeq ($(shell uname -s),Darwin)
