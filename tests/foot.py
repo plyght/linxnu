@@ -1,14 +1,17 @@
 import os
+import struct
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 from desktop_commands import KEYS, WIDTH, captures, dismiss, locked, require, send_input, type_line
+from applications import fork_connection
 from launch import desktop_clients
 from private_bus import session_bus
 from quickshell import LAYER
-from session import desktop, root_image, shared_root
+from session import desktop, root_image, session_owner, shared_root
+from shared_root import CWD, HEADER, REPLY, read
 from volumes import digest
 
 
@@ -26,7 +29,7 @@ def focused(session, panel, shell, app, count):
     raise ValueError(f"No focused {app} window")
 
 
-def editor(seat, stream):
+def editor(seat, stream, *, save_home=False):
     def screen(opened):
         deadline = time.monotonic() + 65
         for frame in stream:
@@ -35,20 +38,40 @@ def editor(seat, stream):
             if frame.count(bytes.fromhex("242424ff")) > 240000 and (white > 3000 if opened else white < 1000):
                 return
 
-    type_line(seat, "mg -n /tmp/note")
+    path = "pond-note" if save_home else "/tmp/note"
+    type_line(seat, f"umask 077; mg -n {path}")
     screen(True)
     type_line(seat, "aurora desktop")
     send_input(seat, [(1, 29, 1), *((1, KEYS[c], value) for c in "xsxc" for value in (1, 0)), (1, 29, 0)])
     screen(False)
-    type_line(seat, 'test $? -eq 0 && test "$(cat /tmp/note)" = "aurora desktop" && echo $((6*7)) >/tmp/answer')
+    type_line(seat, f'test $? -eq 0 && test "$(cat {path})" = "aurora desktop" && echo $((6*7)) >/tmp/answer')
 
 
-def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
-    with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
+def wait_for_output(peer, name, shell):
+    path = b"/tmp/" + name + b"\0"
+    deadline = time.monotonic() + 90
+    peer.settimeout(10)
+    while shell.poll() is None and time.monotonic() < deadline:
+        peer.sendall(HEADER.pack(79, CWD, 0x100, 0, 0, 0, len(path)) + path)
+        status, count = REPLY.unpack(read(peer, REPLY.size))
+        if (status, count) == (0, 128):
+            if struct.unpack_from("<q", read(peer, count), 48)[0] > 0:
+                return
+        elif (status, count) != (-2, 0):
+            raise ValueError(f"Foot output check for {name!r} returned {status}, {count}")
+        time.sleep(0.05)
+    raise ValueError(f"Foot command produced no output in /tmp/{name.decode()}")
+
+
+def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, writer=None):
+    user = "linxnu" if writer else None
+    with shared_root(writer or bash, image, cwd, errors, user=user) as root, session_bus(
+            daemon, cwd, errors, identity=session_owner(root, user)) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
-        with desktop_clients(session, root, bus, cwd, errors, bash, panel, foot=True) as (qs, shell):
+        with fork_connection(root.shell) as observer, desktop_clients(
+                session, root, bus, cwd, errors, bash, panel, foot=True) as (qs, shell):
             terminal = focused(session, qs, shell, "foot", 1)
             deadline = time.monotonic() + 45
             for frame in stream:
@@ -60,10 +83,13 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             previous = session.seat.gettimeout()
             session.seat.settimeout(20)
             try:
-                editor(session.seat, stream)
+                editor(session.seat, stream, save_home=bool(writer))
+                wait_for_output(observer, b"answer", shell)
                 type_line(session.seat, "niri msg -j version >/tmp/niri")
-                type_line(session.seat, "gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
-                          "--method org.freedesktop.DBus.GetId >/tmp/bus")
+                wait_for_output(observer, b"niri", shell)
+                type_line(session.seat, "d=org.freedesktop.DBus; gdbus call --session -d $d -o /org/freedesktop/DBus "
+                          "-m $d.GetId >/tmp/bus")
+                wait_for_output(observer, b"bus", shell)
                 type_line(session.seat, 'test "$(cat /tmp/answer)" = 42 && test -s /tmp/niri && test -s /tmp/bus && weston-simple-shm')
             finally:
                 session.seat.settimeout(previous)

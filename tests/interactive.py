@@ -90,7 +90,7 @@ def start_tee(terminal, shell):
 
 def editor(terminal, shell, *, persistent=False):
     fd = terminal.fileno()
-    path = b"/root/editor-note" if persistent else b"/tmp/note"
+    path = b"/home/linxnu/editor-note" if persistent else b"/tmp/note"
     output = exchange(terminal, b"TERM=xterm-256color mg -n " + path + b"\r", b"(New file)")
     require(b"\x1b[?1049h" in output and b"Mg:" in output and os.tcgetpgrp(fd) != shell.pid,
             "Mg did not open the alternate screen in the foreground")

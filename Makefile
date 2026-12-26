@@ -772,13 +772,19 @@ mac-direct: mac-desktop-root
 mac-direct-desktop: mac-direct mac-workstation
 	python3 -B tests/attached.py --desktop
 
-.PHONY: arm-persistence mac-persistence
-arm-persistence: arm-desktop-root build/ref-persistence.o
+.PHONY: arm-persistence-writer mac-persistence-writer arm-persistence mac-persistence arm-desktop-persistence mac-desktop-persistence
+arm-persistence-writer: arm-desktop-root build/ref-persistence.o
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_PERSISTENCE build/ref-desktop-root.s build/ref-persistence.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-persistence-test
-	python3 -B tests/persistence.py $(ARM_RUN) build/ref-persistence-test build/ref-desktop-root
-mac-persistence: mac-desktop-root
+mac-persistence-writer: mac-desktop-root
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_PERSISTENCE build/desktop-root.s build/persistence.s -o build/persistence-test
+arm-persistence: arm-persistence-writer
+	python3 -B tests/persistence.py $(ARM_RUN) build/ref-persistence-test build/ref-desktop-root
+mac-persistence: mac-persistence-writer
 	python3 -B tests/persistence.py build/persistence-test build/desktop-root
+arm-desktop-persistence: arm-persistence-writer arm-workstation
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/persistence.py --desktop $(WINIT_RUN) build/ref-persistence-test build/ref-desktop-root $(NOTIFICATION_APPS) build/dbus-daemon
+mac-desktop-persistence: mac-persistence-writer mac-workstation
+	python3 -B tests/persistence.py --desktop build/persistence-test build/desktop-root $(NOTIFICATION_APPS) build/dbus-daemon
 
 mac-winit-root: desktop-root-files mac-winit-plan build/keymap.xkb
 	python3 -B loader/root_ui.py
