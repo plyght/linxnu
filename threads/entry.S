@@ -96,15 +96,15 @@ _ash_service:
     b.le Lreturn
     mov x9,x0
     ldr x10,[sp,#264]
-    sub x10,x10,#800
+    sub x10,x10,#816
     mov sp,x10
-    ldr x0,[sp]
+    ldr x0,[sp,#800]
     blr x9
     bl _thread_resolve
     ldr x9,[sp,#784]
     ldr x10,[sp,#792]
     stp x9,x10,[x0]
-    mov x0,#-4
+    ldr x0,[sp]
 Lreturn:
     str x0,[sp]
     mov x16,sp

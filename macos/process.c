@@ -4,6 +4,7 @@
 #include "session.h"
 #ifdef LINXNU_DESKTOP_COMMANDS
 #include "events.h"
+#include <stdatomic.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #ifdef LINXNU_CLIENT_EGL
@@ -34,7 +35,7 @@
 enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
 enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3, TERMINAL = 4, SLAVE = 5 };
 struct handle {
-    int fd, local, cloexec;
+    int fd, local, cloexec, monitor;
 };
 static int channel;
 static pid_t terminal_session;
@@ -47,6 +48,39 @@ static struct action { slot fn, flags, restorer, mask; } child_action;
 static slot signal_mask;
 #ifdef LINXNU_DESKTOP_COMMANDS
 static struct action terminal_actions[16];
+static int terminal_client;
+static atomic_uint terminal_pending;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "terminal notification");
+_Static_assert(SIGHUP == 1 && SIGINT == 2 && SIGQUIT == 3 && SIGTERM == 15, "terminal signal numbers");
+
+static int terminal_native(slot number) {
+    return terminal_client && (number == 1 || number == 2 || number == 3 || number == 15);
+}
+
+static void terminal_signal(int number) {
+    atomic_fetch_or_explicit(&terminal_pending, 1u << (number - 1), memory_order_relaxed);
+}
+
+int session_terminal_pending(slot mask) {
+    unsigned bits = atomic_load_explicit(&terminal_pending, memory_order_relaxed) & ~(unsigned)mask;
+    while (bits) {
+        int bit = __builtin_ctz(bits);
+        unsigned one = 1u << bit;
+        bits &= ~one;
+        if ((atomic_fetch_and_explicit(&terminal_pending, ~one, memory_order_relaxed) & one) &&
+            terminal_actions[bit + 1].fn > 1) return bit + 1;
+    }
+    return 0;
+}
+
+static int terminal_disposition(int number, slot fn) {
+    struct sigaction sa = {0};
+    sa.sa_handler = fn > 1 ? terminal_signal : fn ? SIG_IGN : SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(number, &sa, NULL)) return 0;
+    if (fn <= 1) atomic_fetch_and(&terminal_pending, ~(1u << (number - 1)));
+    return 1;
+}
 #endif
 #ifdef BUNDLE
 static slot app_begin, app_end;
@@ -96,7 +130,13 @@ static int free_slot(slot min) {
 static long release(slot i) {
     if (!allocated(i)) return -9;
     struct handle h = files[i];
-    files[i].fd = -1;
+    files[i] = (struct handle){.fd = -1};
+    if (h.monitor) {
+#ifdef LINXNU_THREADS
+        thread_interrupt_io(h.monitor - 1);
+#endif
+        close(h.monitor - 1);
+    }
     if (h.local) {
 #ifdef LINXNU_THREADS
         thread_interrupt_io(h.fd);
@@ -113,8 +153,17 @@ static long duplicate(slot src, slot dst, int exact, int cloexec) {
     struct handle h = files[src];
     long fd = h.local ? dup(h.fd) : rpc(23, h.fd, 0, 0, 0);
     if (fd < 0) return h.local ? error_code() : fd;
+    int monitor = 0;
+    if (h.monitor) {
+        monitor = fcntl(h.monitor - 1, F_DUPFD_CLOEXEC, 3) + 1;
+        if (!monitor) {
+            long error = error_code();
+            rpc(57, fd, 0, 0, 0);
+            return error;
+        }
+    }
     if (allocated(pos)) release(pos);
-    files[pos] = (struct handle){(int)fd, h.local, cloexec};
+    files[pos] = (struct handle){(int)fd, h.local, cloexec, monitor};
     return pos;
 }
 
@@ -207,8 +256,15 @@ static int client_descriptors(int restore) {
     }
     for (int i = 0; i < SESSION_MAX; ++i) {
         struct handle h = client.descriptors[i];
-        if (h.fd == -1) continue;
+        if (h.fd == -1) {
+            if (h.monitor) return 0;
+            continue;
+        }
         if (h.fd < 0 || h.local < 0 || h.local > SLAVE || h.cloexec) return 0;
+        if (h.monitor) {
+            if (h.local || h.monitor < 4 || !lx_unnamed_socket(h.monitor - 1, SOCK_STREAM)) return 0;
+            fds[count++] = h.monitor - 1;
+        }
         if (h.local) fds[count++] = h.fd;
         else if (h.fd >= SESSION_MAX) return 0;
     }
@@ -228,7 +284,7 @@ int session_reexec(int requests, int broker, int services) {
     if (stat(executable, &current) || current.st_dev != identity.st_dev ||
         current.st_ino != identity.st_ino) return 125;
 #endif
-    client.version = 1;
+    client.version = 2;
     client.pid = getpid();
     client.terminal = terminal_session;
     client.root = channel;
@@ -289,7 +345,7 @@ int session_resume(int input, int output, range_fn check, int *requests, int *br
     }
     close(input);
     size_t header = offsetof(struct client_state, data);
-    if (length <= header || length > header + SESSION_BYTES || client.version != 1 ||
+    if (length <= header || length > header + SESSION_BYTES || client.version != 2 ||
         client.pid != getpid() || (client.terminal && client.terminal != getsid(0)) ||
         client.program >= bundle_count || !bundle_egl[client.program] || client.child.fn > 1 ||
         !client.argc || client.argc > SESSION_ARGS || client.envc > SESSION_ARGS - client.argc) return -1;
@@ -358,7 +414,12 @@ static long execute(const slot *r) {
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};
 #ifdef LINXNU_DESKTOP_COMMANDS
-    memset(terminal_actions, 0, sizeof terminal_actions);
+    for (int i = 1; i < 16; ++i) {
+        if (terminal_native(i) && terminal_actions[i].fn == 1) continue;
+        if (terminal_native(i) && terminal_actions[i].fn > 1 && !terminal_disposition(i, 0)) _exit(125);
+        terminal_actions[i] = (struct action){0};
+    }
+    terminal_client = terminal_session && next.program != 0;
 #endif
     if (suspended_parent >= 0) {
         close(suspended_parent);
@@ -397,7 +458,12 @@ static long clone_process(const slot *r) {
     if (pid >= 0) desktop_terminal_fork(pid);
 #endif
     if (!pid) {
-        if (terminal_session && signal(SIGINT, SIG_DFL) == SIG_ERR) _exit(125);
+        int reset = terminal_session != 0;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        atomic_store(&terminal_pending, 0);
+        if (terminal_client) reset = 0;
+#endif
+        if (reset && signal(SIGINT, SIG_DFL) == SIG_ERR) _exit(125);
         if (suspended_parent >= 0) close(suspended_parent);
         if (barrier[0] >= 0) close(barrier[0]);
         suspended_parent = barrier[1];
@@ -450,8 +516,8 @@ static long child_signal(const slot *r) {
     struct action *target = &child_action;
     if (r[0] != 17) {
 #ifdef LINXNU_DESKTOP_COMMANDS
-        if (!desktop_terminal_active() ||
-            (r[0] != 1 && r[0] != 2 && r[0] != 10 && r[0] != 12 && r[0] != 15)) return -38;
+        if (!terminal_native(r[0]) && (!desktop_terminal_active() ||
+            (r[0] != 1 && r[0] != 2 && r[0] != 10 && r[0] != 12 && r[0] != 15))) return -38;
         target = &terminal_actions[r[0]];
 #else
         return -38;
@@ -466,10 +532,12 @@ static long child_signal(const slot *r) {
         if (updated.fn > 1 && (updated.fn < (slot)app_begin || updated.fn >= (slot)app_end ||
                               updated.fn % 4)) return -22;
     }
-    if (r[2]) {
-        if (!valid(r[2], sizeof child_action, 1)) return -14;
-        memcpy((void *)r[2], target, sizeof child_action);
-    }
+    if (r[2] && !valid(r[2], sizeof child_action, 1)) return -14;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (r[1] && terminal_native(r[0]) && !terminal_disposition((int)r[0], updated.fn))
+        return error_code();
+#endif
+    if (r[2]) memcpy((void *)r[2], target, sizeof child_action);
     *target = updated;
     return 0;
 }
@@ -529,7 +597,7 @@ static long new_pipe(slot dst, slot flags) {
     kind = flags & LINUX_NONBLOCK ? NONBLOCKING_PIPE : BLOCKING_PIPE;
 #endif
     for (int i = 0; i < 2; ++i)
-        files[indices[i]] = (struct handle){fds[i], kind, !!(flags & CLOSE_EXEC)};
+        files[indices[i]] = (struct handle){fds[i], kind, !!(flags & CLOSE_EXEC), 0};
     memcpy((void *)dst, indices, sizeof indices);
     return 0;
 }
@@ -603,13 +671,13 @@ static long path_call(const slot *r) {
         if (!strncmp((const char *)packet.bytes, "/dev/pts/", 9)) {
             int slave = desktop_terminal_slave((const char *)packet.bytes, r[2]);
             if (slave < 0) return slave;
-            files[i] = (struct handle){slave, SLAVE, !!(r[2] & CLOSE_EXEC)};
+            files[i] = (struct handle){slave, SLAVE, !!(r[2] & CLOSE_EXEC), 0};
             return i;
         }
 #endif
         long fd = rpc(56, dir, r[2], r[3], n);
         if (fd < 0) return fd;
-        files[i] = (struct handle){(int)fd, 0, !!(r[2] & CLOSE_EXEC)};
+        files[i] = (struct handle){(int)fd, 0, !!(r[2] & CLOSE_EXEC), 0};
         return i;
     }
     if (nr == 79 || nr == 78 || nr == 291) {
@@ -695,7 +763,22 @@ static long io(const slot *r) {
         return rc < 0 ? error_code() : rc;
 #endif
     }
-    if (reading) return receive(dst, n, rpc(nr, h.fd, n, r[3], 0));
+    if (reading) {
+        for (;;) {
+            long rc = rpc(nr, h.fd, n, r[3], 0);
+            if (nr != 63 || rc != -11 || !h.monitor || rpc(25, h.fd, 3, 0, 0))
+                return receive(dst, n, rc);
+            struct pollfd wait = {h.monitor - 1, POLLIN, 0};
+#ifdef LINXNU_THREADS
+            if (thread_poll(&wait, 1, -1) < 0) return error_code();
+#else
+            if (poll(&wait, 1, -1) < 0) return error_code();
+#endif
+            if (wait.revents != POLLIN || !allocated(r[0]) || files[r[0]].monitor != h.monitor)
+                return -9;
+            if (n && !valid(dst, n, 1)) return -14;
+        }
+    }
     if (n) memcpy(packet.bytes, (void *)dst, n);
     return rpc(nr, h.fd, n, r[3], n);
 }
@@ -743,6 +826,8 @@ static long wait_input(const slot *r) {
         if (fd < 0) continue;
         if (!allocated(fd)) entries[i].ready = 32;
         else if (files[fd].local) local[i].fd = files[fd].fd;
+        else if (files[fd].monitor)
+            local[i] = (struct pollfd){files[fd].monitor - 1, events & POLLIN, 0};
         else entries[i].ready = events;
         if (entries[i].ready) ++ready;
     }
@@ -780,6 +865,23 @@ long session_call(const slot *r) {
     case 78: case 79: case 291: case 439: case 452:
         return path_call(r);
     case 36: case 37: case 38: case 276: return pair_call(r);
+    case 26: {
+        if (x & ~(slot)(LINUX_NONBLOCK | CLOSE_EXEC)) return -22;
+        int i = free_slot(0);
+        if (i < 0) return i;
+        int monitor;
+        long fd = session_watch(channel, x & LINUX_NONBLOCK, &monitor);
+        if (fd < 0) return fd;
+        files[i] = (struct handle){(int)fd, 0, !!(x & CLOSE_EXEC), monitor + 1};
+        return i;
+    }
+    case 27: case 28: {
+        if (!allocated(x)) return -9;
+        if (files[x].local) return -22;
+        if (nr == 28) return rpc(nr, files[x].fd, y, 0, 0);
+        int n = capture_string(y, (char *)packet.bytes, SESSION_PATH);
+        return n < 0 ? n : rpc(nr, files[x].fd, (unsigned)z, 0, n);
+    }
     case 88: return update_times(r);
     case 59: return new_pipe(x, y);
     case 72:
@@ -834,7 +936,7 @@ long session_call(const slot *r) {
         if (i < 0) return i;
         long fd = rpc(nr, y, 0, 0, n);
         if (fd < 0) return fd;
-        files[i] = (struct handle){(int)fd, 0, (int)(y & 1)};
+        files[i] = (struct handle){(int)fd, 0, (int)(y & 1), 0};
         return i;
     }
     case 278: {
@@ -865,9 +967,13 @@ long session_call(const slot *r) {
             if (flags < 0) return error_code();
             return (flags & 3) | (h.local == NONBLOCKING_PIPE ? LINUX_NONBLOCK : 0);
         }
-        if (y != 3) return -22;
+        if (y != 3 && !(y == 4 && h.monitor)) return -22;
         break;
     case 29:
+        if (h.monitor && y == 0x541b) {
+            if (!valid(z, sizeof(int), 1)) return -14;
+            return receive(z, sizeof(int), rpc(nr, h.fd, y, 0, 0));
+        }
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (h.local == SLAVE && y == 0x540e && !z && terminal_session == getpid()) {
             if ((ioctl(h.fd, TIOCSCTTY, 0) && tcgetpgrp(h.fd) != getpid()) ||
@@ -908,7 +1014,7 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
     for (int i = 0; i < 3; ++i) {
         int copy = dup((terminal || io == SESSION_STREAM) && i == 2 ? 1 : i);
         if (copy < 0) return -1;
-        files[i] = (struct handle){copy, terminal ? TERMINAL : EXTERNAL, 0};
+        files[i] = (struct handle){copy, terminal ? TERMINAL : EXTERNAL, 0, 0};
     }
 #ifdef LINXNU_ROOT
     struct session_profile profile = {.home = "HOME=/root", .runtime = "XDG_RUNTIME_DIR=/run/user/0"};

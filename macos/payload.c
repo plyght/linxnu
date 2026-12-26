@@ -23,7 +23,7 @@ long linxnu_run(void *arena,word bytes,void (*output)(const char *,int),
                   unsigned long long (*now)(void), exercise_fn exercise) {
     log_fn=output;
     now_fn=now;
-    linux_start(arena,bytes);
+    linux_start_hosted(arena,bytes);
     const struct gate g={lkl_syscall,copy_out};
     long pid=dispatch(&g,172,0);
     long rc=dispatch(&g,160,(word)uts);
@@ -31,7 +31,7 @@ long linxnu_run(void *arena,word bytes,void (*output)(const char *,int),
     console(uts,5);
     puts_host("\n");
     int error=check_fixture() || check_stream();
-    if (!error && exercise) error=exercise(linux_uname, shell_call, lkl_syscall);
+    if (!error && exercise) error=exercise(linux_uname, shell_call, linux_syscall);
     linux_stop();
     if (error || pid!=1 || rc || uts[0]!='L' || uts[1]!='i' || uts[2]!='n' ||
         uts[3]!='u' || uts[4]!='x') return -1;

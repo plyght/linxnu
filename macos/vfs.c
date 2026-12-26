@@ -18,12 +18,19 @@ struct proc_snapshot {
     char bytes[];
 };
 
+struct watch {
+    struct watch *next;
+    int fd, ends[2], ready, flags, refs;
+};
+static struct watch *watches;
+
 struct peer {
     int channel, cwd, mask, handles[SESSION_MAX];
     struct proc_snapshot *snapshots[SESSION_MAX];
     int graphical;
     unsigned char digestible[SESSION_MAX];
-    int received;
+    struct watch *watch[SESSION_MAX];
+    int received, outgoing;
     size_t used, pending;
     struct packet *packet;
 };
@@ -47,33 +54,12 @@ extern const unsigned char elf[] __asm__("_session_elf");
 extern const unsigned char end[] __asm__("_session_elf_end");
 
 static int receive_part(struct peer *s, size_t length) {
-    union ancillary rights = {0};
-    struct iovec iov = {(unsigned char *)s->packet + s->used, length - s->used};
-    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = rights.bytes,
-                         .msg_controllen = sizeof rights.bytes};
-    ssize_t n;
-    do n = recvmsg(s->channel, &msg, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    ssize_t n = session_receive(s->channel, (unsigned char *)s->packet + s->used, length - s->used,
+                                s->used ? NULL : &s->received, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     if (n <= 0) return -1;
-    int bad = msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC);
-    for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len < CMSG_LEN(0)) {
-            bad = 1;
-            continue;
-        }
-        size_t bytes = c->cmsg_len - CMSG_LEN(0);
-        if (bytes != sizeof(int) || s->used || s->received) bad = 1;
-        for (size_t i = 0; i + sizeof(int) <= bytes; i += sizeof(int)) {
-            int fd;
-            memcpy(&fd, (unsigned char *)CMSG_DATA(c) + i, sizeof fd);
-            if (bad || !lx_unnamed_socket(fd, SOCK_STREAM)) {
-                close(fd);
-                bad = 1;
-            } else s->received = fd + 1;
-        }
-    }
     s->used += (size_t)n;
-    return bad ? -1 : s->used == length;
+    return s->used == length;
 }
 
 static long call(long nr, long a, long b, long c, long d, long e) {
@@ -124,6 +110,17 @@ static long close_handle(struct peer *s, int i) {
     struct proc_snapshot *data = s->snapshots[i];
     if (data && !--data->refs) free(data);
     s->snapshots[i] = NULL;
+    struct watch *w = s->watch[i];
+    s->watch[i] = NULL;
+    if (w && !--w->refs) {
+        struct watch **link = &watches;
+        while (*link != w) link = &(*link)->next;
+        *link = w->next;
+        close(w->ends[0]);
+        close(w->ends[1]);
+        close_linux(w->fd);
+        free(w);
+    }
     int fd = s->handles[i] - 1;
     s->handles[i] = 0;
     return close_linux(fd);
@@ -132,6 +129,29 @@ static long close_handle(struct peer *s, int i) {
 static struct proc_snapshot *share_snapshot(struct proc_snapshot *data) {
     if (data) ++data->refs;
     return data;
+}
+
+static struct watch *share_watch(struct watch *w) {
+    if (w) ++w->refs;
+    return w;
+}
+
+static int signal_watches(int reading) {
+    for (struct watch *w = watches; w; w = w->next) {
+        if (w->ready && !reading) continue;
+        struct pollfd file = {w->fd, 1, 0};
+        long timeout[2] = {0};
+        long rc = call(73, (long)&file, 1, (long)timeout, 0, 0);
+        if (rc < 0 || (file.revents & ~1)) return -1;
+        if (w->ready == !!rc) continue;
+        char byte = 1;
+        ssize_t n;
+        do n = rc ? send(w->ends[1], &byte, 1, MSG_DONTWAIT) :
+                    recv(w->ends[0], &byte, 1, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+        if (n != 1) return -1;
+        w->ready = !!rc;
+    }
+    return 0;
 }
 
 static void discard(struct peer *s) {
@@ -161,6 +181,7 @@ static long replicate(struct peer *src, int fd) {
         }
         dst->handles[j] = (int)clone + 1;
         dst->snapshots[j] = share_snapshot(src->snapshots[j]);
+        dst->watch[j] = share_watch(src->watch[j]);
     }
     dst->mask = src->mask;
     dst->channel = fd;
@@ -181,6 +202,34 @@ static long remember(struct peer *s, long fd) {
 
 static int lookup(struct peer *s, slot token) {
     return token < SESSION_MAX ? s->handles[token] - 1 : -1;
+}
+
+static long create_watch(struct peer *s, slot flags) {
+    if (flags & ~04000ul) return -22;
+    long token = remember(s, single(26, 04000));
+    if (token < 0) return token;
+    struct watch *w = calloc(1, sizeof *w);
+    if (!w || socketpair(AF_UNIX, SOCK_STREAM, 0, w->ends)) {
+        int error = w ? -24 : -12;
+        close_handle(s, (int)token);
+        free(w);
+        return error;
+    }
+    w->fd = (int)single(23, lookup(s, token));
+    if (w->fd < 0) {
+        int error = w->fd;
+        close_handle(s, (int)token);
+        close(w->ends[0]);
+        close(w->ends[1]);
+        free(w);
+        return error;
+    }
+    w->flags = (int)flags;
+    w->next = watches;
+    watches = w;
+    s->watch[token] = share_watch(w);
+    s->outgoing = w->ends[0] + 1;
+    return token;
 }
 
 #if defined(LINXNU_ROOT) && defined(LINXNU_THREADS)
@@ -538,6 +587,18 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         return previous;
     }
     if (single(50, s->cwd) || single(166, s->mask) < 0) return -5;
+    if (nr == 26) {
+        if (p->size || y != 1 || z) return -22;
+        return create_watch(s, x);
+    }
+    if (nr == 27 || nr == 28) {
+        if (fd < 0) return -9;
+        if (!s->watch[x]) return -22;
+        if (nr == 28) return p->size ? -22 : call(nr, fd, y, 0, 0, 0);
+        if (!p->size || p->size > SESSION_PATH || p->bytes[p->size - 1] ||
+            strlen(name) + 1 != p->size) return -22;
+        return call(nr, fd, path, y, 0, 0);
+    }
     if (nr == 17 || nr == 113 || nr == 160) {
         slot n = nr == 17 ? y : nr == 113 ? 16 : 390;
         if (!n || n > SESSION_IO) return -22;
@@ -685,10 +746,19 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     switch (nr) {
     case 23: {
         long token = remember(s, single(23, fd));
-        if (token >= 0) s->snapshots[token] = share_snapshot(data);
+        if (token >= 0) {
+            s->snapshots[token] = share_snapshot(data);
+            s->watch[token] = share_watch(s->watch[x]);
+        }
         return token;
     }
     case 25: {
+        if (s->watch[x]) {
+            if (y == 3) return s->watch[x]->flags;
+            if (y != 4 || (z & ~04000ul)) return -22;
+            s->watch[x]->flags = (int)z;
+            return 0;
+        }
         if (y == 5 || y == 6) {
             if (p->size != 32) return -22;
             memset(p->bytes + 24, 0, 4);
@@ -698,6 +768,16 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         }
         long flags = y == 3 ? call(nr, fd, y, 0, 0, 0) : -22;
         return flags < 0 ? flags : translate_flags(flags);
+    }
+    case 29: {
+        if (!s->watch[x] || y != 0x541b || p->size) return -25;
+        int bytes = 0;
+        long rc = call(nr, fd, y, (long)&bytes, 0, 0);
+        if (!rc) {
+            memcpy(p->bytes, &bytes, sizeof bytes);
+            *out = sizeof bytes;
+        }
+        return rc;
     }
     case 46: return call(nr, fd, y, 0, 0, 0);
     case 50: return replace_directory(s, single(23, fd));
@@ -748,15 +828,16 @@ static int serve(struct peer *s) {
         reply.result = handle(s, s->packet, &reply.size, s->received - 1);
         if (s->received && reply.result < 0) close(s->received - 1);
         s->received = 0;
+        if (watches && signal_watches(s->packet->nr == 63)) return -1;
         if (reply.size > SESSION_IO) return -1;
         memcpy(result, &reply, sizeof reply);
         s->pending = sizeof reply + reply.size;
         s->used = 0;
     }
-    ssize_t n;
-    do n = send(s->channel, result + s->used, s->pending, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    ssize_t n = session_send(s->channel, result + s->used, s->pending, s->outgoing - 1, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     if (n <= 0) return -1;
+    s->outgoing = 0;
     s->pending -= (size_t)n;
     s->used = s->pending ? s->used + (size_t)n : 0;
     return 0;
@@ -778,8 +859,13 @@ static int poll_peers(void) {
             return -1;
         }
         for (int i = 0; i < SESSION_PEERS; ++i)
-            if (watches[i].revents && peers[i].channel == watches[i].fd && serve(&peers[i]) < 0)
+            if (watches[i].revents && peers[i].channel == watches[i].fd && serve(&peers[i]) < 0) {
                 discard(&peers[i]);
+                if (signal_watches(0)) {
+                    for (int j = 0; j < SESSION_PEERS; ++j) discard(&peers[j]);
+                    return -1;
+                }
+            }
     }
 }
 

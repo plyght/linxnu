@@ -1,6 +1,7 @@
 import hashlib
 import mmap
 import os
+import select
 import shutil
 import socket
 import statistics
@@ -84,11 +85,97 @@ def check_digests(root):
     call(first, 57)
 
 
+def notifications(root):
+    first, second, last = root
+    call(first, 26, expected=-22)
+    call(first, 26, 0o4001, 1, expected=-22)
+    first.sendall(HEADER.pack(26, 0o4000, 1, 0, 0, 0, 0))
+    data, fds, flags, _ = socket.recv_fds(first, REPLY.size, 1)
+    if len(fds) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+        raise ValueError("Missing inotify readiness socket")
+    with socket.socket(fileno=fds[0]) as ready:
+        if data + read(first, REPLY.size - len(data)) != REPLY.pack(0, 0):
+            raise ValueError("Unexpected inotify descriptor")
+        check_events(first, second, last, ready)
+    print("PASS Linux file notifications across clients, duplicated handles and watch removal")
+
+
+def check_events(first, second, last, ready):
+    def pending(size):
+        readable = bool(select.select([ready], [], [], 0)[0])
+        if readable != bool(size) or call(first, 29, 1, 0x541b) != struct.pack("<i", size):
+            raise ValueError(f"Expected {size} pending Linux notification bytes")
+
+    path = b"/tmp/watched\0"
+    directory = b"/tmp\0"
+    call(first, 27, body=b"/tmp", expected=-22)
+    call(first, 27, body=directory + b"ignored\0", expected=-22)
+    call(second, 27, 0, 0x100, body=directory, expected=-9)
+    call(first, 27, 0, 0x300, body=directory, expected=1)
+    call(first, 23, expected=1)
+    call(first, 25, 1, 3, expected=0o4000)
+    call(first, 25, 0, 4, 0)
+    call(first, 25, 1, 3)
+    call(first, 25, 0, 4, 0o4000)
+    call(first, 57)
+    pending(0)
+    call(first, 63, 1, 512, expected=-11)
+    call(second, 56, CWD, 0o302, 0o600, path)
+    call(second, 57)
+    pending(32)
+    call(first, 63, 1, 16, expected=-22)
+    pending(32)
+    call(last, 35, CWD, body=path)
+    pending(64)
+    events = call(first, 63, 1, 512, expected=64)
+    if events != b"".join(struct.pack("<iIII16s", 1, mask, 0, 16, b"watched") for mask in (0x100, 0x200)):
+        raise ValueError("File creation and removal events did not match across Linux processes")
+    pending(0)
+    call(first, 28, 1, 1)
+    pending(16)
+    if call(first, 63, 1, 512, expected=16) != struct.pack("<iIII", 1, 0x8000, 0, 0):
+        raise ValueError("Missing watch removal notification")
+    call(first, 63, 1, 512, expected=-11)
+    pending(0)
+    call(first, 57, 1)
+    if not select.select([ready], [], [], 2)[0] or ready.recv(1):
+        raise ValueError("Notification socket survived the last Linux close")
+
+
+def check_clocks(peer):
+    def nanos(data, offset=0):
+        seconds, fraction = struct.unpack_from("<qq", data, offset)
+        if not 0 <= fraction < 1_000_000_000:
+            raise ValueError("Invalid Linux nanosecond field")
+        return seconds * 1_000_000_000 + fraction
+
+    path = b"/tmp/timestamp-check\0"
+    earliest = time.time_ns() - 1_000_000_000
+    start = nanos(call(peer, 113, 1, 16))
+    wall = nanos(call(peer, 113, 0, 16))
+    call(peer, 56, CWD, 0o302, 0o600, path)
+    created = nanos(call(peer, 80), 88)
+    time.sleep(0.125)
+    call(peer, 64, body=b"x", expected=1)
+    modified = nanos(call(peer, 80), 88)
+    end = nanos(call(peer, 113, 1, 16))
+    call(peer, 57)
+    call(peer, 35, CWD, body=path)
+    latest = time.time_ns() + 1_000_000_000
+    if not (earliest <= wall <= latest and earliest <= created < modified <= latest):
+        raise ValueError("Linux wall time and file timestamps must track the host clock")
+    if not (0 <= start < end <= time.monotonic_ns() and end - start >= 100_000_000):
+        raise ValueError("Linux monotonic clock stopped or used Unix time")
+    print("PASS Linux wall time, monotonic intervals and file timestamps after idle")
+
+
 def exercise(root):
     first, second, last = root
     for channel in root:
         channel.settimeout(20)
     check_digests(root)
+    notifications(root)
+    check_clocks(first)
     path = b"/tmp/desktop-check\0"
     opening = HEADER.pack(56, CWD, 2, 0, 0, 0, len(path))
     second.sendall(opening[:1])

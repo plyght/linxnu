@@ -42,7 +42,7 @@ static int accept_state(int argc, char **argv) {
         assert(next.offsets[i] == i * 256 && !memcmp(next.data + next.offsets[i], expected, 256));
     }
     pid_t pid = getpid();
-    int fds[] = {root, request, lifetime[0], lifetime[1], files[5].fd, files[255].fd};
+    int fds[] = {root, request, lifetime[0], lifetime[1], files[5].fd, files[255].fd, files[4].monitor - 1};
     for (unsigned i = 0; i < sizeof fds / sizeof *fds; ++i) {
         assert(fcntl(fds[i], F_GETFD) == FD_CLOEXEC);
         assert(write(fds[i], &pid, sizeof pid) == sizeof pid);
@@ -51,15 +51,15 @@ static int accept_state(int argc, char **argv) {
 }
 
 static void round_trip(void) {
-    int pipes[6][2];
-    for (int i = 0; i < 6; ++i) {
+    int pipes[7][2];
+    for (int i = 0; i < 7; ++i) {
         if (i == 2 || i == 4) assert(!pipe(pipes[i]));
         else assert(!socketpair(AF_UNIX, i == 1 ? SOCK_DGRAM : SOCK_STREAM, 0, pipes[i]));
     }
     pid_t pid = fork();
     assert(pid >= 0);
     if (!pid) {
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 7; ++i) {
             close(pipes[i][0]);
             assert(!fcntl(pipes[i][1], F_SETFD, FD_CLOEXEC));
         }
@@ -68,9 +68,9 @@ static void round_trip(void) {
         int lifetime[2] = {pipes[2][1], pipes[3][1]};
         desktop_terminal_exec(lifetime, 1);
         for (int i = 0; i < SESSION_MAX; ++i) files[i].fd = -1;
-        files[4] = (struct handle){9, 0, 0};
-        files[5] = (struct handle){pipes[4][1], BLOCKING_PIPE, 0};
-        files[255] = (struct handle){pipes[5][1], EXTERNAL, 0};
+        files[4] = (struct handle){9, 0, 0, pipes[6][1] + 1};
+        files[5] = (struct handle){pipes[4][1], BLOCKING_PIPE, 0, 0};
+        files[255] = (struct handle){pipes[5][1], EXTERNAL, 0, 0};
         terminal_session = getsid(0);
         signal_mask = 0x82;
         child_action.fn = 1;
@@ -85,10 +85,10 @@ static void round_trip(void) {
         assert(pack("over", 1) == -7);
         _exit(session_reexec(pipes[1][1], getppid(), 7));
     }
-    for (int i = 0; i < 6; ++i) close(pipes[i][1]);
+    for (int i = 0; i < 7; ++i) close(pipes[i][1]);
     int status;
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 42);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         pid_t observed;
         assert(read(pipes[i][0], &observed, sizeof observed) == sizeof observed && observed == pid);
         close(pipes[i][0]);
@@ -101,13 +101,13 @@ static void refuse(unsigned test) {
     int root[2];
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, root));
     static struct client_state bad;
-    bad = (struct client_state) {.version = 1, .pid = getpid(), .root = root[0], .requests = -1,
+    bad = (struct client_state) {.version = 2, .pid = getpid(), .root = root[0], .requests = -1,
                                .lifetime = {-1, -1}, .program = 1, .argc = 1, .data = "a"};
     for (int i = 0; i < SESSION_MAX; ++i) bad.descriptors[i].fd = -1;
     size_t n = offsetof(struct client_state, data) + 2;
     switch (test) {
     case 0: n = 4; break;
-    case 1: bad.version = 2; break;
+    case 1: bad.version = 1; break;
     case 2: bad.argc = UINT_MAX; break;
     case 3: bad.envc = UINT_MAX; break;
     case 4: bad.program = 0; break;
@@ -117,13 +117,17 @@ static void refuse(unsigned test) {
     case 8: ++n; break;
     case 9: bad.child.fn = 9; break;
     case 10: bad.lifetime[0] = root[0]; break;
-    case 11: bad.descriptors[5] = (struct handle){2, EXTERNAL, 0}; break;
-    case 12: bad.descriptors[7] = (struct handle){4, -1, 0}; break;
-    case 13: bad.descriptors[7] = (struct handle){2000, 0, 0}; break;
+    case 11: bad.descriptors[5] = (struct handle){2, EXTERNAL, 0, 0}; break;
+    case 12: bad.descriptors[7] = (struct handle){4, -1, 0, 0}; break;
+    case 13: bad.descriptors[7] = (struct handle){2000, 0, 0, 0}; break;
     case 14: bad.requests = root[1]; break;
     case 15: bad.terminal = -1; break;
     case 16: n = sizeof bad; break;
     case 17: assert(dup(sockets[1]) >= 0); break;
+    case 18: bad.descriptors[4] = (struct handle){9, 0, 0, root[0] + 1}; break;
+    case 19: bad.descriptors[4] = (struct handle){9, 0, 0, -1}; break;
+    case 20: bad.descriptors[5] = (struct handle){root[1], EXTERNAL, 0, root[0] + 1}; break;
+    case 21: bad.descriptors[7].monitor = root[1] + 1; break;
     default: abort();
     }
     int capacity = 2 * (int)n + 8192;
@@ -140,7 +144,7 @@ int main(int argc, char **argv) {
     assert(session_executable());
     if (argc > 1) return accept_state(argc, argv);
     round_trip();
-    for (unsigned i = 0; i < 18; ++i) {
+    for (unsigned i = 0; i < 22; ++i) {
         pid_t child = fork();
         assert(child >= 0);
         if (!child) {
@@ -151,7 +155,7 @@ int main(int argc, char **argv) {
         assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     }
     puts("PASS self-exec preserves PID, status, 512 args and environment strings, 131072 bytes, descriptors and masks");
-    puts("PASS 18 malformed client states rejected");
+    puts("PASS 22 malformed client states rejected");
     return 0;
 }
 #endif

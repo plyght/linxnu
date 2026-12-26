@@ -657,6 +657,9 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     if (read_owner()) return 1;
 #endif
 #ifdef SESSION
+    struct timespec wall;
+    long set_time[6] = {0, (long)&wall};
+    if (clock_gettime(CLOCK_REALTIME, &wall) || linux_call(112, set_time)) return 1;
     exit_status = session_server(linux_call, run_processes, service_channels);
     return exit_status < 0;
 #else
@@ -798,10 +801,16 @@ static int mounted(linux_uname_fn identity, service_fn service, syscall_fn call)
 }
 #endif
 
-static unsigned long long now(void) {
+static unsigned long long epoch;
+
+static unsigned long long host_ns(clockid_t id) {
     struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC, &t)) abort();
+    if (clock_gettime(id, &t)) abort();
     return 1000000000ull * t.tv_sec + t.tv_nsec;
+}
+
+static unsigned long long now(void) {
+    return epoch + host_ns(CLOCK_MONOTONIC);
 }
 
 static char log_buffer[16384];
@@ -1068,6 +1077,9 @@ int main(int argc, char **argv) {
     {
         arena = calloc(1, size);
         if (!arena) return 125;
+#ifdef SESSION
+        epoch = host_ns(CLOCK_REALTIME) - host_ns(CLOCK_MONOTONIC);
+#endif
 #ifdef LINXNU_UI_ROOT
         failed = linxnu_run(arena, size, log_message, now, mounted) <= 0;
 #elif defined(LINXNU_BUS)

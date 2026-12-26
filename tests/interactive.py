@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from session import client_env, command_stream, command_terminal, root_image, shared_root
+from shared_root import CWD, call
 
 PROMPT = b"linxnu> "
 
@@ -103,6 +104,23 @@ def editor(terminal, shell, *, persistent=False):
     print(f"PASS installed Mg opened the alternate screen, edited two lines, saved {path.decode()} and restored Bash")
 
 
+def follow_file(terminal, shell, peer):
+    exchange(terminal, b"echo first > /tmp/follow; tail -s 45 -f /tmp/follow\r", b"\nfirst\r\n")
+    require(not select.select([terminal], [], [], 0.15)[0], "Unexpected output before an append")
+    call(peer, 56, CWD, 0o2001, body=b"/tmp/follow\0")
+    try:
+        for data in (b"first change", b"second change"):
+            call(peer, 64, body=data + b"\n", expected=len(data) + 1)
+            expected = data + b"\r\n"
+            require(exchange(terminal, b"", expected) == expected, "Unexpected bytes from tail")
+    finally:
+        call(peer, 57)
+    exchange(terminal, b"\x03")
+    require(os.tcgetpgrp(terminal.fileno()) == shell.pid and
+            b"\nstatus=130\r\n" in exchange(terminal, b"echo status=$?\r"), "Failed to interrupt tail")
+    print("PASS tail -f followed two changes from another Linux client before its 45 second polling interval")
+
+
 def exercise(command, cwd, errors, image):
     with shared_root(command, image, cwd, errors) as root, command_terminal(
             command, root, cwd, errors) as (terminal, shell):
@@ -131,6 +149,7 @@ def exercise(command, cwd, errors, image):
         output = exchange(terminal, b"seq 42 42 & wait $!; echo done=$?\r")
         require(b"\n42\r\n" in output and b"\ndone=0\r\n" in output and
                 os.tcgetpgrp(fd) == shell.pid, "Background command or wait failed")
+        follow_file(terminal, shell, root[0])
         editor(terminal, shell)
         exit_shell(terminal, shell)
         print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130, pipeline and wait")

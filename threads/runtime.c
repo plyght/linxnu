@@ -1,6 +1,9 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "../macos/address.h"
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+#include "../macos/events.h"
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -43,10 +46,10 @@ _Static_assert(offsetof(struct frame, sp) == 264 && sizeof(struct frame) == 784,
 
 struct delivery {
     struct frame saved;
-    word tls, shadow;
+    word tls, shadow, number;
 };
 
-_Static_assert(sizeof(struct delivery) == 800, "signal delivery ABI");
+_Static_assert(sizeof(struct delivery) == 816 && offsetof(struct delivery, number) == 800, "signal delivery ABI");
 
 struct thread {
     word tls, shadow, host_sp;
@@ -698,6 +701,12 @@ long thread_service(struct frame *frame) {
         return sched_yield() ? -5 : 0;
     }
     long rc = exiting ? group_status : syscall_locked(r, frame);
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+    if (!exiting && !self->interrupt && r[8] != 133) {
+        int number = session_terminal_pending(self->sigmask);
+        if (number) thread_interrupt_handler(number, session_terminal_handler(number));
+    }
+#endif
     if (exiting) {
         r[8] = 93;
         rc = group_status;
@@ -706,8 +715,8 @@ long thread_service(struct frame *frame) {
         if (frame->sp < sizeof(struct delivery) || !valid(copy, sizeof(struct delivery), 1)) rc = -14;
         else {
             struct delivery *delivery = (void *)copy;
-            *delivery = (struct delivery){*frame, self->tls, self->shadow};
-            delivery->saved.x[0] = self->interrupt ? (word)self->interrupt : 17;
+            *delivery = (struct delivery){*frame, self->tls, self->shadow, self->interrupt ? (word)self->interrupt : 17};
+            delivery->saved.x[0] = self->interrupt ? (word)rc : (word)-4;
             if (self->interrupt) {
                 r[8] = 133;
                 rc = (long)self->handler;

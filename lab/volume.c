@@ -150,7 +150,7 @@ static long identity(char *dst) {
 static int visit_shell(exercise_fn run_shell) {
     long rc = call(CHDIR, (long)shell_directory, 0, 0, 0, 0);
     if (rc) return error("enter volume directory", rc);
-    int status = run_shell(identity, shell_call, lkl_syscall) ? error("shell failed", -1) : 0;
+    int status = run_shell(identity, shell_call, linux_syscall) ? error("shell failed", -1) : 0;
     rc = call(CHDIR, (long)"/", 0, 0, 0, 0);
     return rc ? error("leave volume directory", rc) : status;
 }
@@ -311,7 +311,7 @@ long linxnu_volume(void *arena, word bytes, void (*output)(const char *, int),
     log_fn = output;
     now_fn = now;
     backing = source;
-    linux_start(arena, bytes);
+    linux_start_hosted(arena, bytes);
     int status = exercise(format, run_shell);
     linux_stop();
     backing = 0;

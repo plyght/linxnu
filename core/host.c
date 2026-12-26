@@ -160,14 +160,29 @@ static struct lkl_host_operations ops = {
     .jmp_buf_set=jump_set, .jmp_buf_longjmp=jump_back
 };
 word switch_count(void) { return switches; }
-void linux_start(void *arena, word bytes) {
+static void start(void *arena, word bytes, const char *options) {
     if (used || !arena || bytes > ~0ul-(word)arena) fail("invalid arena");
     next=(word)arena;
     limit=next+bytes;
     used=1;
     spawn(timer_worker,0);
-    if (lkl_init(&ops) || lkl_start_kernel("mem=64M loglevel=6") || !lkl_is_running())
+    if (lkl_init(&ops) || lkl_start_kernel(options) || !lkl_is_running())
         fail("Linux startup");
+}
+void linux_start(void *arena, word bytes) {
+    start(arena,bytes,"mem=64M loglevel=6");
+}
+void linux_start_hosted(void *arena, word bytes) {
+    start(arena,bytes,"mem=64M loglevel=6 nohz=off");
+}
+long linux_syscall(long nr, long *args) {
+    enum { FCHDIR=50, FSTATAT=79, FSTAT=80, UMASK=166, GETPID=172, STATX=291 };
+    switch (nr) {
+    case FCHDIR: case FSTATAT: case FSTAT: case UMASK: case GETPID: case STATX: break;
+    default:
+        if (timer.when && clock_ns() >= timer.when) schedule_host();
+    }
+    return lkl_syscall(nr,args);
 }
 void linux_stop(void) {
     if (lkl_sys_halt() || lkl_is_running()) fail("Linux halt");
