@@ -16,6 +16,7 @@ static int check_peer(void) {
     if (pool < 0 || fcntl(pool, F_GETFD) != FD_CLOEXEC || fstat(pool, &st) ||
         st.st_size != 64 || !S_ISREG(st.st_mode) || ftruncate(pool, 63) != -1 ||
         errno != EPERM || ftruncate(pool, 65) != -1 || errno != EPERM ||
+        fallocate(pool, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, 64) != -1 || errno != EPERM ||
         pass_fd(first, pool, 'x') || errno != EPERM) return 106;
     unsigned char *pixels = mmap(NULL, 64, PROT_READ | PROT_WRITE, MAP_SHARED, pool, 0);
     if (pixels == MAP_FAILED || memcmp(pixels, "rgb", 4) || close(pool)) return 107;

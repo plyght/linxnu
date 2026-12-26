@@ -1,3 +1,6 @@
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
 #ifdef LINXNU_QT
 #include <stdio.h>
 #include "../core/host.h"
@@ -657,7 +660,73 @@ static long backing_stat(const word *r, thread_range valid, struct object *o) {
                      0, o->identity, o->size);
 }
 
+static long punch_error(int error) {
+    if (error == EOPNOTSUPP || error == ENOTSUP || error == ENOSYS || error == ENOTTY) return -95;
+    switch (error) {
+    case EPERM: return -1;
+    case EACCES: return -13;
+    case EBUSY: return -16;
+    case EFBIG: return -27;
+    case ENOSPC: return -28;
+    default: return failure(error);
+    }
+}
+
+#ifdef __APPLE__
+static long zero_fragment(int fd, word start, word end) {
+    static const unsigned char zeros[4096];
+    while (start < end) {
+        word count = end - start;
+        if (count > sizeof zeros) count = sizeof zeros;
+        ssize_t n = pwrite(fd, zeros, count, (off_t)start);
+        if (n < 0) return punch_error(errno);
+        if (!n) return -5;
+        start += (word)n;
+    }
+    return 0;
+}
+#endif
+
+static long backing_punch(struct object *o, word start, word length) {
+    if (length > LONG_MAX - start) return -27;
+    if (o->imported || (o->seals & 8)) return -1;
+    struct stat st;
+    if (!anonymous_file(o->handle, &st) || (word)st.st_size != o->size) return -5;
+#ifdef __APPLE__
+    struct attrlist request = {.bitmapcount = ATTR_BIT_MAP_COUNT,
+        .volattr = ATTR_VOL_INFO | ATTR_VOL_MINALLOCATION | ATTR_VOL_CAPABILITIES};
+    struct {
+        uint32_t length;
+        unsigned char allocation[sizeof(off_t)];
+        vol_capabilities_attr_t caps;
+    } info = {0};
+    if (fgetattrlist(o->handle, &request, &info, sizeof info, 0)) return punch_error(errno);
+    unsigned i = VOL_CAPABILITIES_INTERFACES;
+    off_t unit;
+    memcpy(&unit, info.allocation, sizeof unit);
+    if (info.length != sizeof info || unit <= 0 || unit > MAX_BUFFER ||
+        !(info.caps.valid[i] & info.caps.capabilities[i] & VOL_CAP_INT_PUNCHHOLE)) return -95;
+    if (start >= o->size) return 0;
+    word end = start + length, block = (word)unit;
+    if (end > o->size) end = o->size;
+    word first = (start + block - 1) / block * block;
+    word last = end - end % block;
+    if (first >= last) return zero_fragment(o->handle, start, end);
+    fpunchhole_t hole = {.fp_offset = (off_t)first, .fp_length = (off_t)(last - first)};
+    if (fcntl(o->handle, F_PUNCHHOLE, &hole) < 0) return punch_error(errno);
+    long rc = zero_fragment(o->handle, start, first);
+    return rc ? rc : zero_fragment(o->handle, last, end);
+#else
+    if (start >= o->size) return 0;
+    if (length > MAX_BUFFER - start) length = MAX_BUFFER - start;
+    if (fallocate(o->handle, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)start, (off_t)length))
+        return punch_error(errno);
+    return 0;
+#endif
+}
+
 static long backing_call(const word *r, thread_range valid, struct object *o) {
+    enum { A64_PUNCH_KEEP_SIZE = 3 };
     if (o->kind != SHARED) return r[8] == 62 ? -29 : -95;
     switch (r[8]) {
     case 46:
@@ -666,9 +735,10 @@ static long backing_call(const word *r, thread_range valid, struct object *o) {
 #endif
         return backing_resize(o, r[1]);
     case 47:
-        if (o->readonly) return -9;
-        if (r[1]) return -95;
         if ((long)r[2] < 0 || (long)r[3] <= 0) return -22;
+        if (r[1] && r[1] != A64_PUNCH_KEEP_SIZE) return -95;
+        if (o->readonly) return -9;
+        if (r[1] == A64_PUNCH_KEEP_SIZE) return backing_punch(o, r[2], r[3]);
         if (r[2] > MAX_BUFFER || r[3] > MAX_BUFFER - r[2]) return -27;
         return r[2] + r[3] > o->size ? backing_resize(o, r[2] + r[3]) : 0;
     case 62: {

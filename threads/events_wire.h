@@ -90,8 +90,50 @@ static int check_private_pages(void) {
     return 1;
 }
 
+static int check_punch(void) {
+    enum { PAGE = 16384, LENGTH = 5 * PAGE + 127, START = PAGE + 17, END = 4 * PAGE + 27,
+           PUNCH = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE };
+    int fd = memfd_create("holes", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, LENGTH) || fcntl(fd, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK)) return 0;
+    int alias = dup(fd);
+    if (alias < 0 || lseek(alias, 19, SEEK_SET) != 19 || fallocate(fd, PUNCH, 0, 1)) return 0;
+    unsigned char *a = mmap(NULL, LENGTH, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    unsigned char *b = mmap(NULL, LENGTH - PAGE, PROT_READ, MAP_SHARED, alias, PAGE);
+    unsigned char *copy = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, alias, 2 * PAGE);
+    if (a == MAP_FAILED || b == MAP_FAILED || copy == MAP_FAILED) return 0;
+    memset(a, 0x53, LENGTH);
+    if (fallocate(fd, PUNCH, 0, 1) || a[0] || a[1] != 0x53) return 0;
+    a[0] = 0x53;
+    copy[0] = 0x61;
+    if (b[PAGE] != 0x53 || fallocate(alias, FALLOC_FL_PUNCH_HOLE, 0, PAGE) != -1 || errno != EOPNOTSUPP ||
+        fallocate(alias, PUNCH | FALLOC_FL_ZERO_RANGE, 0, PAGE) != -1 || errno != EOPNOTSUPP ||
+        fallocate(fd, PUNCH, -1, 2) != -1 || errno != EINVAL ||
+        fallocate(fd, PUNCH, 0, 0) != -1 || errno != EINVAL ||
+        fallocate(fd, PUNCH, 0, -1) != -1 || errno != EINVAL ||
+        fallocate(fd, PUNCH, INT64_MAX - 1, 2) != -1 || errno != EFBIG ||
+        fallocate(alias, PUNCH, START, END - START) || copy[0] != 0x61 || copy[1] != 0x53) return 0;
+    for (int i = 0; i < LENGTH; ++i) {
+        unsigned char expected = i >= START && i < END ? 0 : 0x53;
+        if (a[i] != expected || (i >= PAGE && b[i - PAGE] != expected)) return 0;
+    }
+    unsigned char bytes[2];
+    struct stat st;
+    if (pread(alias, bytes, 2, START - 1) != 2 || bytes[0] != 0x53 || bytes[1] ||
+        pread(fd, bytes, 2, END - 1) != 2 || bytes[0] || bytes[1] != 0x53 ||
+        fallocate(alias, PUNCH, LENGTH + PAGE, PAGE) || fallocate(fd, PUNCH, LENGTH - 7, PAGE) ||
+        a[LENGTH - 8] != 0x53 || a[LENGTH - 7] || b[LENGTH - PAGE - 1] ||
+        fstat(fd, &st) || st.st_size != LENGTH || lseek(fd, 0, SEEK_CUR) != 19) return 0;
+    a[2 * PAGE] = 0x41;
+    if (b[PAGE] != 0x41 || fallocate(fd, PUNCH, 2 * PAGE, PAGE) || b[PAGE] || copy[0] != 0x61 ||
+        munmap(copy, PAGE) || munmap(b, LENGTH - PAGE) || munmap(a, LENGTH) ||
+        fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) || fallocate(alias, PUNCH, 0, PAGE) != -1 || errno != EPERM ||
+        pread(fd, bytes, 1, 0) != 1 || bytes[0] != 0x53 || close(alias) || close(fd)) return 0;
+    return 1;
+}
+
 static int check_display(void) {
     if (!check_private_pages()) return 78;
+    if (!check_punch()) return 79;
     if (fcntl(WAYLAND, F_SETFD, FD_CLOEXEC)) return 60;
     if (emit(1, 1, (uint32_t[]){2}, 1, 1) || errno != EBADF) return 61;
     if (!emit(1, 1, (uint32_t[]){2}, 1, -1)) return 62;
@@ -107,6 +149,7 @@ static int check_display(void) {
     if (!expect(14, 0, &keymap) || keymap < 0 || keymap == WAYLAND ||
         fcntl(keymap, F_GETFD) != FD_CLOEXEC || fstat(keymap, &st) ||
         !S_ISREG(st.st_mode) || st.st_size || write(keymap, "x", 1) != -1 ||
+        errno != EBADF || fallocate(keymap, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, 1) != -1 ||
         errno != EBADF || close(keymap)) return 66;
     if (!emit(3, 0, (uint32_t[]){6}, 1, -1) ||
         !emit(5, 2, (uint32_t[]){7, 6}, 2, -1) ||

@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 
 typedef unsigned long word;
@@ -32,6 +33,36 @@ static int resize(int fd, long size) {
     return (int)call(46, fd, size, 0);
 }
 
+static long punch(int fd) {
+    word args[9] = {(word)fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, PAGE, [8] = 47};
+    long result;
+    assert(desktop_events_call(args, readable, &result));
+    return result;
+}
+
+static void check_pool_hole(int channel) {
+    int guest_fd = guest(3, 3);
+    int host = memfd_create("pool-hole", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    assert(host >= 0 && !ftruncate(host, PAGE) && desktop_share(channel, 'P', host, -1));
+    uint32_t size;
+    assert(!resize(guest_fd, PAGE) && recv(channel, &size, sizeof size, MSG_DONTWAIT) == sizeof size && size == PAGE);
+    struct stat before, after;
+    unsigned char *bytes = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, host, 0);
+    assert(bytes != MAP_FAILED);
+    memset(bytes, 0x45, PAGE);
+    assert(!fstat(host, &before) && before.st_blocks > 0);
+    assert(!punch(guest_fd) && !fstat(host, &after) && after.st_size == PAGE);
+    if (sysconf(_SC_PAGESIZE) <= PAGE) assert(!after.st_blocks);
+    for (unsigned i = 0; i < PAGE; ++i) assert(!bytes[i]);
+    bytes[0] = 0x32;
+    assert(!munmap(bytes, PAGE) && !fcntl(host, F_ADD_SEALS, F_SEAL_WRITE));
+    unsigned char value;
+    assert(punch(guest_fd) == -1 && pread(host, &value, 1, 0) == 1 && value == 0x32);
+    assert(!call(57, guest_fd, 0, 0) && !close(host));
+    assert(punch(guest_fd) == -9);
+    puts("PASS shared pool hole punching, live aliases and host write seal");
+}
+
 static int wrong_size(int fd, long size) {
     return resize(fd, size - 1);
 }
@@ -53,6 +84,7 @@ int main(void) {
     struct timeval timeout = {1, 0};
     assert(!setsockopt(pool[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout));
     assert(desktop_events_start() && desktop_wayland_attach(display[0], pool[0]) >= 0);
+    check_pool_hole(pool[1]);
     size_t span = 0;
     int fd = guest(3, 3), other = guest(3, 3);
     assert(other == fd + 1);
