@@ -12,6 +12,21 @@ enum {
     SESSION_DIGEST = 0x10000, SESSION_PART = 65536, SESSION_HASH = 32, SESSION_FILE = 32 << 20
 };
 typedef unsigned long slot;
+enum { SESSION_NAME = 32, SESSION_HOME = sizeof "/home/" + SESSION_NAME, SESSION_ACCOUNT = 0x10001 };
+struct session_profile {
+    char home[sizeof "HOME=/home/" + SESSION_NAME], user[sizeof "USER=" + SESSION_NAME];
+    char login[sizeof "LOGNAME=" + SESSION_NAME], runtime[64];
+};
+static inline int session_name(const char *name) {
+    const char *letters = "abcdefghijklmnopqrstuvwxyz_";
+    return *name && strchr(letters, *name) && strlen(name) <= SESSION_NAME &&
+           strspn(name, "abcdefghijklmnopqrstuvwxyz_0123456789-") == strlen(name);
+}
+#if defined(LINXNU_NIRI_ROOT) && defined(LINXNU_DESKTOP_COMMANDS) && !defined(LINXNU_PERSISTENCE) && \
+    !defined(LINXNU_MEDIA_READER) && !defined(LINXNU_ATTACHED_TEST) && !defined(LINXNU_DIRECT_TEST)
+#define LINXNU_SESSION_USER
+int session_user(const char *);
+#endif
 static inline slot session_hash_bytes(slot length) {
     if (!length || length > SESSION_FILE) return 0;
     return ((length + SESSION_PART - 1) / SESSION_PART) * SESSION_HASH;
@@ -103,6 +118,8 @@ long terminal_group(slot, slot, pid_t);
 long terminal_select(int, const slot *, range_fn);
 int session_server(syscall_fn, int (*)(int), const int *);
 int root_client_start(int);
+int root_client_profile(long, struct session_profile *);
+int session_profile(int, long, struct session_profile *);
 long root_client_digests(slot, slot, unsigned char *, size_t);
 int session_transfer(int, void *, size_t, int);
 long session_exchange(int, struct packet *, int);

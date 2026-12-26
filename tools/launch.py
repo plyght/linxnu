@@ -13,7 +13,7 @@ from pathlib import Path
 from applications import FOOT, available, menu
 from private_bus import session_bus
 from pty_bridge import terminal_stream
-from session import client_env, command_stream, desktop, root_image, shared_root
+from session import client_env, command_stream, desktop, root_image, session_owner, shared_root
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 
@@ -96,7 +96,7 @@ def running(session, notice, compositor, panel, shell):
 
 @contextlib.contextmanager
 def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False,
-                app_egl=False, selected=False):
+                app_egl=False, selected=False, user=None):
     if filesystem not in ("ext4", "btrfs-16"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
@@ -104,9 +104,9 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
     if selected and (not service.is_file() or not os.access(service, os.X_OK)):
         raise FileNotFoundError("Build mac-selected-desktop first.")
     with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
-            [service], image, cwd, errors) as root, mounted_workstation(
+            [service], image, cwd, errors, user=user) as root, mounted_workstation(
                 root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl,
-                foot=foot, app_egl=app_egl, selected=selected, show_apps=True) as state:
+                foot=foot, app_egl=app_egl, selected=selected, show_apps=True, identity=session_owner(root, user)) as state:
         yield state
 
 
@@ -150,13 +150,13 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
-                        foot=False, app_egl=False, selected=False, show_apps=False):
+                        foot=False, app_egl=False, selected=False, show_apps=False, identity=None):
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-drawable")
     parent, window = socket.socketpair()
     with parent, window, session_bus(
-            [BUILD / "dbus-daemon"], cwd, errors) as bus, desktop(
+            [BUILD / "dbus-daemon"], cwd, errors, identity=identity) as bus, desktop(
                 command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
         window.close()
         parent.settimeout(10)
@@ -188,6 +188,7 @@ def main():
     mode.add_argument("--fullscreen", action="store_true")
     parser.set_defaults(fullscreen=True)
     parser.add_argument("--filesystem", choices=("ext4", "btrfs-16"), default="ext4")
+    parser.add_argument("--user", help="Select a regular Linux account from the image, for example linxnu")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash on a private PTY")
     shell.add_argument("--foot", action="store_true", help="Run the installed Foot terminal with interactive Bash")
@@ -203,7 +204,8 @@ def main():
     try:
         with metal_buffers(args.metal_buffers, selected=args.selected), workstation(
                 args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl or args.metal_buffers,
-                foot=args.foot, app_egl=args.app_egl or args.metal_buffers, selected=args.selected) as state:
+                foot=args.foot, app_egl=args.app_egl or args.metal_buffers, selected=args.selected,
+                user=args.user) as state:
             run_window(state)
     except (FileNotFoundError, MetalUnavailable, ValueError) as error:
         parser.error(str(error))

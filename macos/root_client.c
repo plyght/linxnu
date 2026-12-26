@@ -15,6 +15,13 @@ int root_client_start(int fd) {
     return 0;
 }
 
+int root_client_profile(long uid, struct session_profile *profile) {
+    if (pthread_mutex_lock(&mutex)) return -1;
+    int rc = session_profile(channel, uid, profile);
+    pthread_mutex_unlock(&mutex);
+    return rc;
+}
+
 void console(const char *message, int length) {
     if (length > 0) fwrite(message, 1, (size_t)length, stderr);
 }

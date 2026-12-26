@@ -29,6 +29,20 @@ struct peer {
 };
 static struct peer peers[SESSION_PEERS];
 static syscall_fn kernel;
+#ifdef LINXNU_SESSION_USER
+static struct {
+    const char *name;
+    char home[SESSION_HOME];
+    long uid, gid;
+} account;
+
+int session_user(const char *name) {
+    if (!session_name(name) || !strcmp(name, "root")) return -1;
+    account.name = name;
+    int n = snprintf(account.home, sizeof account.home, "/home/%s", name);
+    return n < 0 || n >= (int)sizeof account.home;
+}
+#endif
 extern const unsigned char elf[] __asm__("_session_elf");
 extern const unsigned char end[] __asm__("_session_elf_end");
 
@@ -463,6 +477,14 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     int fd = lookup(s, x);
     if (nr == 220) return replicate(s, passed);
     if (passed >= 0) return -22;
+#ifdef LINXNU_SESSION_USER
+    if (nr == SESSION_ACCOUNT) {
+        if (!account.name || x != (slot)account.uid || p->size) return -13;
+        *out = strlen(account.name) + 1;
+        memcpy(p->bytes, account.name, *out);
+        return 0;
+    }
+#endif
 #ifdef BUNDLE
     if (nr == SESSION_DIGEST) {
         if (fd < 0) return -9;
@@ -497,10 +519,18 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         unsigned ids[3] = {0};
         long rc = call(nr, (long)&ids[0], (long)&ids[1], (long)&ids[2], 0, 0);
         if (!rc) {
+#ifdef LINXNU_SESSION_USER
+            if (account.name) ids[2] = ids[1];
+#endif
             memcpy(p->bytes, ids, sizeof ids);
             *out = sizeof ids;
         }
         return rc;
+    }
+    if (nr == 158) {
+        if ((int)x < 0) return -22;
+        long count = single(nr, 0);
+        return count && x ? -38 : count;
     }
     if (nr >= 172 && nr <= 178) return single(nr, 0);
     if (nr == 36 || nr == 37 || nr == 38 || nr == 276) {
@@ -817,9 +847,84 @@ static int session_cursor(struct runtime *fs) {
     return close_linux(fd) || n != sizeof data || read_only(root, SAFE | NO_DEV);
 }
 
+#ifdef LINXNU_SESSION_USER
+enum { SETRESUID = 147, SETRESGID = 149, SETGROUPS = 159, FCHOWNAT = 54, NO_XDEV = 1 };
+
+static long account_id(const char *s) {
+    if (!*s || (s[0] == '0' && s[1]) || strlen(s) > 10 || s[strspn(s, "0123456789")]) return -1;
+    long id = strtol(s, NULL, 10);
+    return id >= UINT32_MAX ? -1 : id;
+}
+
+static int account_records(char *data) {
+    enum { FIRST = 1000, LAST = 60000 };
+    unsigned char seen[(LAST + 8) / 8] = {0};
+    while (*data) {
+        char *line = strsep(&data, "\n");
+        if (!data || !*line) return -1;
+        char *fields[7];
+        for (unsigned i = 0; i < 7; ++i) {
+            fields[i] = strsep(&line, ":");
+            if (!fields[i]) return -1;
+        }
+        if (line || !*fields[0]) return -1;
+        long uid = account_id(fields[2]), gid = account_id(fields[3]);
+        if (uid < 0 || gid < 0) return -1;
+        int selected = !strcmp(fields[0], account.name);
+        if (uid >= FIRST && uid <= LAST) {
+            unsigned bit = 1u << (uid % 8);
+            if ((seen[uid / 8] & bit) && (selected || uid == account.uid)) return -1;
+            seen[uid / 8] |= bit;
+        }
+        if (!selected) continue;
+        if (account.uid || uid < FIRST || uid > LAST || !gid || gid > LAST ||
+            strcmp(fields[5], account.home) ||
+            (strcmp(fields[6], "/usr/bin/bash") && strcmp(fields[6], "/bin/bash"))) return -1;
+        account.uid = uid;
+        account.gid = gid;
+    }
+    return account.uid ? 0 : -1;
+}
+
+static int read_account(void) {
+    slot how[] = {04000, 0, NO_XDEV | NO_SYMLINKS};
+    long fd = call(OPENAT2, CWD, (long)"/etc/passwd", (long)how, sizeof how, 0);
+    if (fd < 0) return -1;
+    long size = file_length((int)fd, 0);
+    char *data = size > 0 && size <= (1 << 20) ? malloc(size + 1) : NULL;
+    int status = -1;
+    if (data && call(67, fd, (long)data, size, 0, 0) == size && !memchr(data, 0, size)) {
+        data[size] = 0;
+        status = account_records(data);
+    }
+    free(data);
+    return close_linux(fd) || status;
+}
+
+static int enter_account(void) {
+    long uid = account.uid, gid = account.gid;
+    if (call(FCHOWNAT, CWD, (long)"/tmp/fontconfig", uid, gid, 0) ||
+        single(SETGROUPS, 0) || call(SETRESGID, gid, gid, 0, 0, 0) ||
+        call(SETRESUID, uid, uid, 0, 0, 0) || single(158, 0) ||
+        single(174, 0) != uid || single(175, 0) != uid ||
+        single(176, 0) != gid || single(177, 0) != gid) return -1;
+    slot how[] = {DIRECTORY, 0, NO_XDEV | NO_SYMLINKS};
+    long home = call(OPENAT2, CWD, (long)account.home, (long)how, sizeof how, 0);
+    if (home < 0) return -1;
+    long rc = single(50, home);
+    return close_linux(home) || rc;
+}
+#endif
+
 static int runtime_setup(struct runtime *fs) {
     char path[64];
     long uid = single(GETEUID, 0);
+#ifdef LINXNU_SESSION_USER
+    if (account.name) {
+        if (uid || read_account()) return -1;
+        uid = account.uid;
+    }
+#endif
     int n = snprintf(path, sizeof path, "/run/user/%ld", uid);
     return uid < 0 || n < 0 || n >= (int)sizeof path ||
            ram_directory(fs, "/tmp", SAFE | NO_DEV, 01777) ||
@@ -828,6 +933,9 @@ static int runtime_setup(struct runtime *fs) {
            ram_directory(fs, "/proc", SAFE | NO_DEV, 0755) ||
            call(MKDIRAT, CWD, (long)"/run/user", 0755, 0, 0) ||
            call(MKDIRAT, CWD, (long)path, 0700, 0, 0) ||
+#ifdef LINXNU_SESSION_USER
+           (account.name && call(FCHOWNAT, CWD, (long)path, uid, account.gid, 0)) ||
+#endif
            call(MKNODAT, CWD, (long)"/dev/null", 020666, 0x103, 0) ||
            call(MKNODAT, CWD, (long)"/dev/zero", 020666, 0x105, 0) ||
            call(MKDIRAT, CWD, (long)"/dev/shm", 01777, 0, 0) ||
@@ -864,7 +972,14 @@ static int runtime_session(int (*child)(int), const int *channels) {
 #ifdef LINXNU_SESSION_CONFIG
     if (!status && channels) status = session_config(&fs);
 #endif
+#ifdef LINXNU_SESSION_USER
+    int enter = !status && channels && account.name;
+    if (enter) status = enter_account();
+#endif
     if (single(UMASK, mask) >= 0 && !status) result = serve_processes(child, channels);
+#ifdef LINXNU_SESSION_USER
+    if (enter && (single(SETRESUID, 0) || single(SETRESGID, 0))) result = -1;
+#endif
 #ifdef LINXNU_SESSION_CONFIG
     for (int i = 0; i < CONFIG_DIRS; ++i) {
         if (config_dirs[i].fd >= 0 && close_linux(config_dirs[i].fd)) result = -1;

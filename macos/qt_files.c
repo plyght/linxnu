@@ -3,6 +3,7 @@
 #include <string.h>
 
 #ifdef LINXNU_QT_ROOT
+#include "events.h"
 int desktop_root_resource(const char *);
 #endif
 
@@ -13,8 +14,21 @@ static int within(const char *path, const char *base) {
     return !strncmp(path, base, n) && (!path[n] || path[n] == '/');
 }
 
+static const char *runtime_relative(const char *path) {
+#ifdef LINXNU_QT_ROOT
+    return desktop_runtime_relative(path);
+#else
+    return within(path, "/tmp") ? path + 4 : NULL;
+#endif
+}
+
 static int scope(const char *path) {
-    if (within(path, "/tmp/quickshell") || within(path, "/tmp/fontconfig")) return WRITABLE;
+    const char *relative = runtime_relative(path);
+    if ((relative && within(relative, "/quickshell")) || within(path, "/tmp/fontconfig")) return WRITABLE;
+    if (relative && !*relative) return PARENT;
+#ifdef LINXNU_QT_ROOT
+    if (!strcmp(path, "/run") || !strcmp(path, "/run/user")) return PARENT;
+#endif
 #ifdef LINXNU_POND
     if (!strcmp(path, "/usr/lib/qt6/qml") || within(path, "/usr/lib/qt6/qml/QtCore") ||
         !strcmp(path, "/usr/lib/libQt6QmlCore.so.6")) return READ_ONLY;
@@ -90,10 +104,11 @@ static long link_directory(syscall_fn call, thread_range valid, word address, co
     int rc = copy_path(target, address, valid);
     if (rc) return rc;
     if (target[0] != '/' || absolute(target, FDCWD, call)) return -13;
-    int instance = within(target, "/tmp/quickshell/by-id") &&
-                   (within(path, "/tmp/quickshell/by-shell") || within(path, "/tmp/quickshell/by-pid"));
-    if (!instance && !(within(target, "/tmp/quickshell/by-shell") &&
-                       within(path, "/tmp/quickshell/by-path"))) return -13;
+    const char *to = runtime_relative(target), *from = runtime_relative(path);
+    if (!to || !from) return -13;
+    int instance = within(to, "/quickshell/by-id") &&
+                   (within(from, "/quickshell/by-shell") || within(from, "/quickshell/by-pid"));
+    if (!instance && !(within(to, "/quickshell/by-shell") && within(from, "/quickshell/by-path"))) return -13;
     long error = check_links(call, target, 1);
     if (error) return error;
     long type = file_type(call, target);

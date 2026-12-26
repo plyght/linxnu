@@ -23,6 +23,7 @@ static int bus_control = -1;
 #endif
 #if defined(LINXNU_BUS) || defined(LINXNU_QT)
 static int bus_fd = -1, bus_pid;
+static int requested_owner[2];
 #endif
 #ifdef LINXNU_QT
 #include "channel.h"
@@ -41,7 +42,6 @@ int desktop_assets(syscall_fn);
 #endif
 #ifdef SESSION
 #include "session.h"
-#include <limits.h>
 static int command_services;
 #ifdef LINXNU_DESKTOP_COMMANDS
 #include "events.h"
@@ -59,6 +59,7 @@ static int command_resumed;
 #endif
 #include <sys/ioctl.h>
 #endif
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +85,49 @@ static _Noreturn void reject_graphics(void) {
 #endif
 
 typedef unsigned long word;
+#if defined(LINXNU_DESKTOP) || defined(LINXNU_DESKTOP_COMMANDS)
+static int linux_owner[2];
+#ifdef LINXNU_UI_ROOT
+static struct session_profile desktop_profile;
+#endif
+
+static int read_owner(void) {
+    long ids[4];
+    for (int i = 0; i < 4; ++i) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+        slot request[9] = {[8] = 174 + i};
+        ids[i] = session_call(request);
+#else
+        long request[6] = {0};
+        ids[i] = ram_call(174 + i, request);
+#endif
+        if (ids[i] < 0 || ids[i] > INT_MAX) return -1;
+    }
+    if (ids[0] != ids[1] || ids[2] != ids[3] || (ids[0] == 0) != (ids[2] == 0)) return -1;
+    linux_owner[0] = (int)ids[0];
+    linux_owner[1] = (int)ids[2];
+#ifdef LINXNU_UI_ROOT
+    if (linux_owner[0] && root_client_profile(ids[0], &desktop_profile)) return -1;
+#endif
+#if defined(LINXNU_BUS) || defined(LINXNU_QT)
+    if (bus_fd >= 0 && memcmp(requested_owner, linux_owner, sizeof linux_owner)) return -1;
+    if (bus_fd >= 0 && linux_owner[0]) {
+        int flags = 0;
+#ifdef MSG_NOSIGNAL
+        flags = MSG_NOSIGNAL;
+#endif
+        ssize_t n;
+        do n = send(bus_fd, linux_owner, sizeof linux_owner, flags); while (n < 0 && errno == EINTR);
+        if (n != sizeof linux_owner) return -1;
+    }
+#endif
+#ifdef LINXNU_BUS
+    if (bus_control >= 0 && memcmp(requested_owner, linux_owner, sizeof linux_owner)) return -1;
+#endif
+    desktop_identity(linux_owner[0], linux_owner[1]);
+    return 0;
+}
+#endif
 enum { PAGE = 16384, STACK = 4 << 20 };
 extern unsigned char ash_text[] __asm__("_ash_text");
 extern unsigned char ash_text_end[] __asm__("_ash_text_end");
@@ -471,7 +515,12 @@ static word *session_stack(void) {
     const word aux[] = {
         3, (word)program + 64, 4, 56, 5, program[56], 6, PAGE,
         7, (word)distro_ld, 9, entry,
+#ifdef LINXNU_DESKTOP_COMMANDS
+        11, linux_owner[0], 12, linux_owner[0], 13, linux_owner[1], 14, linux_owner[1],
+        16, 3, 17, 100, 23, 0, 25, random_bytes,
+#else
         11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, random_bytes,
+#endif
         31, info[1], 0, 0
     };
     word *sp = (word *)(((word)cursor - used * sizeof(word) - sizeof aux) & ~15ul);
@@ -485,6 +534,9 @@ static int run_processes(int channel) {
     if (!command_resumed && session_begin(channel, session_mode, valid, command_services)) return 125;
 #else
     if (session_begin(channel, session_mode, valid, command_services)) return 125;
+#endif
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (read_owner()) return 125;
 #endif
 #ifdef BUNDLE
     for (size_t i = 0; i < sizeof egl_slots / sizeof egl_slots[0]; ++i) egl_slots[i] = reject_graphics;
@@ -544,7 +596,7 @@ static const char *ram_file;
 static int supply_file(syscall_fn call) {
     ram_call = call;
 #ifdef LINXNU_BUS
-    if (bus_files(call)) return -1;
+    if (bus_files(call, requested_owner[0], requested_owner[1])) return -1;
 #endif
     const char *dirs[] = {"/usr", "/usr/bin", "/usr/lib", "/tmp"};
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
@@ -554,6 +606,9 @@ static int supply_file(syscall_fn call) {
     }
     if (!ram_file) return 0;
     long open_args[6] = {-100, (long)ram_file, 0301, 0600};
+#ifdef LINXNU_BUS
+    if (requested_owner[0]) open_args[3] = 0444;
+#endif
     long fd = call(56, open_args);
     if (fd < 0) return -1;
     unsigned char buf[4096];
@@ -582,9 +637,15 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     ram_call = linux_call;
 #elif defined(LINXNU_DESKTOP)
     if (supply_file(linux_call)) return 1;
+#ifdef LINXNU_BUS
+    if (requested_owner[0] && bus_owner(linux_call, requested_owner[0], requested_owner[1])) return 1;
+#endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
     if (desktop_assets(linux_call)) return 1;
 #endif
+#endif
+#ifdef LINXNU_DESKTOP
+    if (read_owner()) return 1;
 #endif
 #ifdef SESSION
     exit_status = session_server(linux_call, run_processes, service_channels);
@@ -692,6 +753,14 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
 }
 
+#ifdef LINXNU_BUS
+static int bus_execute(linux_uname_fn identity, service_fn service, syscall_fn call) {
+    int result = execute(identity, service, call);
+    if (requested_owner[0] && bus_owner(call, 0, 0)) return 1;
+    return result;
+}
+#endif
+
 #ifdef LINXNU_UI_ROOT
 int desktop_binding(size_t count, size_t index, const char *path, size_t length) {
     if (count != active_count || index >= count) return -1;
@@ -779,12 +848,20 @@ int main(int argc, char **argv) {
 #if defined(GLIBC) && !defined(SESSION)
 #ifdef LINXNU_DESKTOP
 #if defined(LINXNU_BUS) || defined(LINXNU_QT)
-    if (argc >= 2 && !strcmp(argv[1], "--bus-fd")) {
+    if (argc >= 2 && (!strcmp(argv[1], "--bus-fd") || !strcmp(argv[1], "--user-bus-fd"))) {
         if (argc < 4 || (bus_fd = desktop_channel(argv[2])) < 0 ||
             !*argv[3] || argv[3][strspn(argv[3], "0123456789")]) return 64;
         long pid = strtol(argv[3], NULL, 10);
         if (pid <= 0 || pid > INT_MAX) return 64;
         bus_pid = (int)pid;
+        if (!strcmp(argv[1], "--user-bus-fd")) {
+#ifdef LINXNU_BUS
+            if (strcmp(glibc_program, "/usr/bin/dbus-send") && strcmp(glibc_program, "/usr/bin/gdbus")) return 64;
+#endif
+            ssize_t n;
+            do n = recv(bus_fd, requested_owner, sizeof requested_owner, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+            if (n != sizeof requested_owner || requested_owner[0] < 1 || requested_owner[1] < 1) return 64;
+        }
         argc -= 3;
         argv += 3;
     }
@@ -794,6 +871,19 @@ int main(int argc, char **argv) {
         if (argc < 3 || bus_fd >= 0 || (bus_control = desktop_channel(argv[2])) < 0) return 64;
         argc -= 2;
         argv += 2;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "--session-owner")) {
+        if (argc < 5 || bus_control < 0 || strcmp(glibc_program, "/usr/bin/dbus-daemon") ||
+            strcmp(argv[4], "--ram-file")) return 64;
+        for (int i = 0; i < 2; ++i) {
+            const char *value = argv[2 + i];
+            if (!*value || value[strspn(value, "0123456789")]) return 64;
+            long id = strtol(value, NULL, 10);
+            if (id < 1 || id > INT_MAX) return 64;
+            requested_owner[i] = (int)id;
+        }
+        argc -= 3;
+        argv += 3;
     }
 #endif
 #ifdef LINXNU_QT
@@ -893,6 +983,15 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[3], "--desktop-requests")) command_services |= SESSION_NIRI | SESSION_WAYLAND;
         argc -= 3;
     }
+#ifdef LINXNU_SESSION_USER
+    if (argc == 4 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service") &&
+        !strcmp(argv[argc - 2], "--user")) {
+        if (!getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
+            getenv("LINXNU_MEDIA_FD") || getenv("LINXNU_MEDIA_SELECTION") ||
+            session_user(argv[argc - 1])) return 64;
+        argc -= 2;
+    }
+#endif
 #endif
     if (argc == 2 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service")) {
         for (int i = 0; i < DESKTOP_PEERS; ++i) {
@@ -958,6 +1057,8 @@ int main(int argc, char **argv) {
         if (!arena) return 125;
 #ifdef LINXNU_UI_ROOT
         failed = linxnu_run(arena, size, log_message, now, mounted) <= 0;
+#elif defined(LINXNU_BUS)
+        failed = linxnu_run(arena, size, log_message, now, bus_execute) <= 0;
 #else
         failed = linxnu_run(arena, size, log_message, now, execute) <= 0;
 #endif

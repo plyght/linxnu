@@ -124,6 +124,24 @@ def arch_files(scripts=False):
     return files
 
 
+def desktop_user(files):
+    for name, record in (("passwd", b"linxnu:!:1100:1101::/home/linxnu:/usr/bin/bash\n"),
+                         ("group", b"linxnu:x:1101:\n")):
+        path = Path("etc", name)
+        member, data = files[path]
+        require(data.endswith(b"\n") and all(row.split(b":")[0] != b"linxnu" and
+                row.split(b":")[2] != record.split(b":")[2] for row in data.splitlines()),
+                "conflicting desktop test account")
+        member.size = len(data) + len(record)
+        files[path] = member, data + record
+    for path in (Path("home"), Path("home/linxnu")):
+        require(path not in files, "conflicting desktop home")
+        member = tarfile.TarInfo(path.as_posix())
+        member.type = tarfile.DIRTYPE
+        member.mode = 0o755
+        files[path] = member, None
+
+
 def root_files(profile, source, offline=False):
     BASE.mkdir(parents=True, exist_ok=True)
     files = arch_files(scripts=profile == "desktop")
@@ -135,6 +153,7 @@ def root_files(profile, source, offline=False):
         from clients import applications
         from root_ui import include
         include(files, BASE, offline=offline, source=source)
+        desktop_user(files)
         files.update(terminal_files())
         for name, data in utilities().items():
             include_elf(files, Path(name), data)

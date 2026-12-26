@@ -109,7 +109,15 @@ static int active_range(word p, word n, int write_access) {
 }
 #else
 static word *glibc_stack(unsigned char *top) {
-    const char *env[] = {"HOME=/", "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C",
+    const char *env[] = {
+#ifdef LINXNU_UI_ROOT
+        linux_owner[0] ? desktop_profile.home : "HOME=/",
+        linux_owner[0] ? desktop_profile.user : NULL,
+        linux_owner[0] ? desktop_profile.login : NULL,
+#else
+        "HOME=/",
+#endif
+        "PATH=/usr/bin:/bin", "PS1=linxnu> ", "LANG=C",
 #if defined(LINXNU_BUS) || defined(LINXNU_QT)
         bus_fd >= 0 ? "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus" : NULL,
 #endif
@@ -117,7 +125,12 @@ static word *glibc_stack(unsigned char *top) {
 #ifdef LINXNU_WINIT_ROOT
         SESSION_CURSOR_PATH,
 #endif
-        "XDG_RUNTIME_DIR=/tmp", "XDG_CACHE_HOME=/tmp", "XDG_SESSION_TYPE=wayland",
+#ifdef LINXNU_UI_ROOT
+        linux_owner[0] ? desktop_profile.runtime : "XDG_RUNTIME_DIR=/tmp",
+#else
+        "XDG_RUNTIME_DIR=/tmp",
+#endif
+        "XDG_CACHE_HOME=/tmp", "XDG_SESSION_TYPE=wayland",
         "WAYLAND_DISPLAY=linxnu-private", "WAYLAND_SOCKET=64", "XKB_CONFIG_ROOT=/usr/share/X11/xkb",
         "XCOMPOSEFILE=/usr/share/X11/locale/en_US.UTF-8/Compose", "FONTCONFIG_FILE=/etc/fonts/fonts.conf",
 #endif
@@ -163,7 +176,12 @@ static word *glibc_stack(unsigned char *top) {
     const word aux[] = {
         3, (word)ash_text + 64, 4, 56, 5, ash_text[56], 6, PAGE,
         7, (word)distro_ld, 9, (word)distro_entry,
+#ifdef LINXNU_DESKTOP
+        11, linux_owner[0], 12, linux_owner[0], 13, linux_owner[1], 14, linux_owner[1],
+        16, 3, 17, 100, 23, 0, 25, (word)top - 16,
+#else
         11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, (word)top - 16,
+#endif
         31, header[1], 0, 0
     };
     word *sp = (word *)(((word)cursor - used * sizeof(word) - sizeof aux) & ~15ul);

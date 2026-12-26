@@ -3,11 +3,10 @@ import contextlib
 import json
 import select
 import socket
-import struct
 import subprocess
 import time
 
-from session import client_env, start_shell
+from session import client_env, filesystem_request, start_shell
 
 FOOT_ENV = b"LANG=C LC_CTYPE=C.UTF-8 HISTFILE=/dev/null "
 FOOT_OPTIONS = (b" --config=/dev/null --override=workers=0 --override=tweak.max-shm-pool-size-mb=0 "
@@ -33,30 +32,15 @@ def available(command):
 
 def fork_connection(source):
     client, service = socket.socketpair()
-    timeout = source.gettimeout()
     try:
         with service:
-            source.settimeout(30)
-            packet = struct.pack("<7Q", 220, 0, 0, 0, 0, 0, 0)
-            count = socket.send_fds(source, [packet], [service.fileno()])
-            if not count:
-                raise OSError("Failed to send the filesystem connection")
-            source.sendall(packet[count:])
-            reply = bytearray()
-            while len(reply) < 16:
-                data = source.recv(16 - len(reply))
-                if not data:
-                    raise OSError("Filesystem service stopped during launch")
-                reply.extend(data)
-            status, size = struct.unpack("<qQ", reply)
-            if status or size:
+            status, _ = filesystem_request(source, 220, peer=service)
+            if status:
                 raise RuntimeError(f"Filesystem refused another application ({status})")
         return client
     except BaseException:
         client.close()
         raise
-    finally:
-        source.settimeout(timeout)
 
 
 def requests(buffer, data, names):

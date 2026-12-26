@@ -3,6 +3,7 @@
 #include "../wayland/pool.h"
 #include "../wayland/server.h"
 #include <pthread.h>
+#include <stdio.h>
 
 static pthread_t control_thread;
 static int control;
@@ -31,8 +32,8 @@ long bus_interrupt(void) {
     return thread_interrupt_handler(15, termination[0]);
 }
 
-static int supply(syscall_fn call, const char *path, const char *content) {
-    long args[6] = {-100, (long)path, 0301, 0600};
+static int supply(syscall_fn call, const char *path, const char *content, int mode) {
+    long args[6] = {-100, (long)path, 0301, mode};
     long fd = call(56, args);
     if (fd < 0) return -1;
     long size = (long)strlen(content);
@@ -41,18 +42,34 @@ static int supply(syscall_fn call, const char *path, const char *content) {
     return call(57, data) || count != size;
 }
 
-int bus_files(syscall_fn call) {
+int bus_files(syscall_fn call, int uid, int gid) {
     long devices[6] = {-100, (long)"/dev", 0755};
     long etc[6] = {-100, (long)"/etc", 0755};
-    long null[6] = {-100, (long)"/dev/null", 020666, 0x103};
+    long null[6] = {-100, (long)"/dev/null", uid ? 020600 : 020666, 0x103};
     long rc = call(34, devices);
     if (rc && rc != -17) return -1;
     rc = call(33, null);
     if (rc && rc != -17) return -1;
-    return call(34, etc) ||
-           supply(call, "/etc/passwd", "root:x:0:0::/root:/usr/bin/bash\n") ||
-           supply(call, "/etc/group", "root:x:0:\n") ||
-           supply(call, "/etc/nsswitch.conf", "passwd: files\ngroup: files\n");
+    long owner[6] = {-100, (long)"/dev/null", uid, gid};
+    if (uid && call(54, owner)) return -1;
+    char passwd[160] = "root:x:0:0::/root:/usr/bin/bash\n";
+    char group[96] = "root:x:0:\n";
+    if (uid) {
+        size_t first = strlen(passwd), second = strlen(group);
+        int n = snprintf(passwd + first, sizeof passwd - first, "linxnu:x:%d:%d::/:/usr/bin/bash\n", uid, gid);
+        int m = snprintf(group + second, sizeof group - second, "linxnu:x:%d:\n", gid);
+        if (n < 0 || m < 0 || (size_t)n >= sizeof passwd - first || (size_t)m >= sizeof group - second) return -1;
+    }
+    int mode = uid ? 0444 : 0600;
+    return call(34, etc) || supply(call, "/etc/passwd", passwd, mode) ||
+           supply(call, "/etc/group", group, mode) ||
+           supply(call, "/etc/nsswitch.conf", "passwd: files\ngroup: files\n", mode);
+}
+
+int bus_owner(syscall_fn call, int uid, int gid) {
+    long empty[6] = {0}, groups[6] = {gid, gid}, users[6] = {uid, uid};
+    if (!uid && !gid) return call(147, users) || call(149, groups);
+    return uid < 1 || gid < 1 || call(159, empty) || call(149, groups) || call(147, users) || call(158, empty);
 }
 
 static void *connections(void *arg) {

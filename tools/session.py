@@ -129,6 +129,47 @@ class SharedRoot(NamedTuple):
     shell: socket.socket
 
 
+def filesystem_request(source, number, arg=0, *, peer=None, limit=0):
+    timeout = source.gettimeout()
+    try:
+        source.settimeout(30)
+        packet = struct.pack("<7Q", number, arg, 0, 0, 0, 0, 0)
+        count = 0
+        if peer is not None:
+            count = socket.send_fds(source, [packet], [peer.fileno()])
+            if not count:
+                raise OSError("Failed to send the filesystem connection")
+        source.sendall(packet[count:])
+
+        def read(size):
+            reply = bytearray()
+            while len(reply) < size:
+                data = source.recv(size - len(reply))
+                if not data:
+                    raise OSError("Filesystem service stopped during launch")
+                reply.extend(data)
+            return bytes(reply)
+
+        status, size = struct.unpack("<qQ", read(16))
+        if size > limit:
+            raise ValueError("Invalid filesystem reply")
+        return status, read(size)
+    finally:
+        source.settimeout(timeout)
+
+
+def session_owner(root, user):
+    if user is None:
+        return None
+    uid, effective, gid, group = (filesystem_request(root.shell, nr)[0] for nr in range(174, 178))
+    if uid != effective or gid != group or not 1000 <= uid <= 60000 or not 1 <= gid <= 60000:
+        raise ValueError("The Linux account could not be selected")
+    status, name = filesystem_request(root.shell, 0x10001, uid, limit=33)
+    if status or name != user.encode("ascii") + b"\0":
+        raise ValueError("The Linux account changed")
+    return uid, gid
+
+
 @contextlib.contextmanager
 def selection_channel(payload):
     reader, writer = os.pipe()
@@ -175,13 +216,15 @@ def root_handles(image, selection=None, *, attached_fd=None, direct=False):
         yield fds, env
 
 
-def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None, direct=False):
+def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None, direct=False, user=None):
+    if user is not None and (selection is not None or attached_fd is not None or direct):
+        raise ValueError("The account option requires a regular Linux image")
     handles = root_handles(image, selection, attached_fd=attached_fd, direct=direct)
-    return root_service(command, handles, cwd, errors)
+    return root_service(command, handles, cwd, errors, user=user)
 
 
 @contextlib.contextmanager
-def root_service(command, source, cwd, errors):
+def root_service(command, source, cwd, errors, *, user=None):
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
         channels = []
         fds = []
@@ -191,6 +234,12 @@ def root_service(command, source, cwd, errors):
             fds.append(services.enter_context(service).fileno())
         args = [*command, "--root-service", *map(str, fds)]
         handles, env = services.enter_context(source)
+        if user is not None:
+            if (not isinstance(user, str) or user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", user) or
+                    len(handles) != 1 or env.get("LINXNU_SAMPLE_FD") != str(handles[0]) or
+                    not stat.S_ISREG(os.fstat(handles[0]).st_mode)):
+                raise ValueError("Expected a regular image and a non-root Linux username")
+            args.extend(("--user", user))
         with launch(args, cwd=cwd, pass_fds=[*handles, *fds], env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
             services.close()
@@ -199,6 +248,8 @@ def root_service(command, source, cwd, errors):
             finally:
                 clients.close()
                 if process.wait(timeout=30):
+                    if user is not None:
+                        raise ValueError(f"Linux filesystem failed for the requested account ({process.returncode})")
                     raise RuntimeError(f"Linux filesystem exited with status {process.returncode}")
 
 

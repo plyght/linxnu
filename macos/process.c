@@ -784,6 +784,7 @@ long session_call(const slot *r) {
     case 134: return child_signal(r);
     case 135: return mask_signals(r);
     case 166: return rpc(nr, x, 0, 0, 0);
+    case 158: return rpc(nr, x, 0, 0, 0);
     case 148: case 150: {
         for (unsigned i = 0; i < 3; i++)
             if (!valid(r[i], sizeof(unsigned), 1)) return -14;
@@ -882,10 +883,9 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
         files[i] = (struct handle){copy, terminal ? TERMINAL : EXTERNAL, 0};
     }
 #ifdef LINXNU_ROOT
-    char runtime[64];
+    struct session_profile profile = {.home = "HOME=/root", .runtime = "XDG_RUNTIME_DIR=/run/user/0"};
     long uid = rpc(175, 0, 0, 0, 0);
-    int n = snprintf(runtime, sizeof runtime, "XDG_RUNTIME_DIR=/run/user/%ld", uid);
-    if (uid < 0 || n < 0 || n >= (int)sizeof runtime) return -1;
+    if (uid < 0 || (uid && session_profile(fd, uid, &profile))) return -1;
 #endif
     return pack(terminal ? "/bin/bash" : "/bin/sh", 0) ||
            (terminal && (pack("--noprofile", 0) || pack("--norc", 0))) ||
@@ -896,8 +896,9 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
            ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=/tmp/linxnu-wayland", 1)) ||
 #ifdef LINXNU_ROOT
            ((services & SESSION_WAYLAND) && pack(SESSION_CURSOR_PATH, 1)) ||
-           pack(runtime, 1) || pack("TMPDIR=/tmp", 1) ||
-           pack("HOME=/root", 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||
+           pack(profile.runtime, 1) || pack("TMPDIR=/tmp", 1) ||
+           (uid && (pack(profile.user, 1) || pack(profile.login, 1))) ||
+           pack(profile.home, 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||
 #else
            pack("HOME=/home", 1) || pack("PATH=/bin", 1) ||
 #endif

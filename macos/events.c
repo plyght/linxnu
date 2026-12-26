@@ -8,7 +8,6 @@
 #else
 #include <pty.h>
 #endif
-#include <stdio.h>
 #include <sys/wait.h>
 #include "../wayland/pool.h"
 #endif
@@ -17,6 +16,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -149,6 +149,23 @@ static void close_pair(int *pair) {
     close(pair[0]);
     close(pair[1]);
     pair[0] = pair[1] = -1;
+}
+
+static int peer_uid, peer_gid;
+static char runtime_dir[40] = "/tmp";
+
+const char *desktop_runtime_relative(const char *path) {
+    size_t n = strlen(runtime_dir);
+    return !strncmp(path, runtime_dir, n) && (!path[n] || path[n] == '/') ? path + n : NULL;
+}
+
+void desktop_identity(int uid, int gid) {
+    peer_uid = uid;
+    peer_gid = gid;
+#if defined(LINXNU_WINIT_ROOT) || defined(LINXNU_QT_ROOT)
+    if (uid) snprintf(runtime_dir, sizeof runtime_dir, "/run/user/%d", uid);
+    else strcpy(runtime_dir, "/tmp");
+#endif
 }
 
 int desktop_events_start(void) {

@@ -72,8 +72,9 @@ static long command_peer(struct object *o, const char *path, int service) {
     if (service == SESSION_WAYLAND && connected) return -111;
     int pair[2], rc = pair_create(pair);
     if (rc) return rc;
-    int32_t request[] = {getpid(), service};
-    if (!desktop_rights(requests, request, sizeof request, pair[1], -1)) {
+    int32_t request[] = {getpid(), service, peer_uid, peer_gid};
+    size_t length = service == SESSION_BUS && peer_uid ? sizeof request : 2 * sizeof *request;
+    if (!desktop_rights(requests, request, length, pair[1], -1)) {
         close_pair(pair);
         return -111;
     }
@@ -212,8 +213,9 @@ static int decimal(const char **cursor, unsigned limit, unsigned *result) {
 
 static enum desktop_endpoint classify(const char *path, int *lock_file) {
     *lock_file = 0;
-    if (strncmp(path, "/tmp/", 5)) return 0;
-    const char *cursor = path + 5;
+    const char *cursor = desktop_runtime_relative(path);
+    if (!cursor || !*cursor) return 0;
+    ++cursor;
 #ifdef LINXNU_BUS
     if (!strcmp(cursor, "linxnu-bus")) return DESKTOP_BUS;
 #endif
@@ -287,11 +289,12 @@ static int local_path(const word *r, thread_range valid, long *result) {
         if (r[1] > ULONG_MAX - i || !valid(r[1] + i, 1, 0)) return 0;
         path[i] = *(const char *)(r[1] + i);
         if (!path[i]) break;
-        if (i < 5 && path[i] != "/tmp/"[i]) return 0;
+        if (i < 5 && path[i] != "/tmp/"[i] && path[i] != "/run/"[i]) return 0;
     }
     if (i == sizeof path) return 0;
     enum { A64_TMPFILE = 0x404000 };
-    if (connected && r[8] == 56 && r[2] == (A64_TMPFILE | CE | 2) && !strcmp(path, "/tmp")) {
+    if (connected && r[8] == 56 && r[2] == (A64_TMPFILE | CE | 2) &&
+        (!strcmp(path, "/tmp") || !strcmp(path, runtime_dir))) {
         *result = private_backing(CE, 1, 1);
         return 1;
     }
@@ -666,6 +669,8 @@ static long socket_options(const word *r, thread_range valid, struct object *o) 
     case 17:
         if (o->kind != PEER && o->kind != DISPLAY) return -107;
         answer[0] = o->peer_pid ? o->peer_pid : getpid();
+        answer[1] = peer_uid;
+        answer[2] = peer_gid;
         length = 12;
         break;
     case 30: answer[0] = o->kind == LISTENER; break;

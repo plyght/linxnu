@@ -1,5 +1,6 @@
 #include "session.h"
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -37,4 +38,18 @@ long session_exchange(int fd, struct packet *p, int newfd) {
         session_transfer(fd, p->bytes, reply.size, 0)) _exit(125);
     p->size = reply.size;
     return reply.result;
+}
+
+int session_profile(int fd, long uid, struct session_profile *profile) {
+    if (fd < 0 || uid < 1000 || uid > 60000) return -1;
+    struct packet query = {.nr = SESSION_ACCOUNT, .arg = {(slot)uid}};
+    if (session_exchange(fd, &query, -1) || !query.size || query.size > SESSION_NAME + 1 ||
+        query.bytes[query.size - 1] || strlen((char *)query.bytes) + 1 != query.size) return -1;
+    const char *name = (char *)query.bytes;
+    if (!session_name(name) || !strcmp(name, "root")) return -1;
+    snprintf(profile->home, sizeof profile->home, "HOME=/home/%.*s", SESSION_NAME, name);
+    snprintf(profile->user, sizeof profile->user, "USER=%.*s", SESSION_NAME, name);
+    snprintf(profile->login, sizeof profile->login, "LOGNAME=%.*s", SESSION_NAME, name);
+    snprintf(profile->runtime, sizeof profile->runtime, "XDG_RUNTIME_DIR=/run/user/%ld", uid);
+    return 0;
 }

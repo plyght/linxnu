@@ -45,12 +45,15 @@ def address(stream):
 
 
 class SessionBus:
-    def __init__(self, control, daemon):
+    def __init__(self, control, daemon, identity=None):
         self.control = control
         self.daemon = daemon
+        self.identity = identity
         self.lock = threading.Lock()
 
-    def accept(self, pid, fd):
+    def accept(self, pid, fd, identity=None):
+        if identity != self.identity:
+            raise ValueError("Incorrect Linux owner for the session bus")
         with self.lock:
             if self.daemon.poll() is not None:
                 raise RuntimeError("The Linux session bus stopped")
@@ -61,16 +64,18 @@ class SessionBus:
 
     def receive(self, channel, leader, desktop=None, members=None, process=None):
         try:
-            packet, files, flags, _ = socket.recv_fds(channel, 8, 2)
+            packet, files, flags, _ = socket.recv_fds(channel, 16, 2)
         except ConnectionResetError:
             if process is None:
                 raise
             process.wait(timeout=2)
             return False
         try:
-            if len(packet) != 8 or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            if len(packet) not in (8, 16) or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
                 raise ValueError("Invalid command bus request")
-            pid, service = struct.unpack("<ii", packet)
+            pid, service = struct.unpack_from("<ii", packet)
+            if len(packet) == 16 and service != 1:
+                raise ValueError("Unexpected command identity")
             try:
                 if pid <= 0:
                     raise ValueError("Invalid command process")
@@ -88,7 +93,8 @@ class SessionBus:
                         peer.getsockname() or peer.getpeername()):
                     raise ValueError("Expected an anonymous command bus socket")
                 if service == 1:
-                    self.accept(pid, peer.fileno())
+                    owner = struct.unpack_from("<ii", packet, 8) if len(packet) == 16 else None
+                    self.accept(pid, peer.fileno(), owner)
                 elif service == 8 and desktop is not None and members is not None:
                     if pid == session or pid in members or len(members) >= 16:
                         raise ValueError("Invalid nested terminal session")
@@ -155,30 +161,53 @@ class SessionBus:
         service, client = socket.socketpair()
         with service, client:
             fd = client.fileno()
-            args = [*command, "--bus-fd", str(fd), str(self.daemon.pid), *arguments]
+            mode = "--bus-fd" if self.identity is None else "--user-bus-fd"
+            args = [*command, mode, str(fd), str(self.daemon.pid), *arguments]
+            if self.identity is not None:
+                service.sendall(struct.pack("<ii", *self.identity))
             options.setdefault("env", client_env())
             with launch(args, pass_fds=(*pass_fds, fd), **options) as process:
                 client.close()
-                self.accept(process.pid, service.fileno())
+                owner = None
+                if self.identity is not None:
+                    data = bytearray()
+                    until = time.monotonic() + 45
+                    while len(data) < 8:
+                        if not select.select([service], [], [], max(0, until - time.monotonic()))[0]:
+                            raise TimeoutError("Missing Linux bus owner")
+                        part = service.recv(8 - len(data))
+                        if not part:
+                            raise ValueError("Linux bus owner unavailable")
+                        data.extend(part)
+                    owner = struct.unpack("<ii", data)
+                self.accept(process.pid, service.fileno(), owner)
                 service.close()
                 yield process
 
 
 @contextlib.contextmanager
-def session_bus(command, cwd, errors):
+def session_bus(command, cwd, errors, *, identity=None):
+    owner = []
+    config = CONFIG
+    if identity is not None:
+        if (not isinstance(identity, tuple) or len(identity) != 2 or
+                not all(type(item) is int and 0 < item < 1 << 31 for item in identity)):
+            raise ValueError("Expected a positive Linux UID and primary GID")
+        owner = ["--session-owner", *map(str, identity)]
+        config = CONFIG.replace(b'user="root"', b'user="%d"' % identity[0])
     control, service = socket.socketpair()
     with control, service:
         control.settimeout(15)
-        args = [*command, "--bus-control", str(service.fileno()), "--ram-file", "session.conf", "--",
+        args = [*command, "--bus-control", str(service.fileno()), *owner, "--ram-file", "session.conf", "--",
                 "--nofork", "--config-file=session.conf", "--print-address=1"]
         with launch(args, cwd=cwd, pass_fds=[service.fileno()], env=client_env(),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as daemon:
             service.close()
             with daemon.stdin:
-                daemon.stdin.write(CONFIG)
+                daemon.stdin.write(config)
             address(daemon.stdout)
             try:
-                yield SessionBus(control, daemon)
+                yield SessionBus(control, daemon, identity)
             finally:
                 control.close()
                 if daemon.wait(timeout=15) != 0:

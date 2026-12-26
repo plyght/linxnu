@@ -18,9 +18,10 @@ def fullscreen(path):
     before = digest(path)
     with tempfile.TemporaryFile() as errors:
         try:
-            with workstation("btrfs-16", True, errors, verify_drawable=True, selected=True) as state:
+            with workstation("btrfs-16", True, errors, verify_drawable=True, selected=True, user="linxnu") as state:
                 wait_window(state, errors, True)
-                type_line(state[0].seat, "test $(seq 22 22) -eq 22 && exit 21; exit 22")
+                type_line(state[0].seat, 'test "$UID:$PWD" = 1100:/home/linxnu && test $(seq 22 22) -eq 22 '
+                          '&& exit 21; exit 22')
                 require(state[4].wait(timeout=35) == 21 and not running(*state),
                         "Selected command did not run from the fullscreen terminal")
         finally:

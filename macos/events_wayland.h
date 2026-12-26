@@ -624,6 +624,8 @@ static long file_stat(thread_range valid, int extended, word address, uint32_t m
         memcpy(data, &mask, 4);
         memcpy(data + 4, &block, 4);
         memcpy(data + 16, &links, 4);
+        memcpy(data + 20, &peer_uid, 4);
+        memcpy(data + 24, &peer_gid, 4);
         memcpy(data + 28, &mode, 2);
         memcpy(data + 32, &inode, 8);
         memcpy(data + 40, &length, 8);
@@ -632,6 +634,8 @@ static long file_stat(thread_range valid, int extended, word address, uint32_t m
         memcpy(data + 8, &inode, 8);
         memcpy(data + 16, &mode, 4);
         memcpy(data + 20, &links, 4);
+        memcpy(data + 24, &peer_uid, 4);
+        memcpy(data + 28, &peer_gid, 4);
         memcpy(data + 48, &length, 8);
         memcpy(data + 56, &block, 4);
         memcpy(data + 64, &blocks, 8);
@@ -822,7 +826,7 @@ static long outgoing(const struct linux_message *header, struct rights *rights, 
         if (c.length != sizeof c + 12 || (header->bytes != c.length && header->bytes != 32)) return -22;
         int id[3];
         memcpy(id, (void *)(header->control + sizeof c), sizeof id);
-        return id[0] == getpid() && !id[1] && !id[2] ? 0 : -1;
+        return id[0] == getpid() && id[1] == peer_uid && id[2] == peer_gid ? 0 : -1;
     }
     if (c.level != 1 || c.type != 1 || c.length < sizeof c + 4 || c.length > header->bytes ||
         c.length % 4 || (header->bytes != c.length &&
@@ -983,7 +987,7 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
         memcpy((void *)(header->control + 16), descriptors, count * 4);
     } else if (bytes && o->peer_pid && o->passcred) {
         struct linux_ancillary answer = {28, 1, 2};
-        int id[3] = {o->peer_pid};
+        int id[3] = {o->peer_pid, peer_uid, peer_gid};
         if (header->bytes >= 28) {
             if (header->bytes > 32) header->bytes = 32;
             memset((void *)header->control, 0, header->bytes);

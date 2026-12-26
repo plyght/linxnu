@@ -3,6 +3,8 @@
 #include <stddef.h>
 
 int desktop_events_start(void);
+void desktop_identity(int, int);
+const char *desktop_runtime_relative(const char *);
 void desktop_events_reset(void);
 int desktop_events_call(const unsigned long *, thread_range, long *);
 int desktop_events_signal(int);
@@ -28,7 +30,8 @@ int desktop_bus_import(int, int);
 #ifdef LINXNU_BUS
 #include "port.h"
 int desktop_bus_accept(int, int);
-int bus_files(syscall_fn);
+int bus_files(syscall_fn, int, int);
+int bus_owner(syscall_fn, int, int);
 int bus_start(int);
 void bus_stop(void);
 long bus_action(const unsigned long *, thread_range);

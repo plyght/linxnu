@@ -1,5 +1,7 @@
 import hashlib
+import mmap
 import os
+import shutil
 import socket
 import struct
 import sys
@@ -9,7 +11,7 @@ from pathlib import Path
 from volumes import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from session import root_image, shared_root
+from session import command_stream, root_image, session_owner, shared_root
 
 HEADER = struct.Struct("<7q")
 REPLY = struct.Struct("<qQ")
@@ -129,18 +131,106 @@ def exercise(root):
     call(second, 57)
 
 
+ACCOUNT_SCRIPT = rb"""set -eu
+test "$HOME" = /home/linxnu && test "$PWD" = "$HOME"
+test "$USER:$LOGNAME:$UID:$EUID" = linxnu:linxnu:1100:1100
+test "$XDG_RUNTIME_DIR" = /run/user/1100
+test "$(id -u):$(id -g):$(whoami)" = 1100:1101:linxnu
+for dir in "$XDG_RUNTIME_DIR" /tmp/fontconfig; do
+    test "$(stat -c '%u:%g:%a' "$dir")" = 1100:1101:700
+done
+if cd /root 2>/dev/null; then exit 31; fi
+if echo saved 2>/dev/null > "$HOME/note"; then exit 32; fi
+cd /tmp
+/usr/bin/bash -c 'echo "$PWD:$HOME:$USER" > "$XDG_RUNTIME_DIR/note"'
+cat "$XDG_RUNTIME_DIR/note"
+python3.14 -I -B -S -c '
+import posix as os
+assert os.getresuid() == (1100,) * 3
+assert os.getresgid() == (1101,) * 3
+assert os.getgroups() == []
+assert os.stat("/run/user/1100/note").st_uid == 1100
+print("account ok")'
+exit 0
+"""
+
+
+def account(path, command, cwd, errors):
+    with root_image(path) as image, shared_root(command, image, cwd, errors, user="linxnu") as root:
+        if session_owner(root, "linxnu") != (1100, 1101):
+            raise ValueError("Incorrect Linux account")
+        for peer in root:
+            peer.settimeout(20)
+            call(peer, 174, expected=1100)
+            call(peer, 177, expected=1101)
+            call(peer, 0x10001, 1101, expected=-13)
+            call(peer, 56, CWD, body=b"/dev/null\0")
+            for nr in (147, 149, 159):
+                call(peer, nr, expected=-38)
+            call(peer, 57)
+            peer.settimeout(None)
+        with command_stream(command, root, cwd, errors) as (stream, shell):
+            stream.settimeout(45)
+            stream.sendall(ACCOUNT_SCRIPT)
+            with stream.makefile("rb") as output:
+                result = output.read(8192)
+            if result != b"/tmp:/home/linxnu:linxnu\naccount ok\n" or shell.wait(timeout=20):
+                raise ValueError(f"Incorrect child environment or permissions {result!r}")
+    print(f"PASS {path.name} non-root Linux user, private runtime, child identity and read-only home")
+
+
+def reject_account(path, command, cwd, name):
+    with tempfile.TemporaryFile() as errors, root_image(path) as image:
+        try:
+            with shared_root(command, image, cwd, errors, user=name) as root:
+                root.shell.settimeout(20)
+                try:
+                    call(root.shell, 174, expected=1100)
+                except (ConnectionError, ValueError):
+                    pass
+        except ValueError as error:
+            if str(error).startswith(("Expected a regular image", "Linux filesystem failed")):
+                return
+            raise
+    raise ValueError("Unexpected Linux account accepted")
+
+
+def invalid_accounts(path, command, cwd):
+    for name in ("root", "missing", "", "a" * 33, "../root", "0", "linxnu:"):
+        reject_account(path, command, cwd, name)
+    if path.name != "ext4.img":
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / "account.img"
+        shutil.copyfile(path, copy)
+        original = b"root:x:0:0::/root:/usr/bin/bash\nlinxnu:!:1100:1101::/home/linxnu:/usr/bin/bash\n"
+        with copy.open("r+b") as file, mmap.mmap(file.fileno(), 0) as image:
+            start = image.find(original)
+            if start < 0 or image.find(original, start + 1) >= 0:
+                raise ValueError("Expected exactly one generated account file")
+            for old, new in ((b"1100", b"0000"), (b"1101", b"0000"), (b"home", b"root"),
+                             (b"root:x:0", b"r:x:1100"), (b"root:x:0:0::/root", b"linxnu::0:0::/roo"),
+                             (b"/usr/bin/bash\n", b"/usr/bin/nope\n"), (b":!:", b":\0:")):
+                image[start:start + len(original)] = original.replace(old, new)
+                image.flush()
+                reject_account(copy, command, cwd, "linxnu")
+    print("PASS malformed, missing and ambiguous Linux accounts refused")
+
+
 def test(path, command):
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
             with root_image(path) as image, shared_root(command, image, cwd, errors) as root:
                 exercise(root)
+            account(path, command, cwd, errors)
+            invalid_accounts(path, command, cwd)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)
             sys.stderr.buffer.write(log[:2048])
-        if os.listdir(cwd) or digest(path) != before or log.count(b" unmounted, ") != 1:
-            raise ValueError("Expected one clean unmount and an unchanged host directory and image")
+        if os.listdir(cwd) or digest(path) != before or log.count(b" unmounted, ") != 2:
+            raise ValueError("Expected two clean unmounts and an unchanged host directory and image")
     print(f"PASS {path.name} shared temporary files, independent handles and locks, interrupted requests")
 
 

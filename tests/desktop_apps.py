@@ -10,7 +10,7 @@ from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked
 from foot import focused
 from launch import desktop_clients
 from private_bus import session_bus
-from session import desktop, root_image, shared_root
+from session import desktop, root_image, session_owner, shared_root
 from volumes import digest
 
 
@@ -33,7 +33,8 @@ def check_requests():
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
     names = available(bash)
     require(names == ("foot", "mg", "weston-simple-shm", "weston-simple-egl"), "Incomplete application menu")
-    with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
+    with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
+            daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri)
         dismiss(session, stream, next(stream))
@@ -57,10 +58,11 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                                       (1, 29, 0)])
             restored = focused(session, qs, shell, "org.quickshell", 1)
             require(restored["id"] == original["id"], "Application launch replaced the Bash window")
-            type_line(session.seat, 'test "$(cat /tmp/note)" = "nested note" && exit 43; exit 44')
+            type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && '
+                      'test -O /tmp/note && test "$(cat /tmp/note)" = "nested note" && exit 43; exit 44')
             require(shell.wait(timeout=40) == 43, "Bash could not read the document saved in Mg")
             require(niri.poll() is None and qs.poll() is None, "Exiting the editor also closed the desktop")
-            print("PASS original Bash read the exact saved document on the same mount", flush=True)
+            print("PASS original non-root Bash owned and read the exact saved document on the same mount", flush=True)
 
 
 def run(path, *args):
@@ -78,6 +80,8 @@ def run(path, *args):
             locked(path)
         log = os.pread(errors.fileno(), 1 << 20, 0)
         require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log, "Unclean menu shutdown")
+        require(b"/run/user/1100/quickshell/by-id/" in log and b"ERROR quickshell.paths" not in log,
+                "The panel could not use the private Linux runtime directory")
         require(not os.listdir(cwd) and before == digest(path), "Host directory or Linux root changed")
 
 
