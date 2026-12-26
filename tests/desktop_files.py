@@ -25,7 +25,7 @@ def contents(peer, path):
         call(peer, 57)
 
 
-def terminal(stream, shell, *, picker=False, entry=False):
+def terminal(stream, shell, *, picker=False, entry=None):
     deadline = time.monotonic() + 90
     for frame in stream:
         require(shell.poll() is None and time.monotonic() < deadline, "Missing Foot file manager transition")
@@ -35,7 +35,7 @@ def terminal(stream, shell, *, picker=False, entry=False):
         blue = bytes.fromhex("d4ac24ff")
         if (top.count(blue) >= 45) != picker:
             continue
-        if picker:
+        if picker and entry is not None:
             row = top.index(blue) // (WIDTH * 4)
             entries = top[(row + 24) * WIDTH * 4:(row + 55) * WIDTH * 4]
             if (entries.count(bytes.fromhex("ffffffff")) >= 420) != entry:
@@ -60,7 +60,7 @@ def pick(session, stream, shell, peer):
     wait_for_output(peer, b"opened", shell)
     require(contents(peer, b"/tmp/opened") == contents(peer, b"/usr/lib/os-release"), "File contents changed")
     print("PASS nnn started in the installed home and selected the Arch release file through Foot", flush=True)
-    terminal(stream, shell, picker=True)
+    terminal(stream, shell, picker=True, entry=False)
     path = b"/tmp/inbox/new file"
     value = b"new document\n"
     call(peer, 56, CWD, 0o302, 0o600, path + b"\0")
