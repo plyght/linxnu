@@ -405,13 +405,13 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          make mac-desktop-session mac-workstation POND_SOURCE=build/pond
+          make mac-desktop-session mac-workstation mac-egl-session POND_SOURCE=build/pond
       - name: Run the hosted desktop session on ARM Linux using Mesa
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
           sudo apt-get update && sudo apt-get install -y gcc binutils libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg
-          make -o build/kernel.s -o build/root.s arm-desktop-session arm-workstation CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          make -o build/kernel.s -o build/root.s arm-desktop-session arm-workstation arm-egl-session CC=gcc ARM_RUN= POND_SOURCE=build/pond
   desktop:
     needs: [desktop-index, el1, programs]
     strategy:

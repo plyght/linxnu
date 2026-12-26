@@ -14,16 +14,21 @@ def check(fullscreen):
     filesystem = "btrfs-16" if fullscreen else "ext4"
     root = BUILD / "desktop-roots" / (filesystem + ".img")
     before = digest(root)
+    mode = b"fullscreen" if fullscreen else b"window"
+    evidence = re.compile(rb"Metal drawable verified " + mode + rb" (\d+)x(\d+) samples "
+                          rb"panel=(\d+) title=(\d+) body=(\d+) input=(\d+)\n")
     with tempfile.TemporaryFile() as errors:
         try:
-            with workstation(filesystem, fullscreen, errors) as (session, notice, niri, panel, shell):
+            with workstation(filesystem, fullscreen, errors, verify_drawable=True) as state:
+                session, notice, niri, panel, shell = state
                 limit = time.monotonic() + 55
                 while running(notice, niri, panel, shell):
                     windows = session.request("Windows")["Windows"]
                     if len(windows) == 1 and windows[0]["is_focused"] and windows[0]["title"] == "Bash":
-                        if not fullscreen or b"AppKit entered fullscreen" in os.pread(errors.fileno(), 65536, 0):
+                        log = os.pread(errors.fileno(), 1 << 20, 0)
+                        if evidence.search(log):
                             break
-                    require(time.monotonic() < limit, "Window or Bash failed to start")
+                    require(time.monotonic() < limit, "Missing focused Bash window or Metal drawable pixels")
                 else:
                     raise RuntimeError("Session closed during startup")
                 type_line(session.seat, "exit $((7*3))")
@@ -34,14 +39,23 @@ def check(fullscreen):
             errors.seek(0)
             log = errors.read(1 << 20)
             sys.stderr.buffer.write(log[:16384])
-    require(digest(root) == before and log.count(b" unmounted, ") == 3, "Unclean Linux filesystem shutdown")
+    require(digest(root) == before and log.count(b" unmounted, ") == 1, "Unclean Linux filesystem shutdown")
     require(b"Exiting due to IPC request" in log and b"ANGLE Metal Renderer" in log, "Missing client or graphics")
     require((b"AppKit entered fullscreen" in log) == fullscreen, "Wrong AppKit mode")
+    matches = evidence.findall(log)
+    require(len(matches) == 1, "Expected one verified Metal drawable")
+    width, height, panel, title, body, entry = map(int, matches[0])
+    require(0 < width <= 8192 and 0 < height <= 8192 and panel >= width // 4 and
+            min(title, entry) >= 64 and body >= min(4096, width * height // 512),
+            "Insufficient Linux pixels in the Metal drawable")
+    if fullscreen:
+        require(log.index(b"AppKit entered fullscreen") < log.index(b"Metal drawable verified"),
+                "Drawable was sampled before fullscreen entry")
     frames = re.search(rb"Niri display server=0 frames=(\d+)", log)
     gpu = re.search(rb"Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+)", log)
     require(frames and gpu and int(frames[1]) >= 2 and frames[1] == gpu[1] and
             int(gpu[1]) == sum(map(int, gpu.groups()[1:])), "Incomplete Metal frame accounting")
-    print(f"PASS AppKit {'fullscreen' if fullscreen else 'window'} with Linux Bash and {filesystem}")
+    print(f"PASS AppKit {'fullscreen' if fullscreen else 'window'} with Linux Bash, verified {width}x{height} drawable and {filesystem}")
 
 
 if __name__ == "__main__":

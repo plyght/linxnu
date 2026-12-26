@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -185,6 +186,32 @@ static int key(void *context, uint16_t code, int32_t value) {
 }
 @end
 
+struct samples { unsigned panel, title, body, input; };
+
+static int nearColor(const uint8_t *p, int red, int green, int blue) {
+    return p[3] == 255 && abs(p[2]-red) <= 1 && abs(p[1]-green) <= 1 && abs(p[0]-blue) <= 1;
+}
+
+static struct samples measure(const uint8_t *pixels, size_t width, size_t height, size_t pitch) {
+    struct samples total = {0};
+    for (size_t y = 0; y < height; y += 4) {
+        const uint8_t *row = pixels + y*pitch;
+        for (size_t x = 0; x < width; x += 4) {
+            const uint8_t *p = row + 4*x;
+            if (y < height/4 && nearColor(p,0x15,0x23,0x37)) ++total.panel;
+            else if (nearColor(p,0x1b,0x29,0x3b)) ++total.title;
+            else if (nearColor(p,0x10,0x18,0x24)) ++total.body;
+            else if (nearColor(p,0x17,0x23,0x34)) ++total.input;
+        }
+    }
+    return total;
+}
+
+static int desktopVisible(struct samples total, size_t width, size_t height) {
+    return total.panel >= width/4 && total.title >= 64 && total.input >= 64 &&
+           total.body >= MIN(4096,width*height/512);
+}
+
 @interface LXDesktop : NSObject <NSApplicationDelegate, NSWindowDelegate> {
     NSWindow *_window;
     LXSeat *_view;
@@ -198,6 +225,7 @@ static int key(void *context, uint16_t code, int32_t value) {
     CGSize _requested, _first;
     unsigned _completed, _resized;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
+    BOOL _verifyDrawable, _verified, _entered;
     int _reply, _argc, _notice;
     char **_argv;
 }
@@ -216,11 +244,13 @@ static int present(void *context, const struct lx_frame *frame) {
 - (instancetype)initWithArguments:(int)argc values:(char **)argv {
     self = [super init];
     if (!self) return nil;
-    _argc = argc-1;
-    _argv = argv+1;
     _status = 1;
     _fullscreen = !strcmp(argv[1],"--fullscreen");
     _check = !strcmp(argv[1],"--window-check");
+    _verifyDrawable = argc >= 3 && !strcmp(argv[2],"--verify-drawable");
+    if (_verifyDrawable) { --argc; ++argv; }
+    _argc = argc-1;
+    _argv = argv+1;
     _notice = -1;
     if (argc >= 3 && !strcmp(argv[2],"--close-fd")) {
         if (_check || argc < 6 || strcmp(argv[4],"--session-fd")) return nil;
@@ -230,6 +260,7 @@ static int present(void *context, const struct lx_frame *frame) {
         _argc -= 2;
         _argv += 2;
     }
+    if (_verifyDrawable && _notice < 0) return nil;
     _released = dispatch_semaphore_create(0);
     _metrics = [LXMetrics new];
     return self;
@@ -269,10 +300,11 @@ static int present(void *context, const struct lx_frame *frame) {
 - (void)windowDidEndLiveResize:(NSNotification *)notification { [self resize]; }
 - (void)windowDidChangeBackingProperties:(NSNotification *)notification { [self resize]; }
 - (void)windowDidEnterFullScreen:(NSNotification *)notification {
+    _entered = YES;
     [self resize];
     fprintf(stderr,"AppKit entered fullscreen at %.0fx%.0f\n",_requested.width,_requested.height);
 }
-- (void)windowDidExitFullScreen:(NSNotification *)notification { [self resize]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { _entered = NO; [self resize]; }
 - (void)windowDidBecomeKey:(NSNotification *)notification { [_view focus]; }
 - (void)windowDidResignKey:(NSNotification *)notification { [_view blur]; }
 - (void)releaseImage:(int)result {
@@ -312,6 +344,36 @@ static int present(void *context, const struct lx_frame *frame) {
         [self releaseImage:self->_resized || self->_closing];
     });
 }
+- (BOOL)verify:(id<MTLTexture>)texture command:(id<MTLCommandBuffer>)command {
+    if (_verified || (_fullscreen && !_entered)) return YES;
+    NSUInteger width = texture.width, height = texture.height;
+    if (width != _requested.width || height != _requested.height) return YES;
+    if (!width || !height || width > 8192 || height > 8192 || width*height > (1u<<25) ||
+        texture.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
+    NSUInteger pitch = (width*4 + 255) & ~(NSUInteger)255;
+    id<MTLBuffer> result = [texture.device newBufferWithLength:pitch*height options:MTLResourceStorageModeShared];
+    if (!result || !result.contents) return NO;
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    if (!blit) return NO;
+    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+        sourceSize:MTLSizeMake(width,height,1) toBuffer:result destinationOffset:0
+        destinationBytesPerRow:pitch destinationBytesPerImage:pitch*height];
+    [blit endEncoding];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+        if (finished.status != MTLCommandBufferStatusCompleted) return;
+        struct samples total = measure(result.contents,width,height,pitch);
+        if (!desktopVisible(total,width,height)) return;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (self->_verified || self->_closing || (self->_fullscreen && !self->_entered) ||
+                width != self->_requested.width || height != self->_requested.height) return;
+            self->_verified = YES;
+            fprintf(stderr,"Metal drawable verified %s %zux%zu samples panel=%u title=%u body=%u input=%u\n",
+                self->_fullscreen ? "fullscreen" : "window",(size_t)width,(size_t)height,
+                total.panel,total.title,total.body,total.input);
+        });
+    }];
+    return YES;
+}
 - (void)tick:(CADisplayLink *)link {
     if (!_pending.image) { link.paused = YES; return; }
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
@@ -321,6 +383,11 @@ static int present(void *context, const struct lx_frame *frame) {
     _pending.image = 0;
     id<MTLCommandBuffer> command = [_projector draw:frame.image to:drawable.texture];
     if (!command) { [self releaseImage:-1]; return; }
+    if (_verifyDrawable && ![self verify:drawable.texture command:command]) {
+        fputs("Cannot read the Metal drawable for verification\n",stderr);
+        [self releaseImage:-1];
+        return;
+    }
     [_metrics watch:drawable];
     CGSize size = CGSizeMake(frame.width/frame.scale,frame.height/frame.scale);
     _view.viewport = size;
@@ -392,6 +459,10 @@ static int present(void *context, const struct lx_frame *frame) {
             [self->_metrics finishCheckFrom:self->_resized];
             dispatch_async(dispatch_get_main_queue(),^{
                 int result = status;
+                if (self->_verifyDrawable && !self->_verified) {
+                    fputs("No completed Metal drawable contained the Bash window and panel\n",stderr);
+                    result = 1;
+                }
                 if (self->_check) {
                     if (self->_closing || !self->_resized || self->_completed-self->_resized != CHECK_MOVES)
                         result = 1;
@@ -426,7 +497,7 @@ static int present(void *context, const struct lx_frame *frame) {
     _view = [[LXSeat alloc] initWithFrame:rect];
     _layer = [CAMetalLayer layer];
     _layer.device = device;
-    _layer.framebufferOnly = YES;
+    _layer.framebufferOnly = !_verifyDrawable;
     _layer.opaque = YES;
     _layer.displaySyncEnabled = YES;
     _layer.maximumDrawableCount = 3;

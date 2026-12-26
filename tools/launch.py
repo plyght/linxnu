@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from session import command_stream, desktop, root_image
+from session import command_stream, desktop, root_image, shared_root
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 
@@ -31,17 +31,20 @@ def running(notice, compositor, panel, shell):
 
 
 @contextlib.contextmanager
-def workstation(filesystem, fullscreen, errors):
+def workstation(filesystem, fullscreen, errors, *, verify_drawable=False):
     if filesystem not in ("ext4", "btrfs-16"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
+    if verify_drawable:
+        command.append("--verify-drawable")
     parent, window = socket.socketpair()
     with parent, window, root_image(path) as image, tempfile.TemporaryDirectory() as cwd:
-        with desktop(command, cwd, None, subprocess.DEVNULL, errors, image, window) as (session, niri):
+        with shared_root([BUILD / "desktop-root"], image, cwd, errors) as root, desktop(
+                command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
             window.close()
             dismiss_overlay(session.seat)
-            with command_stream([BUILD / "desktop-root"], image, cwd, errors) as (client, shell):
+            with command_stream([BUILD / "desktop-root"], root, cwd, errors) as (client, shell):
                 with session.connection() as events:
                     channels = {"shell": client, "niri": events}
                     with session.application([BUILD / "root-qs"], shell=True, channels=channels) as panel:

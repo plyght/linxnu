@@ -87,10 +87,14 @@ def retrieve():
                 regular(destination, size, digest)
                 continue
             url = f"https://raw.githubusercontent.com/bflycomputer/pond-interface/{REVISION}/{name}"
+            api = f"https://api.github.com/repos/bflycomputer/pond-interface/contents/{name}?ref={REVISION}"
             path = Path(folder) / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["curl", "-q", "-fsS", "--proto", "=https", "--max-time", "30",
-                            "--retry", "2", "--max-filesize", str(size), "-o", path, url], check=True)
+            fetch = ["curl", "-q", "-fsS", "--proto", "=https", "--max-time", "30",
+                     "--retry", "2", "--max-filesize", str(size), "-o", path]
+            if subprocess.run([*fetch, url]).returncode:
+                path.unlink(missing_ok=True)
+                subprocess.run([*fetch, "-H", "Accept: application/vnd.github.raw+json", api], check=True)
             regular(path, size, digest)
             destination.parent.mkdir(parents=True, exist_ok=True)
             os.link(path, destination)
