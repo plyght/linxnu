@@ -1,33 +1,41 @@
+import contextlib
 import os
 import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from uuid import uuid4
 
 from attached import attached, diagnostic, require
 from launcher import check_log, check_window
 from niri_root import change
-from session import client_env, media_handles, root_image, selection_bytes, selection_channel, shared_root
+from session import client_env, launch, media_handles, root_image, selection_bytes, selection_channel, shared_root
 from volumes import digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
-from clients import CLIENTS
+from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
-from installed import mounted, reader
-from media import BUILD, RELEASED, DesktopMismatch, check_desktop, desktop_root, summary
+from installed import Files, mounted, reader
+from media import BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, report_lines, summary
 
 VOLUMES = ("ext4", "btrfs-16")
 FIXTURE = BUILD / "fixture-inspect"
 PHYSICAL = BUILD / "media-inspect"
 
 
+def commands():
+    return {*PROGRAM_ORDER, *PROFILES["desktop"], *UTILITIES, *BUS_CLIENTS, *CLIENTS,
+            "bashbug", PYDOC.name, PYCONFIG.name}
+
+
 def check_summary(files):
     result = summary(files)
-    names = {*PROGRAM_ORDER, *PROFILES["desktop"], *UTILITIES, *BUS_CLIENTS, *CLIENTS,
-             "bashbug", PYDOC.name, PYCONFIG.name}
+    names = commands()
     require(files.inventory() == tuple(sorted(names)), "Unexpected set of installed commands")
     require(result == [f"Found {len(names)} eligible commands in /usr/bin.", "Resolved bash, niri, quickshell, foot.",
                        "Read 123 distinct ELF files. No installed programs were started."],
@@ -70,45 +78,93 @@ def images(command):
         print(f"PASS {kind} resolved desktop dependencies without executing installed programs")
 
 
-def refused(binary, fd, selection, stage):
+def probe(binary, fd, selection):
     with media_handles(fd, selection) as (fds, env):
-        result = subprocess.run([binary], input=b"\0\0", capture_output=True, env=env, pass_fds=fds, timeout=40)
-    require(result.returncode == 125 and not result.stdout and
+        return subprocess.run([binary], input=b"\0\0", capture_output=True, env=env, pass_fds=fds, timeout=40)
+
+
+def rejected(result, stage):
+    return (result.returncode == 125 and not result.stdout and
             b"Attachment rejected at " + stage + b"\n" in result.stderr and
-            RELEASED not in result.stderr and b" unmounted, " not in result.stderr,
-            "Expected rejection at " + stage.decode())
+            RELEASED not in result.stderr and b" unmounted, " not in result.stderr)
+
+
+def refused(binary, fd, selection, stage):
+    require(rejected(probe(binary, fd, selection), stage), "Expected rejection at " + stage.decode())
+
+
+@contextlib.contextmanager
+def interrupted(command, handles):
+    client, server = socket.socketpair()
+    with client, server, handles as (fds, env), launch(
+            command, stdin=server, stdout=server, stderr=subprocess.PIPE, pass_fds=fds, env=env) as process:
+        server.close()
+        client.settimeout(45)
+        require("bash" in Files(client).inventory(), "Reader did not inspect the test volume")
+        yield
+        process.kill()
+        _, log = process.communicate(timeout=10)
+        require(process.returncode == -signal.SIGKILL and RELEASED not in log and b" unmounted, " not in log,
+                "Expected an interrupted reader without normal shutdown")
+
+
+def recover(fd, selection):
+    with interrupted([FIXTURE], media_handles(fd, selection)):
+        refused(FIXTURE, fd, selection, b"claim")
+    deadline = time.monotonic() + 5
+    for delay in (0, 0.1, 0.25, 0.5, 1, 2):
+        if delay:
+            time.sleep(delay)
+        result = probe(FIXTURE, fd, selection)
+        if not rejected(result, b"claim") or time.monotonic() >= deadline:
+            break
+    require(not result.returncode and not result.stdout and result.stderr.count(RELEASED) == 1 and
+            result.stderr.count(b" unmounted, ") == 1, "Claim unavailable after reader interruption")
 
 
 def readiness(args):
     require(len(args) >= 3, "Missing desktop check binaries")
     compositor, panel, service = [[*args[:-3], Path(program).resolve()] for program in args[-3:]]
+    clients = applications(offline=True)
     for kind in VOLUMES:
         source = BUILD / "desktop-roots" / (kind + ".img")
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder) / "work"
             work.mkdir()
-            for name in ("", "niri", "quickshell"):
+            for name in ("", "niri", "quickshell", "foot"):
                 path = source
                 if name:
                     path = Path(folder) / "fixture.img"
                     shutil.copyfile(source, path)
-                    change(path, "bin/" + name)
+                    if name == "foot":
+                        for member in ("lib/libfcft.so.4", "bin/mg"):
+                            change(path, member, clients[Path("usr", member)])
+                    else:
+                        change(path, "bin/" + name)
                 with tempfile.TemporaryFile() as errors, root_image(path) as image:
                     before = digest(path)
                     with shared_root(service, image, work, errors) as root:
+                        if name == "foot":
+                            matches = check_commands(root)
+                            require(set(matches) == commands() and
+                                    {key for key, ok in matches.items() if not ok} == {"foot", "mg"} and
+                                    "foot, mg" in " ".join(report_lines(matches)), "Wrong command mismatch list")
                         try:
-                            check_desktop(root, work, errors, compositor, panel)
+                            matches = check_desktop(root, work, errors, compositor, panel, foot=True)
                         except DesktopMismatch as error:
                             require(name and str(error).split()[0].lower() == name, "Wrong failed program")
+                            if name != "foot":
+                                require(f"/usr/bin/{name}" in str(error), "Missing mismatched desktop path")
                         else:
                             require(not name, "Accepted changed desktop program")
+                            require(set(matches) == commands() and all(matches.values()), "Incomplete startup check")
                     log = os.pread(errors.fileno(), 1 << 20, 0)
                     require(log.count(b" unmounted, ") == 1 and b"Launching config" not in log and
                             b"Wayland GLES renderer" not in log, "Desktop check executed a program")
-                    require(bool(name) == (b"Linux graphical root verification failed" in log),
+                    require((name in ("niri", "quickshell")) == (b"Linux graphical root verification failed" in log),
                             "Unexpected verification status")
                     require(not os.listdir(work) and digest(path) == before, "Desktop check changed files")
-        print(f"PASS {kind} verified desktop files before launch and rejected changed Niri and Quickshell")
+        print(f"PASS {kind} verified {len(commands())} commands, rejected changed Niri, Quickshell and Foot dependencies")
 
 
 def report(code, log):
@@ -126,10 +182,13 @@ def window(fd, selection, kind, folder):
     work = Path(folder) / "work"
     work.mkdir()
     with tempfile.TemporaryFile() as errors:
-        with desktop_root(fd, selection, work, errors, service=BUILD / "fixture-root") as root:
+        matches = {}
+        with desktop_root(fd, selection, work, errors, service=BUILD / "fixture-root", report=matches) as root:
+            require(set(matches) == commands() and all(matches.values()), "Incomplete attached command check")
             refused(FIXTURE, fd, selection, b"claim")
             verify(root)
-            with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True) as state:
+            with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True,
+                                     show_apps=True, verified=matches) as state:
                 check_window(state, errors, fullscreen)
         log = os.pread(errors.fileno(), 1 << 20, 0)
         require(not os.listdir(work) and log.count(RELEASED) == 1 and log.count(b" unmounted, ") == 1,
@@ -141,7 +200,8 @@ def window(fd, selection, kind, folder):
 
 def devices(desktop=False):
     require(sys.platform == "darwin" and os.geteuid() != 0, "Expected an unprivileged Mac runner")
-    for kind in VOLUMES:
+    volumes = (*VOLUMES, "btrfs-split") if desktop else VOLUMES
+    for kind in volumes:
         source = BUILD / "desktop-roots" / (kind + ".img")
         require(stat.S_ISREG(source.lstat().st_mode), "Missing test root")
         with tempfile.TemporaryDirectory() as folder:
@@ -162,9 +222,12 @@ def devices(desktop=False):
                     with reader([FIXTURE], media_handles(fd, selection), RELEASED, report=report) as files:
                         check_summary(files)
                         refused(FIXTURE, fd, selection, b"claim")
+                    recover(fd, selection)
                 with reader([FIXTURE], media_handles(fd, selection), RELEASED, report=report) as files:
                     require("bash" in files.inventory(), "Failed to reclaim the test volume")
             require(digest(path) == before, "Test device changed during inspection")
+        if not desktop:
+            print(f"PASS {kind} reclaimed the same read-only device after SIGKILL, backing image unchanged")
         print(f"PASS {kind} selected child only, wrong target and concurrent reader refused, claim reused")
 
 

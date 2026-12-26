@@ -25,15 +25,17 @@ COMMANDS = {
 REQUIRES = {"mg": ("foot",), "nnn": ("foot", "mg")}
 
 
-def supported(files):
+def supported(files, verified=None):
+    if verified is not None:
+        files = set(files) & {"/usr/bin/" + command for command, matches in verified.items() if matches}
     return tuple(name for name in COMMANDS if "/usr/bin/" + name in files and
                  all("/usr/bin/" + dependency in files for dependency in REQUIRES.get(name, ())))
 
 
-def available(command):
+def available(command, verified=None):
     linked = subprocess.check_output([*command, "--list-commands"], stdin=subprocess.DEVNULL,
                                      env=client_env(), text=True, timeout=20)
-    return supported(set(linked.splitlines()))
+    return supported(set(linked.splitlines()), verified)
 
 
 def fork_connection(source):

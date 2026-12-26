@@ -32,6 +32,9 @@ static int requested_owner[2];
 #include "qt_files.h"
 static int qt_control = -1;
 static int qt_terminal;
+#ifdef LINXNU_QT_EGL
+static int qt_sidebar;
+#endif
 static int qt_streams[STREAM_COUNT] = {-1, -1, -1, -1, -1};
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
@@ -863,6 +866,13 @@ int main(int argc, char **argv) {
 #if defined(LINXNU_UI_ROOT) || defined(LINXNU_NIRI_ROOT)
     int root_fd = -1;
 #endif
+#ifdef LINXNU_QT_EGL
+    if (argc >= 2 && !strcmp(argv[1], "--pond-sidebar")) {
+        qt_sidebar = 1;
+        --argc;
+        ++argv;
+    }
+#endif
 #ifdef LINXNU_UI_ROOT
     if (argc == 3 && !strcmp(argv[1], "--check-root-fd")) {
         if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") || getenv("LINXNU_MEDIA_FD") ||
@@ -936,6 +946,9 @@ int main(int argc, char **argv) {
         }
         if (qt_streams[STREAM_ACTIONS] >= 0 && qt_streams[STREAM_NIRI] < 0) return 64;
     }
+#ifdef LINXNU_QT_EGL
+    if (qt_sidebar && qt_streams[STREAM_ACTIONS] < 0) return 64;
+#endif
 #endif
 #ifdef LINXNU_WINIT
 #ifdef LINXNU_WINIT_ROOT

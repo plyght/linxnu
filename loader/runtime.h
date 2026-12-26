@@ -186,14 +186,20 @@ static word *glibc_stack(unsigned char *top) {
 #ifdef LINXNU_POND
         "LINXNU_POND=1", "QML_IMPORT_PATH=/usr/lib/qt6/qml",
 #endif
-        "QS_CONFIG_PATH=/etc/xdg/quickshell/shell.qml", "QT_PLUGIN_PATH=/usr/lib/qt6/plugins",
+        "QT_PLUGIN_PATH=/usr/lib/qt6/plugins",
         "QT_QPA_PLATFORM=wayland", "QSG_RENDER_LOOP=basic",
 #ifdef LINXNU_QT_EGL
+        qt_sidebar ? "QS_CONFIG_PATH=/etc/xdg/quickshell/PondDesktop.qml" :
+                     "QS_CONFIG_PATH=/etc/xdg/quickshell/shell.qml",
+#ifdef __linux__
+        getenv("LIBGL_ALWAYS_SOFTWARE") && !strcmp(getenv("LIBGL_ALWAYS_SOFTWARE"), "1") ?
+            "LINXNU_SOFTWARE_GL=1" : NULL,
+#endif
         "QSG_RHI_BACKEND=opengl", "QT_WAYLAND_CLIENT_BUFFER_INTEGRATION=wayland-egl",
         "QSG_INFO=1", "QSG_RHI_DISABLE_DISK_CACHE=1", "QT_WAYLAND_FRAME_CALLBACK_TIMEOUT=10000",
         "QT_LOGGING_RULES=qt.rhi.general=true;qt.qpa.gl=true",
 #else
-        "QT_QUICK_BACKEND=software",
+        "QS_CONFIG_PATH=/etc/xdg/quickshell/shell.qml", "QT_QUICK_BACKEND=software",
 #endif
         "QV4_FORCE_INTERPRETER=1", "QML_DISABLE_DISK_CACHE=1", "QT_WAYLAND_DISABLE_WINDOWDECORATION=1",
         "QS_DISABLE_CRASH_HANDLER=1", "QS_DISABLE_DMABUF=1", "QS_DISABLE_FILE_WATCHER=1",

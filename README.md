@@ -26,6 +26,8 @@ Choose **Files (nnn)** to browse the Linux mount in Foot. Press Enter on a text 
 
 The [file manager test](tests/desktop_files.py) opens `/usr/lib/os-release` and checks that a file created by another process appears without a manual refresh. The Linux kernel supplies inotify events. The [terminal test](tests/interactive.py) follows two separate writes with `tail -f`, then interrupts it and checks that Bash regains the terminal.
 
+To try the [Pond sidebar](loader/PondDesktop.qml), build `make mac-quickshell-egl-root POND_SOURCE=build/pond` alongside the workstation and add `--pond-sidebar` to the launcher. Click the clock to open the calendar, select a window in the map or open **Apps** to search. This uses adapted Pond clock and workspace controls and its time-dependent daylight shader. The ARM Linux software renderer samples the sky at up to 128×256. The Metal path uses the full drawable resolution. Battery status, the system settings service and the rest of the installed Pond session are unavailable.
+
 With `--qt-egl`, click the active workspace number to open the [Pond map](loader/WorkspaceMap.qml). Each row represents a workspace. Choose a window by its initials, hover to see its title or click an empty part of a row to switch workspaces. Drag a window between rows to move it. The plus button opens application search on that workspace. Press Escape to close the map. The [map test](tests/pond_map.py) opens Weston and checks the focused window ID after a workspace switch.
 
 Click the window title on the panel to list running windows. On narrow displays with software rendering, click the active workspace number. The [window picker](loader/WindowPicker.qml) uses Pond's switcher to choose between **All windows** on this display and **This workspace**. Select a title to focus that window through Niri, even on another workspace.
@@ -148,7 +150,7 @@ The [partition preflight](docs/storage-preflight.md) compares a selected GPT par
 
 The separate [partition reader](loader/media.py) uses a read-only child device and a Disk Arbitration claim. After preparing `build/root.s`, build the inventory tool with `make mac-media-inspect`. Its `--inspect` mode resolves ELF dependencies without running any installed programs. After preparing the desktop inputs, `make mac-media-desktop POND_SOURCE=build/pond` builds the file service and runs the [device tests](tests/partition_reader.py) on disposable disk images.
 
-The experimental [desktop file check](docs/storage-preflight.md) compares Bash, Niri and Quickshell with this build. A separate launch mode can start a hosted session only with matching files. Project settings live in memory and the installed filesystem stays read-only. This cannot boot Aurora's kernel, run its system services or save changes back to disk. Access to an internal SSD on a physical Mac remains unverified.
+The experimental [desktop file check](docs/storage-preflight.md) compares Bash, Niri, Quickshell and each prepared command and script with files on the selected volume. It reports mismatched commands without starting installed programs. Add `--foot` to require a matching terminal too. A separate launch mode checks the same mount before opening the desktop. Apps with missing or different required files stay out of the launcher. Project settings live in memory and the installed filesystem stays read-only. This cannot boot Aurora's kernel, run its system services or save changes back to disk. Access to an internal SSD on a physical Mac remains unverified.
 
 ## Test storage on disposable images
 

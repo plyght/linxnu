@@ -19,8 +19,11 @@ def check_requests():
     linked = {"/usr/bin/" + name for name in ("foot", "mg", "nnn", "weston-simple-shm")}
     names = supported(linked)
     require(names == ("foot", "mg", "nnn", "weston-simple-shm"), "Missing file manager")
+    require(not supported(linked, {}), "Unverified launch options appeared in the menu")
     for program in ("foot", "mg", "nnn"):
         reduced = supported(linked - {"/usr/bin/" + program})
+        verified = {name: name != program for name in names}
+        require(supported(linked, verified) == reduced, "An unverified dependency appeared in the menu")
         require("nnn" not in reduced and "weston-simple-shm" in reduced, "Wrong dependencies for nnn")
         try:
             requests(b"", b"nnn\n", reduced)

@@ -7,10 +7,11 @@ import Quickshell.Wayland
 Item {
     id: button
     required property var bar
+    property bool sidebar: false
     property var commands: []
     readonly property bool ready: link.connected && commands.length > 0
-    width: 92
-    height: bar.height
+    width: sidebar ? parent.width : 92
+    height: sidebar ? parent.height : bar.height
     visible: ready
     Accessible.role: Accessible.Button
     Accessible.name: "Applications"
@@ -76,12 +77,12 @@ Item {
     }
 
     Text {
-        x: 36
+        x: button.sidebar ? (parent.width - width) / 2 : 36
         anchors.verticalCenter: parent.verticalCenter
         color: hit.containsMouse || menu.visible ? "#50dcb6" : "#e9f1ff"
         font.family: Theme.fontFamily
         font.pixelSize: 13
-        text: "Apps ▾"
+        text: button.sidebar && button.width < 80 ? "Apps" : "Apps ▾"
     }
 
     MouseArea {
@@ -117,9 +118,10 @@ Item {
         }
 
         Loader {
-            x: Theme.sidebarOuterMargin
-            y: button.bar.height + Theme.sidebarOuterMargin
-            width: Math.min(PanelStyle.fieldWidth, menu.width - 2 * x)
+            x: Theme.sidebarOuterMargin + (button.sidebar && menu.width >= button.bar.width +
+                PanelStyle.fieldWidth + 2 * Theme.sidebarOuterMargin ? button.bar.width : 0)
+            y: (button.sidebar ? 0 : button.bar.height) + Theme.sidebarOuterMargin
+            width: Math.min(PanelStyle.fieldWidth, menu.width - x - Theme.sidebarOuterMargin)
             height: menu.height - y - Theme.sidebarOuterMargin
             active: menu.controls && menu.visible
             source: "AppSearch.qml"

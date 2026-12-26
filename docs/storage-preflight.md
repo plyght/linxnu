@@ -75,17 +75,28 @@ changes.
 
 After building the desktop and `mac-media-root` with the same Pond source,
 `python3 -B loader/media.py --check-desktop` reads the same kind of PARTUUID
-from standard input. The Linux file service verifies the shell and its
-dependencies. The native Niri and Quickshell adapters compare the sizes and
-digests of their required files on that mount without entering either
-program. Other commands are checked as they run. An installed package with
-a different build can fail even if its version number is the same.
+from standard input. The Linux file service verifies the shell, every
+prepared executable and script, and the dependencies each needs. The Niri
+and Quickshell adapters verify the files they need on the same mount.
+No installed program runs during this check. The report counts matching
+commands, lists up to twelve mismatches and identifies the first failed
+graphical file when available. A version number alone cannot confirm a match.
+
+Use `--check-desktop --foot` to require the installed terminal. A mismatch
+in a required program stops the launch. A mismatch in an optional command
+keeps it and its dependent apps out of the menu. A successful check covers
+only this build's files and selected options. It cannot establish that an
+arbitrary installed program will run or that the physical volume is safe to
+write. The reader requires a clean unmount and claim release before reporting
+success. The attachment tests forcibly stop a reader on a disposable device,
+reacquire the claim and compare the backing image digest.
 
 For trusted compatible installations only, `python3 -B loader/media.py --desktop`
 repeats that check, keeps the same claim and opens an AppKit session. It uses
 fullscreen by default. `--window` and `--foot` select a window and the installed
 Foot terminal. `--qt-egl` selects the GLES panel build for either the check or
-the session. `--app-egl` selects the GLES command build at launch. Both GLES
+the session. `--pond-sidebar` selects that build with the Pond sidebar.
+`--app-egl` selects the GLES command build at launch. Both GLES
 builds require their separate targets. Programs run as part of the host user
 session. Only use software and files you trust.
 

@@ -397,8 +397,9 @@ static long identify_program(int fd) {
 
 static long measured_source(const struct source *, const char *, struct script_command *);
 
+static unsigned char verified[BUNDLE_LIMIT];
+
 static long executable(const char *path) {
-    static unsigned char verified[BUNDLE_LIMIT];
     long fd = open_linux(CWD, path, 04000, 0);
     if (fd < 0) return fd;
     long index = identify_program((int)fd);
@@ -501,9 +502,56 @@ static long script_program(struct packet *packet, slot *out) {
     return executable(name);
 }
 
+#ifdef LINXNU_NIRI_ROOT
+static long check_command(struct packet *p, slot *out) {
+    slot i = p->arg[0];
+    if (p->size || i > bundle_count + bundle_extra_count) return -22;
+    const struct source *source = NULL;
+    int script = i >= bundle_count;
+    if (!script) {
+        const struct program *program = &bundle_programs[i];
+        if (!program->count || program->objects[0] >= glibc_count) return -8;
+        source = &bundle_files[program->objects[0]];
+    } else {
+        slot skip = i - bundle_count;
+        for (slot j = 0; j < bundle_extra_count; ++j) {
+            if (bundle_extras[j].program != BUNDLE_SCRIPT) continue;
+            if (!skip) {
+                source = &bundle_extras[j].file;
+                break;
+            }
+            --skip;
+        }
+        if (!source) {
+            memset(verified, 0, sizeof verified);
+            return skip ? -22 : 1;
+        }
+    }
+    if (!source_hashes(source) || strncmp(source->path, "/usr/bin/", 9)) return -8;
+    if (!i) memset(verified, 0, sizeof verified);
+    size_t length = strlen(source->path) + 1;
+    int matched;
+    if (script) {
+        slot size = 0;
+        p->size = length;
+        memcpy(p->bytes, source->path, length);
+        matched = script_program(p, &size) >= 0 && size == sizeof(struct script_command);
+    } else {
+        matched = executable(source->path) == (long)i;
+    }
+    *out = length;
+    memcpy(p->bytes, source->path, length);
+    return matched ? 0 : 2;
+}
+#endif
+
 static int verify_root(void) {
     if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT ||
-        bundle_extra_count > BUNDLE_LIMIT || executable("/bin/sh")) return -1;
+        bundle_extra_count > BUNDLE_LIMIT) return -1;
+    if (executable("/bin/sh")) {
+        fputs("Linux shell or dependency verification failed\n", stderr);
+        return -1;
+    }
     return 0;
 }
 #else
@@ -570,6 +618,9 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     }
 #endif
 #ifdef BUNDLE
+#ifdef LINXNU_NIRI_ROOT
+    if (nr == SESSION_CHECK_COMMAND) return check_command(p, out);
+#endif
     if (nr == SESSION_DIGEST) {
         if (fd < 0) return -9;
         if (!s->graphical || !s->digestible[x]) return -13;

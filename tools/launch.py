@@ -96,7 +96,7 @@ def running(session, notice, compositor, panel, shell):
 
 @contextlib.contextmanager
 def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False,
-                app_egl=False, selected=False, user=None):
+                app_egl=False, selected=False, user=None, sidebar=False):
     if filesystem not in ("ext4", "btrfs-16", "btrfs-split"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
@@ -105,7 +105,7 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
         raise FileNotFoundError("Build mac-selected-desktop first.")
     with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
             [service], image, cwd, errors, user=user) as root, mounted_workstation(
-                root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl,
+                root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl, sidebar=sidebar,
                 foot=foot, app_egl=app_egl, selected=selected, show_apps=True, identity=session_owner(root, user)) as state:
         yield state
 
@@ -150,7 +150,12 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
-                        foot=False, app_egl=False, selected=False, show_apps=False, identity=None):
+                        foot=False, app_egl=False, selected=False, show_apps=False, identity=None, sidebar=False,
+                        verified=None):
+    runner = "selected-desktop" if selected else "desktop-egl" if app_egl else "desktop-root"
+    names = available([BUILD / runner], verified) if show_apps else ()
+    if show_apps and foot and "foot" not in names:
+        raise ValueError("The selected desktop needs to include foot for --foot.")
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-drawable")
@@ -163,12 +168,10 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         output_scale(session, parent.recv(1))
         parent.settimeout(None)
         dismiss_overlay(session.seat)
-        client_name = "root-qs-egl" if egl else "root-qs"
-        runner = "selected-desktop" if selected else "desktop-egl" if app_egl else "desktop-root"
-        names = available([BUILD / runner]) if show_apps else ()
-        if show_apps and foot and "foot" not in names:
-            raise ValueError("The selected desktop needs to include foot for --foot.")
-        with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], [BUILD / client_name],
+        panel_command = [BUILD / ("root-qs-egl" if egl or sidebar else "root-qs")]
+        if sidebar:
+            panel_command.append("--pond-sidebar")
+        with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], panel_command,
                              terminal=terminal, foot=foot, applications=names) as (panel, shell):
             yield session, parent, niri, panel, shell
 
@@ -193,6 +196,7 @@ def main():
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash on a private PTY")
     shell.add_argument("--foot", action="store_true", help="Run the installed Foot terminal with interactive Bash")
     parser.add_argument("--qt-egl", action="store_true", help="Render Quickshell with the experimental GLES build")
+    parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and daylight wallpaper with GLES")
     commands = parser.add_mutually_exclusive_group()
     commands.add_argument("--app-egl", action="store_true", help="Use the OpenGL ES build for installed commands")
     commands.add_argument("--selected", action="store_true", help="Use the commands built by mac-selected-desktop")
@@ -205,7 +209,7 @@ def main():
         with metal_buffers(args.metal_buffers, selected=args.selected), workstation(
                 args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl or args.metal_buffers,
                 foot=args.foot, app_egl=args.app_egl or args.metal_buffers, selected=args.selected,
-                user=args.user) as state:
+                user=args.user, sidebar=args.pond_sidebar) as state:
             run_window(state)
     except (FileNotFoundError, MetalUnavailable, ValueError) as error:
         parser.error(str(error))

@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from elf import require
 from installed import reader
-from session import client_env, media_handles, root_service, selection_bytes
+from session import client_env, filesystem_request, media_handles, root_service, selection_bytes
 from storage import partition_id, snapshot
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
@@ -66,37 +67,84 @@ class DesktopMismatch(ValueError):
     pass
 
 
-def check_desktop(root, cwd, errors, compositor, panel):
+def check_commands(root):
+    commands = {}
+    for index in range(513):
+        status, data = filesystem_request(root.shell, 0x10002, index, limit=80)
+        if status == 1 and not data:
+            if not commands.get("bash"):
+                raise DesktopMismatch("Bash or its installed dependencies did not match this build.")
+            return commands
+        match = re.fullmatch(rb"/usr/bin/([a-zA-Z0-9][a-zA-Z0-9_.+-]{0,62})\x00", data)
+        require(status in (0, 2) and match and index < 512, "Invalid command verification reply")
+        name = match[1].decode("ascii")
+        require(name not in commands, "Duplicate command verification reply")
+        commands[name] = status == 0
+    raise ValueError("Command verification did not complete")
+
+
+def check_desktop(root, cwd, errors, compositor, panel, *, foot=False):
+    commands = check_commands(root)
+    if foot and not commands.get("foot"):
+        raise DesktopMismatch("Foot or its installed dependencies did not match this build.")
     for name, program, channel in (("Niri", compositor, root.compositor), ("Quickshell", panel, root.panel)):
         fd = channel.fileno()
         result = subprocess.run([*program, "--check-root-fd", str(fd)], cwd=cwd, env=client_env(),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                 pass_fds=[fd], timeout=90)
+        if errors is not None and errors != subprocess.DEVNULL:
+            errors.write(result.stderr)
+            errors.flush()
         if result.returncode:
+            mismatch = re.search(rb"^Unmatched desktop file (/(?:usr|etc)/[a-zA-Z0-9_+./-]{1,90})$", result.stderr, re.M)
+            if mismatch:
+                raise DesktopMismatch(f"{name} could not verify {mismatch[1].decode('ascii')} against this build.")
             raise DesktopMismatch(name + " could not verify the installed files for this build.")
+    return commands
 
 
 @contextlib.contextmanager
-def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None):
+def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None):
     binary = BUILD / "media-root" if service is None else service
     panel = BUILD / ("root-qs-egl" if egl else "root-qs")
     with root_service([binary], media_handles(fd, selection), cwd, errors) as root:
-        check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel])
+        commands = check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel], foot=foot)
+        if report is not None:
+            report.update(commands)
         yield root
 
 
 def desktop(uid, args):
     from launch import mounted_workstation, run_window
-    errors = subprocess.DEVNULL
-    with selected(uid) as (fd, selection), tempfile.TemporaryDirectory() as cwd, \
-            desktop_root(fd, selection, cwd, errors, egl=args.qt_egl) as root:
-        if args.desktop:
-            with mounted_workstation(root, cwd, not args.window, errors, foot=args.foot,
-                                     egl=args.qt_egl, app_egl=args.app_egl) as state:
-                run_window(state)
+    report = {}
+    with selected(uid) as (fd, selection), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+        try:
+            with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
+                              foot=args.foot, report=report) as root:
+                if args.desktop:
+                    with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, foot=args.foot,
+                                             egl=args.qt_egl, app_egl=args.app_egl, sidebar=args.pond_sidebar,
+                                             show_apps=True, verified=report) as state:
+                        run_window(state)
+        except (OSError, RuntimeError) as error:
+            if b"Linux shell or dependency verification failed\n" in os.pread(errors.fileno(), 16384, 0):
+                raise DesktopMismatch("Bash, /bin/sh or a required library did not match this build.") from error
+            raise
+        log = os.pread(errors.fileno(), 1 << 20, 0)
+        require(log.count(RELEASED) == 1 and log.count(b" unmounted, ") == 1, "Missing read-only release")
     if args.desktop:
         return ["Read-only session closed."]
-    return ["Bash, Niri and Quickshell matched this build. No installed programs were started."]
+    return report_lines(report)
+
+
+def report_lines(report):
+    unmatched = sorted(name for name, matched in report.items() if not matched)
+    lines = ["Bash, Niri and Quickshell matched this build. No installed programs were started.",
+             f"Matched {len(report) - len(unmatched)} of {len(report)} prepared commands and their required files."]
+    if unmatched:
+        lines.append("Commands with missing or different files include " + ", ".join(unmatched[:12]) + ".")
+    lines.append("This verifies file compatibility only. Other installed programs were not checked.")
+    return lines
 
 
 def main():
@@ -109,9 +157,11 @@ def main():
     parser.add_argument("--foot", action="store_true")
     parser.add_argument("--app-egl", action="store_true")
     parser.add_argument("--qt-egl", action="store_true")
+    parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     args = parser.parse_args()
-    if (not args.desktop and (args.window or args.foot or args.app_egl)) or (args.inspect and args.qt_egl):
-        parser.error("Use launch options with --desktop or --qt-egl with --check-desktop")
+    if (not args.desktop and (args.window or args.app_egl)) or (
+            args.inspect and (args.qt_egl or args.foot or args.pond_sidebar)):
+        parser.error("Use --window and --app-egl with --desktop. Use panel and terminal options to check or start a desktop.")
     try:
         uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
         result = inspect(uid) if args.inspect else desktop(uid, args)

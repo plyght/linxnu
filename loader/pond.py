@@ -17,6 +17,13 @@ ELFS = {
     CORE: "44f397b3eeebc80414ebaf227b297fce402726bf369aa62a2cc66b166061f6d5",
 }
 FILES = {
+    "shell/calendar/Clock.qml": (10943, "0fc3a457864fc30eff3470b4a4ed2f267adeda7fc0ea5b2819dc34530c8a8519"),
+    "wallpaper/daylight/Sky.qml": (1464, "1b0fb285d1eca95a39f455812c7325d2d2fed762141ce6d88512a554793a0a33"),
+    "wallpaper/daylight/SkyState.js": (5731, "bb0fd8c5fa6f4a8318a5fa7a66f33906bba6686b15a6441878b5eee9088fa744"),
+    "wallpaper/daylight/sky.frag.qsb": (7699, "be2ce792e0a34246beeccb8896d025042d711f78d51101397f00c55d20bc7a3e"),
+    "wallpaper/desktop/Content.qml": (1485, "fa3789c640e705220ace7d4e5d9cde4ca5a8e1aaed51e8bab7f9047fa0367724"),
+    "wallpaper/desktop/Window.qml": (591, "cad43c11ff41ab958e0fb8b4803597f413693942707cff20e9a3e44b7af87464"),
+    "wallpaper/desktop/dither.frag.qsb": (2504, "e0dfa04db7415febb9dee94caac2b80852966077cb7b3a07cc979e1b5cfe2b69"),
     "LICENSE": (1512, "d951cdf848af5e6ba75e2c8b746cf3a0e928679c9fd8c5aac52da8446ccffb01"),
     "shell/Card.qml": (982, "9eeabd7fa77bbe8466688b560d04af7a1ffb75a403ca7777eb882d79cdac961e"),
     "shell/IconButton.qml": (1142, "5cd5b5bcfd8ab1609f9ba9f4d1992308fc3885e635b8b8eb4562ed5676ccbf16"),
@@ -80,11 +87,46 @@ def event_model(data):
     return data
 
 
+def sidebar_clock(data):
+    for start, end in (
+        (b'import ".." as Shell', b"Shell.Card {"),
+        (b"  signal batteryClicked", b"  Accessible.role:"),
+        (b"    Rectangle {\n      x: 4\n      y: 4", b"    Text {\n      id: timeText"),
+        (b"    Rectangle {\n      x: 4\n      y: 54", b"  }\n\n  Item {\n    id: collapsedContent"),
+    ):
+        first = data.index(start)
+        data = data[:first] + data[data.index(end, first):]
+    data = data[:data.index(b"    Rectangle {\n      anchors.horizontalCenter: parent.horizontalCenter\n      y: 110")] + b"  }\n}\n"
+    data = data.replace(b"Shell.Card {", b"import qs as Shell\n\nShell.Card {\n  property bool hour24: true")
+    data = data.replace(b"battery ? (low ? 115 : 75) : ", b"").replace(b"battery ? 155 : 113", b"113")
+    data = data.replace(b"cardHovered && !battery", b"cardHovered")
+    data = data.replace(b"System.DateTime.hour24", b"root.hour24")
+    data = data.replace(b"System.DateTime.time(root.previewTime)",
+                        b'Qt.formatTime(root.previewTime, root.hour24 ? "HH:mm" : "h:mm AP")')
+    data = data.replace(b'font.family: "Advent Pro"', b"font.family: Shell.Theme.fontFamily")
+    data = data.replace(b"font.pixelSize: 39", b"font.pixelSize: root.hour24 ? 27 : 22")
+    require(b"Battery." not in data and b"root.battery" not in data, "unexpected clock dependency")
+    return data
+
+
+def wallpaper(data):
+    data = data.replace(b"import QtQuick", b'import QtQuick\nimport "." as Wallpaper')
+    return data.replace(b"  Content {", b"  Wallpaper.Content {")
+
+
+def daylight(data):
+    data = data.replace(b"import Pond.Daylight", b'import Quickshell\nimport "../daylight" as Daylight')
+    return data.replace(b"  Sky {", b"""  Daylight.Sky {
+    layer.enabled: Quickshell.env("LINXNU_SOFTWARE_GL") === "1"
+    layer.textureSize: Qt.size(Math.min(width, 128), Math.min(height, 256))
+    layer.smooth: true""")
+
+
 def calendar_window(data):
     data = data.replace(b"Shell.Theme.sidebarOuterMargin + bar.cardWidth + 10",
-                        b"Math.round((bar.width - calendar.width) / 2)")
+                        b"bar.cardWidth ? bar.width + 10 : Math.round((bar.width - calendar.width) / 2)")
     data = data.replace(b"panelTop: Shell.Theme.sidebarOuterMargin",
-                        b"panelTop: bar.height + Shell.Theme.sidebarOuterMargin")
+                        b"panelTop: (bar.cardWidth ? 0 : bar.height) + Shell.Theme.sidebarOuterMargin")
     for start, end in ((b"  BackgroundEffect.", b"  anchors"),
                        (b"  mask: Region", b"  onVisibleChanged"),
                        (b"  Shell.Shadow", b"  Calendar.Card")):
@@ -167,11 +209,11 @@ def displays(data):
 
 
 def workspace_map(data):
-    data = data[:data.index(b"  Flickable {\n    id: collapsedLayer")] + b"}\n"
-    data = data[:data.index(b"  readonly property real collapsedNaturalHeight:")] + (
-        b"  readonly property real naturalHeight: expandedNaturalHeight\n"
-        b"  property bool launcherReady: false\n"
-    ) + data[data.index(b"  readonly property bool workspaceNumbersRevealed:"):]
+    data = data.replace(b"  property var screen: null", b"  property var screen: null\n  property bool launcherReady: false")
+    data = data[:data.index(b"                readonly property string iconUrl:")] + (
+        data[data.index(b"                width: 4\n                height: 4", data.index(b"    id: collapsedLayer")):])
+    data = data[:data.index(b"root.iconColors[iconUrl]")] + b"Shell.Theme.sidebarForeground" + (
+        data[data.index(b"\n              }", data.index(b"Component.onCompleted: root.requestIconColor(iconUrl)")):])
     data = data[:data.index(b"  property var iconColors")] + data[data.index(b"  function windowIndex"):]
     data = data[:data.index(b"            Image {\n              x: 128")] + (
         data[data.index(b"            HoverHandler { id: displayHover"):])
@@ -242,7 +284,9 @@ def window_icon(data):
 def components(root):
     root = Path(root)
     require(".." not in root.parts, "ambiguous Pond path")
-    adapters = {"shell/Displays.qml": displays, "shell/minimap/Map.qml": workspace_map,
+    adapters = {"shell/calendar/Clock.qml": sidebar_clock,
+                "wallpaper/desktop/Window.qml": wallpaper, "wallpaper/desktop/Content.qml": daylight,
+                "shell/Displays.qml": displays, "shell/minimap/Map.qml": workspace_map,
                 "shell/minimap/WindowIcon.qml": window_icon, "shell/minimap/PlusButton.qml": plus_button,
                 "shell/Field.qml": search_field, "shell/settings/Dropdown.qml": application_options,
                 "shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
@@ -265,16 +309,20 @@ def components(root):
 
 def resources(work, root, offline):
     files = components(root)
+    files["etc/xdg/quickshell/PondDesktop.qml"] = regular(Path(__file__).with_name("PondDesktop.qml"),
+                                                         4988, "bda20083e9a21a657e7c8b7def9fda1fd4a2ffab98a8c41f92e5117e89f19c92")
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
-                                                     6361, "a427ba59d15e0aec2e83abaff17e3a4852264cf354f73aa580795868cdaf4b85")
+                                                     6731, "b5c06620473a94403c8684195406b283e195ec11419cc994c8ce54ca226c9445")
     files["etc/xdg/quickshell/AppSearch.qml"] = regular(Path(__file__).with_name("AppSearch.qml"),
                                                        1684, "a53c94b54e0427910e1cedbb739afe0a981a920ef0695f028ff3ec59692bc468")
     files["etc/xdg/quickshell/WorkspaceMap.qml"] = regular(Path(__file__).with_name("WorkspaceMap.qml"),
                                                          3611, "b143b37c37b9f15c45fd9250cf12f53a4d6d00c5b85dd6af8c91826cba81fe6f")
+    files["etc/xdg/quickshell/NiriEvents.qml"] = regular(Path(__file__).with_name("NiriEvents.qml"),
+                                                         652, "38ab31cd9329a4ba23b1d94e9f97ecfb29dff32486edd51c4e02a9d4627e09a3")
     files["etc/xdg/quickshell/Workspaces.qml"] = regular(Path(__file__).with_name("Workspaces.qml"),
-                                                        3403, "40f3777ff649587f32a092d9921cd4a694adcc2fa8d1c48a0fc1e846ad1c9245")
+                                                        2704, "df775fd39c2a857a5556600127eb10a80cec9e9d04ec147602408f5ede624dc9")
     files["etc/xdg/quickshell/WindowPicker.qml"] = regular(Path(__file__).with_name("WindowPicker.qml"),
                                                           7759, "d34c5631323c9793b5b3f1ed2a6de241b7ed52909fea472856d986168356f0b0")
     files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),

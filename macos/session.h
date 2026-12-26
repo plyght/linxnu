@@ -12,7 +12,8 @@ enum {
     SESSION_DIGEST = 0x10000, SESSION_PART = 65536, SESSION_HASH = 32, SESSION_FILE = 32 << 20
 };
 typedef unsigned long slot;
-enum { SESSION_NAME = 32, SESSION_HOME = sizeof "/home/" + SESSION_NAME, SESSION_ACCOUNT = 0x10001 };
+enum { SESSION_NAME = 32, SESSION_HOME = sizeof "/home/" + SESSION_NAME, SESSION_ACCOUNT = 0x10001,
+       SESSION_CHECK_COMMAND = 0x10002 };
 struct session_profile {
     char home[sizeof "HOME=/home/" + SESSION_NAME], user[sizeof "USER=" + SESSION_NAME];
     char login[sizeof "LOGNAME=" + SESSION_NAME], runtime[64];

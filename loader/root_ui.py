@@ -95,7 +95,9 @@ def session_files(files):
                  "run/fonts/fonts.conf": files[Path("etc/fonts/fonts.conf")]}
     for name, data in files.items():
         if name.is_relative_to("etc/xdg/quickshell"):
-            require(name.suffix in (".qml", ".js"), "unexpected session configuration file")
+            require(name.suffix in (".qml", ".js") or name in (
+                Path("etc/xdg/quickshell/wallpaper/daylight/sky.frag.qsb"),
+                Path("etc/xdg/quickshell/wallpaper/desktop/dither.frag.qsb")), "unexpected session configuration file")
             resources["run/" + str(name.relative_to("etc"))] = data
     require("run/xdg/quickshell/shell.qml" in resources, "missing Quickshell session configuration")
     return assets.serialize(resources)

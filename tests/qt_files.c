@@ -70,6 +70,13 @@ static int assets(void) {
     const char *notifications = "/etc/xdg/quickshell/notifications";
     if (entries(dir, "Workspaces.qml") || entries(dir, "NiriMsg.qml") || entries(dir, "Card.qml") ||
         entries(dir, "Toggle.qml") || entries("/etc/xdg/quickshell/themes", "Daylight.qml") ||
+        entries(dir, "PondDesktop.qml") || entries(dir, "NiriEvents.qml") || entries(calendar, "Clock.qml") ||
+        entries("/etc/xdg/quickshell/wallpaper/daylight", "Sky.qml") ||
+        entries("/etc/xdg/quickshell/wallpaper/daylight", "SkyState.js") ||
+        entries("/etc/xdg/quickshell/wallpaper/daylight", "sky.frag.qsb") ||
+        entries("/etc/xdg/quickshell/wallpaper/desktop", "Content.qml") ||
+        entries("/etc/xdg/quickshell/wallpaper/desktop", "Window.qml") ||
+        entries("/etc/xdg/quickshell/wallpaper/desktop", "dither.frag.qsb") ||
         entries(dir, "IconButton.qml") || entries(dir, "PanelBackground.qml") || entries(dir, "HoverAnimation.qml") ||
         entries(calendar, "Card.qml") || entries(calendar, "Window.qml") || entries(calendar, "Dates.js") ||
         entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") || entries(dir, "AppMenu.qml") ||
@@ -90,6 +97,7 @@ static int assets(void) {
         request(56, -100, name("/etc/xdg/quickshell/notifications/Card.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Notifications.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/AppMenu.qml"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/wallpaper/daylight/sky.frag.qsb"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/WindowPicker.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/ClockSwitch.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Toggle.qml"), 01001, 0, 0) != -13) return __LINE__;

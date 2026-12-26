@@ -98,7 +98,11 @@ static int prepare(syscall_fn call, enum verification mode) {
         if (!size || *entry->path != '/' ||
             !memchr(entry->path, 0, sizeof entry->path)) break;
         if (i < info[0] && desktop_binding(info[0], i, entry->path, entry->mapped)) break;
-        if (size > (uintptr_t)end - (uintptr_t)expected || verify(call, entry, expected, data, mode)) break;
+        if (size > (uintptr_t)end - (uintptr_t)expected) break;
+        if (verify(call, entry, expected, data, mode)) {
+            fprintf(stderr, "Unmatched desktop file %s\n", entry->path);
+            break;
+        }
         expected += size;
     }
     free(data);
