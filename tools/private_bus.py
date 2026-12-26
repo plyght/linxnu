@@ -59,17 +59,28 @@ class SessionBus:
             if n != len(packet) or self.control.recv(1) != b"D":
                 raise RuntimeError("Linux session bus rejected the connection")
 
-    def receive(self, channel, leader, desktop=None):
-        packet, files, flags, _ = socket.recv_fds(channel, 8, 2)
+    def receive(self, channel, leader, desktop=None, members=None, process=None):
+        try:
+            packet, files, flags, _ = socket.recv_fds(channel, 8, 2)
+        except ConnectionResetError:
+            if process is None:
+                raise
+            process.wait(timeout=2)
+            return False
         try:
             if len(packet) != 8 or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
                 raise ValueError("Invalid command bus request")
             pid, service = struct.unpack("<ii", packet)
             try:
-                if pid <= 0 or os.getsid(pid) != leader:
+                if pid <= 0:
+                    raise ValueError("Invalid command process")
+                session = os.getsid(pid)
+                if session != leader and (not members or session not in members or
+                                           select.select([members[session]], [], [], 0)[0] or
+                                           os.getsid(session) != session):
                     raise ValueError("Incorrect session for command bus request")
             except ProcessLookupError:
-                return
+                return True
             with socket.socket(fileno=files[0]) as peer:
                 files.clear()
                 peer.set_inheritable(False)
@@ -78,6 +89,11 @@ class SessionBus:
                     raise ValueError("Expected an anonymous command bus socket")
                 if service == 1:
                     self.accept(pid, peer.fileno())
+                elif service == 8 and desktop is not None and members is not None:
+                    if pid == session or pid in members or len(members) >= 16:
+                        raise ValueError("Invalid nested terminal session")
+                    members[pid] = peer.dup()
+                    peer.sendall(b"T")
                 elif service in (2, 4) and desktop is not None:
                     with contextlib.ExitStack() as stack:
                         if service == 2:
@@ -96,12 +112,21 @@ class SessionBus:
         finally:
             for fd in files:
                 os.close(fd)
+        return True
 
-    def forward(self, channel, leader, done, desktop):
-        while not done.is_set():
-            if not select.select([channel], [], [], 0.1)[0]:
-                continue
-            self.receive(channel, leader, desktop)
+    def forward(self, channel, process, done, desktop):
+        members = {}
+        try:
+            while not done.is_set():
+                ready = select.select([channel, *members.values()], [], [], 0.1)[0]
+                for pid, link in list(members.items()):
+                    if link in ready:
+                        members.pop(pid).close()
+                if channel in ready and not self.receive(channel, process.pid, desktop, members, process):
+                    break
+        finally:
+            for link in members.values():
+                link.close()
 
     @contextlib.contextmanager
     def commands(self, command, *, pass_fds, desktop=None, **options):
@@ -113,7 +138,7 @@ class SessionBus:
             with launch(args, pass_fds=(*pass_fds, fd), **options) as process:
                 remote.close()
                 done = threading.Event()
-                relay = pool.submit(self.forward, host, process.pid, done, desktop)
+                relay = pool.submit(self.forward, host, process, done, desktop)
                 try:
                     yield process
                 finally:

@@ -1,6 +1,6 @@
 from nested import send_input
 from quickshell import LAYER
-from winit import HEIGHT, WIDTH, require
+from winit import WIDTH, require
 
 
 def check_calendar(session, stream):
@@ -10,9 +10,11 @@ def check_calendar(session, stream):
     overlay = dict(LAYER, namespace="pond-calendar-winit", layer="Overlay", keyboard_interactivity="Exclusive")
 
     def click(x, y):
-        send_input(session.seat, ((3, x, y), (1, 272, 1), (1, 272, 0), (3, center, HEIGHT // 2)))
+        send_input(session.seat, ((3, x, y), (1, 272, 1), (1, 272, 0), (3, left + 300, top + 25)))
 
-    def month(current):
+    def month(current, expected=None):
+        previous = None
+        mismatch = None
         for _ in range(24):
             frame = next(stream)
             rows = [frame[4 * (y * WIDTH + left):4 * (y * WIDTH + left + 264)] for y in range(top, top + 312)]
@@ -22,11 +24,22 @@ def check_calendar(session, stream):
             grid = b"".join(rows[76:302])
             if (grid.count(today) >= 300) != current:
                 continue
+            image = title, grid
+            if expected is not None and image != expected:
+                mismatch = image
+                continue
+            if previous != image:
+                previous = image
+                continue
             for y in range(76, 302, 38):
                 for x in range(10, 245, 35):
                     cell = b"".join(row[4 * x:4 * (x + 33)] for row in rows[y:y + 36])
                     require(len(set(memoryview(cell).cast("I"))) >= 3, "Pond calendar missed a date")
             return title, grid
+        if mismatch:
+            title_bytes, grid_bytes = (sum(a != b for a, b in zip(got, want))
+                                       for got, want in zip(mismatch, expected))
+            raise ValueError(f"Pond calendar did not return to today, changed bytes title={title_bytes} grid={grid_bytes}")
         raise ValueError(f"Pond calendar did not show the requested month, current={current}")
 
     click(center, 16)
@@ -36,7 +49,7 @@ def check_calendar(session, stream):
     next_title, next_grid = month(False)
     require(title != next_title and grid != next_grid, "Pond calendar did not advance")
     click(left + 192, top + 25)
-    require(month(True) == (title, grid), "Pond calendar did not return to today")
+    require(month(True, (title, grid)) == (title, grid), "Pond calendar did not return to today")
     send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
     for _ in range(24):
         frame = next(stream)

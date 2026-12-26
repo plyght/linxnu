@@ -160,6 +160,20 @@ mac-distro:
 		xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror -DDISTRO macos/shell.c macos/address.c macos/ash_entry.S "build/$$name.s" build/kernel.s -o "build/distro-$$name"; \
 		python3 tests/distro.py "build/distro-$$name"; \
 	done
+.PHONY: cpu-image mac-cpu arm-cpu
+build/cpu.elf: tests/cpu.c | build
+	$(CC) $(filter-out -mgeneral-regs-only,$(CFLAGS)) -O3 -DLINXNU_CPU_CLIENT -fpie -static -nostdlib -Wl,--emit-relocs,--no-relax,--build-id=none,-z,noseparate-code,-z,max-page-size=16384 $< -o $@
+cpu-image: build/cpu.elf
+	python3 -B tools/canvas.py $< build/cpu.s
+CPU_SOURCES = tests/cpu.c macos/ash_entry.S build/cpu.s
+mac-cpu: build/cpu.s
+	test "$$(uname -m)" = arm64
+	$(MAC_CC) -O3 -DLINXNU_CPU_NATIVE $(CPU_SOURCES) build/kernel.s -o build/cpu
+	build/cpu
+arm-cpu: build/ref-kernel.o build/cpu.s
+	$(ARM_CC) -O3 $(if $(strip $(ARM_RUN)),,$(if $(filter aarch64,$(shell uname -m)),-DLINXNU_CPU_NATIVE)) $(CPU_SOURCES) $(ARM_KERNEL) -o build/ref-cpu
+	$(ARM_RUN) build/ref-cpu
+
 build/canvas.elf: graphics/canvas.c core/canvas.h | build
 	$(CC) $(CFLAGS) -fpie -static -nostdlib -Wl,--emit-relocs,--no-relax,--build-id=none,-z,noseparate-code,-z,max-page-size=16384 $< -o $@
 canvas: build/canvas.elf
@@ -507,10 +521,10 @@ mac-quickshell-egl: mac-winit
 .PHONY: arm-quickshell-egl-root mac-quickshell-egl-root
 arm-quickshell-egl-root: arm-quickshell-egl arm-winit-root arm-desktop-root
 	$(filter-out -static,$(ARM_CC)) -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) build/ref-root.o $$(tail -1 build/qt-egl-plan.log) -ldl -o build/root-qs-egl
-	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux --root build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root
+	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux --root build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root
 mac-quickshell-egl-root: mac-quickshell-egl mac-winit-root mac-desktop-root
 	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) gpu/metal.m build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/root-qs-egl
-	python3 -B tests/qt_egl.py metal --root build/desktop-roots/ext4.img build/root-winit build/root-qs-egl build/desktop-root
+	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify python3 -B tests/qt_egl.py metal --root build/desktop-roots/ext4.img build/root-winit build/root-qs-egl build/desktop-root
 
 .PHONY: arm-winit-plan mac-winit-plan
 arm-winit-plan: build/desktop-index.json desktop-packages
@@ -584,18 +598,18 @@ arm-workstation: arm-root-session arm-desktop-root arm-bus
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/command_bus.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root build/dbus-daemon build/gdbus; \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
-		python3 -B tests/selection.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root; \
+		python3 -B tests/selection.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root build/ref-inspect; \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
 mac-workstation: mac-root-session mac-desktop-root mac-bus
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/command_bus.py build/desktop-roots/$$image.img build/desktop-root build/dbus-daemon build/gdbus; \
 		python3 -B tests/shared_root.py build/desktop-roots/$$image.img build/desktop-root; \
-		python3 -B tests/selection.py build/desktop-roots/$$image.img build/desktop-root; \
+		python3 -B tests/selection.py build/desktop-roots/$$image.img build/desktop-root build/inspect; \
 		python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img build/root-winit build/root-qs build/desktop-root; \
 	done
 	python3 -B tests/launcher.py
-.PHONY: arm-notifications mac-notifications arm-wayland-commands mac-wayland-commands
+.PHONY: arm-notifications mac-notifications arm-wayland-commands mac-wayland-commands arm-foot mac-foot
 NOTIFICATION_APPS = build/root-winit build/root-qs
 arm-notifications: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/notifications.py build/desktop-roots/ext4.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon build/gdbus
@@ -605,6 +619,10 @@ arm-wayland-commands: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/wayland_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
 mac-wayland-commands: mac-workstation
 	python3 -B tests/wayland_commands.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
+arm-foot: arm-workstation
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
+mac-foot: mac-workstation
+	python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 mac-desktop: build/desktop-index.json desktop-packages
 	@set -e; for name in $(DESKTOP_APPS); do \
 		python3 -B loader/desktop.py "$$name" > "build/desktop-$$name.log"; \
@@ -638,11 +656,11 @@ desktop-images: arch-packages desktop-packages
 desktop-root-files: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop $(POND_FILES) --materialize
 mac-desktop-root: desktop-root-files mac-inspect
-	python3 -B loader/installed.py --desktop build/desktop-roots/ext4.img
+	python3 -B loader/installed.py --desktop --discover build/desktop-roots/ext4.img
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c build/desktop-root.s build/root.s -o build/desktop-root
 	python3 -B tests/desktop_root.py build/desktop-root
 arm-desktop-root: build/ref-root.o desktop-root-files arm-inspect
-	python3 -B loader/installed.py --desktop --linux --runner "$(ARM_RUN)" --reader build/ref-inspect build/desktop-roots/ext4.img > build/ref-desktop-root.log
+	python3 -B loader/installed.py --desktop --discover --linux --runner "$(ARM_RUN)" --reader build/ref-inspect build/desktop-roots/ext4.img > build/ref-desktop-root.log
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
 
@@ -661,6 +679,7 @@ mac-attached: mac-desktop-root
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST macos/attached.c build/desktop-root.s build/root.s -framework CoreFoundation -framework IOKit -o build/attached-root
 	python3 -B tests/attached.py --run
 mac-direct: mac-desktop-root
+	$(MAC_CC) $(INSPECT) -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST -DLINXNU_DIRECT_TEST macos/attached.c build/root.s -framework CoreFoundation -framework IOKit -o build/direct-inspect
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_ATTACHED_TEST -DLINXNU_DIRECT_TEST macos/attached.c build/desktop-root.s build/root.s -framework CoreFoundation -framework IOKit -o build/direct-root
 	python3 -B tests/attached.py --direct
 mac-direct-desktop: mac-direct mac-workstation

@@ -47,8 +47,33 @@ def check_upload(log, cpu, total):
     print(f"PASS {gpu} Niri Metal snapshots across {pools} verified pools, {count} bytes", flush=True)
 
 
+def check_pipeline(log, cpu, total, overlap):
+    records = re.findall(rb"Metal (export|import) (\d+) submitted, (\d+) deferred, (\d+) completed, "
+                         rb"(\d+) CPU waits, (\d+\.\d+) us total wait, (\d+) GPU samples, "
+                         rb"(\d+\.\d+) us total GPU", log)
+    if cpu:
+        if records:
+            raise ValueError("Forced CPU path submitted a Metal transfer")
+        return
+    if sorted(item[0] for item in records) != [b"export", b"import"]:
+        raise ValueError("Missing Metal command completion records")
+    for stage, submitted, deferred, completed, waits, duration, samples, elapsed in records:
+        sent, pending, done, blocked, stamps = map(int, (submitted, deferred, completed, waits, samples))
+        if sent != total or done != sent or max(pending, blocked, stamps) > sent:
+            raise ValueError("Unbalanced Metal transfer commands")
+        if (not overlap and pending) or (overlap and stage == b"export" and not pending):
+            raise ValueError("Unexpected Metal export schedule")
+        if overlap and not pending:
+            print("SKIP Metal import overlap, no external event wait was accepted", flush=True)
+        wall = float(duration) / done
+        average = f"{float(elapsed) / stamps:.1f} us GPU mean" if stamps else "GPU timestamps unavailable"
+        print(f"PASS Metal {stage.decode()} {done} completed, {pending} deferred, "
+              f"{blocked} waits, {wall:.1f} us wait per command, {average}", flush=True)
+
+
 def run(cpu, args):
     env = dict(os.environ, LINXNU_METAL_UPLOAD="verify")
+    env.setdefault("LINXNU_METAL_PIPELINE", "1")
     if cpu:
         env["LINXNU_METAL_SHM"] = "cpu"
     else:
@@ -60,6 +85,7 @@ def run(cpu, args):
     process.check_returncode()
     total = check(process.stderr, cpu)
     check_upload(process.stderr, cpu, total)
+    check_pipeline(process.stderr, cpu, total, env["LINXNU_METAL_PIPELINE"] == "1")
     path = "CPU copies" if cpu else "GPU transfers into shared memory"
     print(f"PASS {total} Weston frames via {path}", flush=True)
 

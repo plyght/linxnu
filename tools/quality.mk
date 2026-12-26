@@ -61,8 +61,12 @@ test-root-client: build/test-root-client
 	./build/test-root-client
 
 ifeq ($(shell uname -s),Linux)
-.PHONY: check-upload
-quality: check-upload
+.PHONY: check-upload check-qt-frames
+quality: check-upload check-qt-frames
+check-qt-frames: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_QT -DLINXNU_QT_EGL -DLINXNU_THREADS -DLINXNU_DESKTOP -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread tests/qt_frames.c macos/events.c threads/runtime.c -o build/test-qt-frames
+	./build/test-qt-frames
+
 check-upload: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_WINIT -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread tests/upload.c macos/events.c threads/runtime.c -o build/test-upload
 	./build/test-upload

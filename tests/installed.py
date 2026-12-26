@@ -59,6 +59,9 @@ false 1
 def inspect(reader, work, image, extra):
     before = digest(image)
     with root_image(image) as root, mounted(reader, root) as files:
+        names = files.inventory()
+        require(names == files.inventory() and "sh" not in names and {"bash", "cat", *UTILITIES} <= set(names),
+                "Invalid executable inventory")
         graphs = files.programs(("bash", "cat", *UTILITIES))
         require(len(graphs) == 26 and len(files.paths) == 30, "incorrect installed program closure")
         require(all(files.images[Path(name)].data == data for name, data in extra.items()),
@@ -80,6 +83,8 @@ def inspect(reader, work, image, extra):
             packet = struct.pack("<H", len(path)) + path + b"\0\0"
             reject(invoke(reader, work, source.fileno(), script=packet))
         reject(invoke(reader, work, source.fileno(), script=b"\xff\x00truncated"))
+        repeated = invoke(reader, work, source.fileno(), script=b"\x08\x00/usr/bin" * 2 + b"\0\0")
+        require(repeated.returncode == 125, "Reader allowed repeated unbounded directory scans")
     require(digest(image) == before, "inspection changed the Linux image")
 
 

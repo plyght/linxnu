@@ -1,8 +1,10 @@
 #include "../wayland/egl.h"
+#include "events.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -36,6 +38,11 @@ void qt_prepare(void) {
 enum { POOL_COUNT = LX_SLOTS * LX_QT_WINDOWS };
 static struct mapping { int fd; size_t length; void *data; } pools[POOL_COUNT];
 static int failed;
+static int transfer;
+
+int lx_qt_transfer(void) {
+    return transfer;
+}
 
 int lx_frame_pool(size_t length, void **pixels) {
     enum { LX_MFD_CLOEXEC = 1, LX_MFD_ALLOW_SEALING = 2, LX_F_ADD_SEALS = 1033,
@@ -47,14 +54,24 @@ int lx_frame_pool(size_t length, void **pixels) {
     char name[] = "qt-wayland-egl";
     int fd = guest_memfd_create(name, LX_MFD_CLOEXEC | LX_MFD_ALLOW_SEALING);
     if (fd < 0) return -1;
-    if (!guest_fcntl(fd, LX_F_ADD_SEALS, LX_F_SEAL_SEAL | LX_F_SEAL_SHRINK) && !guest_ftruncate(fd, (long)length)) {
-        void *area = guest_mmap(NULL, length, LX_PROT_RW, LX_MAP_SHARED, fd, 0);
-        if (area != MAP_FAILED) {
-            pools[i] = (struct mapping){ fd, length, area };
-            *pixels = area;
-            return fd;
-        }
-    }
+    int alias = -1;
+    size_t span = 0;
+    if (guest_fcntl(fd, LX_F_ADD_SEALS, LX_F_SEAL_SEAL | LX_F_SEAL_SHRINK)) goto fail;
+    if (transfer) {
+        alias = desktop_qt_frame(fd, length, guest_ftruncate, &span);
+        if (alias < 0) goto fail;
+    } else if (guest_ftruncate(fd, (long)length)) goto fail;
+    void *area = guest_mmap(NULL, length, LX_PROT_RW, LX_MAP_SHARED, fd, 0);
+    if (area == MAP_FAILED) goto fail;
+#ifdef __APPLE__
+    if (alias >= 0) lx_metal_register(area, alias, span);
+#endif
+    if (alias >= 0) close(alias);
+    pools[i] = (struct mapping){ fd, length, area };
+    *pixels = area;
+    return fd;
+fail:
+    if (alias >= 0) close(alias);
     guest_close(fd);
     return -1;
 }
@@ -62,6 +79,9 @@ int lx_frame_pool(size_t length, void **pixels) {
 int lx_release_pool(int fd) {
     for (int i = 0; i < POOL_COUNT; ++i) {
         if (!pools[i].length || fd != pools[i].fd) continue;
+#ifdef __APPLE__
+        if (transfer) lx_metal_unregister(pools[i].data);
+#endif
         int result = guest_munmap(pools[i].data, pools[i].length);
         if (guest_close(fd) || result) return -1;
         pools[i] = (struct mapping){0};
@@ -95,6 +115,10 @@ void *qt_slots[50] __asm__("_lx_qt_slots");
 extern const char qt_names[] __asm__("_lx_qt_names");
 
 int desktop_qt_egl_start(void) {
+    const char *mode = getenv("LINXNU_QT_TRANSFER");
+    const char *upload = getenv("LINXNU_METAL_UPLOAD");
+    transfer = mode && !strcmp(mode, "verify") && upload && !strcmp(upload, "verify");
+    if (mode && !transfer) return 0;
 #ifdef __APPLE__
     if (lx_metal_start()) return 0;
 #else

@@ -71,10 +71,40 @@ static pthread_mutex_t ticket_lock = PTHREAD_MUTEX_INITIALIZER;
 
 #ifdef LINXNU_WINIT
 struct upload_map {
-    word start, length, span;
+    word start, length, span, peer;
     int fd, used;
 };
 static struct upload_map uploads[MAX_MAPS];
+static pthread_mutex_t delivery_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    word peer, failed;
+    void *task;
+    int (*finish)(void *);
+} delivery;
+
+int desktop_wayland_defer(word peer, void *task, int (*finish)(void *)) {
+    if (!peer || !task || !finish) return 0;
+    pthread_mutex_lock(&delivery_lock);
+    int ok = !delivery.task && !delivery.failed;
+    if (ok) {
+        delivery.peer = peer;
+        delivery.task = task;
+        delivery.finish = finish;
+    }
+    pthread_mutex_unlock(&delivery_lock);
+    return ok;
+}
+
+int desktop_wayland_complete(word peer) {
+    pthread_mutex_lock(&delivery_lock);
+    if (delivery.task && (!peer || delivery.peer == peer)) {
+        if (!delivery.finish(delivery.task)) delivery.failed = delivery.peer;
+        delivery.task = NULL;
+    }
+    int ok = !delivery.failed || (peer && peer != delivery.failed);
+    pthread_mutex_unlock(&delivery_lock);
+    return ok;
+}
 
 static void set_upload(int i, struct upload_map map) {
     pthread_mutex_lock(&ticket_lock);
@@ -96,6 +126,10 @@ static void display_reset(void) {
     pool_socket = -1;
 #endif
 #ifdef LINXNU_WINIT
+    desktop_wayland_complete(0);
+    pthread_mutex_lock(&delivery_lock);
+    memset(&delivery, 0, sizeof delivery);
+    pthread_mutex_unlock(&delivery_lock);
     pthread_mutex_lock(&ticket_lock);
     memset(uploads, 0, sizeof uploads);
     pthread_mutex_unlock(&ticket_lock);
@@ -132,7 +166,7 @@ int desktop_wayland_pixels(const void *pixels, size_t bytes, struct desktop_pixe
         if (!anonymous_file(m->fd, &st) || (word)st.st_size != m->span) break;
         void *alias = mmap(NULL, m->span, PROT_READ, MAP_SHARED, m->fd, 0);
         if (alias == MAP_FAILED) break;
-        *out = (struct desktop_pixels){alias, m->span, !m->used};
+        *out = (struct desktop_pixels){alias, m->span, m->peer, !m->used};
         m->used = 1;
         ok = 1;
         break;
@@ -192,6 +226,9 @@ static void retire(struct client *c, int all) {
 }
 
 static void peer_closed(word id) {
+#ifdef LINXNU_WINIT
+    desktop_wayland_complete(id);
+#endif
     pthread_mutex_lock(&ticket_lock);
     for (int i = 0; i < MAX_TICKETS; ++i)
         if (clients[i].id == id) retire(&clients[i], 0);
@@ -368,14 +405,24 @@ static long private_backing(int flags, int seals, int temporary) {
     return fd;
 }
 
+enum { A64_MFD_NOEXEC_SEAL = 8, A64_F_SEAL_EXEC = 32 };
+
 static long backing_create(const word *r, thread_range valid) {
-    if (r[1] & ~3ul) return -22;
+    int seals = r[1] & 2 ? 0 : 1;
+    if (r[1] & ~3ul) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (r[1] != (A64_MFD_NOEXEC_SEAL | 3) || pool_socket < 0 || !desktop_terminal_active()) return -22;
+        seals = A64_F_SEAL_EXEC;
+#else
+        return -22;
+#endif
+    }
     for (word i = 0;; ++i) {
         if (i > 249) return -22;
         if (r[0] > ULONG_MAX - i || !valid(r[0] + i, 1, 0)) return -14;
         if (!*(const unsigned char *)(r[0] + i)) break;
     }
-    return private_backing((r[1] & 1) ? CE : 0, r[1] & 2 ? 0 : 1, 0);
+    return private_backing((r[1] & 1) ? CE : 0, seals, 0);
 }
 
 static void backing_closed(struct object *o) {
@@ -398,6 +445,65 @@ static long backing_control(struct object *o, const word *r) {
     return 0;
 }
 
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
+static long acquire_pool(struct object *o, word size, int *alias) {
+    struct stat st;
+    int fd = lx_pool_request(pool_socket, (uint32_t)size | (alias ? LX_FRAME_REQUEST : 0), &st);
+    if (fd < 0) return -5;
+    if (alias) {
+        for (unsigned i = 0; i < COUNT; ++i) {
+            if (objects[i].kind == SHARED && same_file(objects[i].handle, fd)) {
+                close(fd);
+                return -5;
+            }
+        }
+        *alias = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (*alias < 0) {
+            close(fd);
+            return -24;
+        }
+    }
+    close(o->handle);
+    o->handle = fd;
+    o->seals |= 6;
+    backing_bytes += size;
+    o->size = size;
+    return 0;
+}
+#endif
+
+#ifdef LINXNU_QT_EGL
+static _Thread_local struct qt_frame_request {
+    int guest, alias;
+    word capacity;
+} *frame_request;
+
+int desktop_qt_frame(int guest, size_t bytes, int (*resize)(int, long), size_t *span) {
+    if (frame_request || !in_range(guest) || !bytes || bytes > MAX_BUFFER || !resize || !span) return -1;
+    word capacity = (bytes + PAGE_SIZE_GUEST - 1) & ~(word)(PAGE_SIZE_GUEST - 1);
+    struct qt_frame_request request = {guest, -1, capacity};
+    frame_request = &request;
+    int status = resize(guest, (long)capacity);
+    frame_request = NULL;
+    if (status || request.alias < 0) {
+        if (request.alias >= 0) close(request.alias);
+        return -1;
+    }
+    *span = capacity;
+    return request.alias;
+}
+
+static long frame_resize(struct object *o, const word *r) {
+    struct qt_frame_request *request = frame_request;
+    frame_request = NULL;
+    if (pool_socket < 0 || r[0] != (word)request->guest || r[1] != request->capacity ||
+        lookup(request->guest) != o || !slots[request->guest - FIRST].cloexec ||
+        o->readonly || o->maps || o->size || o->imported || o->temporary || o->refs != 1 ||
+        o->seals != 3 || request->capacity > BACKING_LIMIT - backing_bytes) return -22;
+    return acquire_pool(o, request->capacity, &request->alias);
+}
+#endif
+
 static long backing_resize(struct object *o, word size) {
     if (o->readonly) return -9;
     if (size > MAX_BUFFER) return -27;
@@ -406,17 +512,9 @@ static long backing_resize(struct object *o, word size) {
     if (size < o->size && o->maps) return -16;
     if (size > BACKING_LIMIT - backing_bytes + o->size) return -12;
 #if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
-    if (pool_socket >= 0 && !o->size && !o->maps && (o->seals == 2 || o->seals == 3)) {
-        struct stat st;
-        int fd = lx_pool_request(pool_socket, (uint32_t)size, &st);
-        if (fd < 0) return -5;
-        close(o->handle);
-        o->handle = fd;
-        o->seals |= 4;
-        backing_bytes += size;
-        o->size = size;
-        return 0;
-    }
+    if (pool_socket >= 0 && !o->size && !o->maps &&
+        (o->seals == 2 || o->seals == 3 || o->seals == A64_F_SEAL_EXEC))
+        return acquire_pool(o, size, NULL);
 #endif
     if (ftruncate(o->handle, (off_t)size)) return failure(errno);
     backing_bytes = backing_bytes - o->size + size;
@@ -545,7 +643,11 @@ static long backing_stat(const word *r, thread_range valid, struct object *o) {
 static long backing_call(const word *r, thread_range valid, struct object *o) {
     if (o->kind != SHARED) return r[8] == 62 ? -29 : -95;
     switch (r[8]) {
-    case 46: return backing_resize(o, r[1]);
+    case 46:
+#ifdef LINXNU_QT_EGL
+        if (frame_request) return frame_resize(o, r);
+#endif
+        return backing_resize(o, r[1]);
     case 47:
         if (o->readonly) return -9;
         if (r[1]) return -95;
@@ -622,8 +724,8 @@ static long backing_map(const word *r, struct object *o) {
     if (o->size == length) capacity = length;
 #endif
     if (shared && !offset && (access & 1) && o->imported == FRAME_IMPORT && !o->readonly &&
-        o->seals == 7 && o->size == capacity)
-        set_upload(i, (struct upload_map){start, length, o->size, o->handle, 0});
+        o->seals == 7 && o->frame_peer && o->size == capacity)
+        set_upload(i, (struct upload_map){start, length, o->size, o->frame_peer, o->handle, 0});
 #endif
     mapped_bytes += page_size(length);
     ++o->maps;
@@ -738,6 +840,9 @@ static int prepare_keymap(struct object *target) {
 }
 
 static long transmit(struct object *o, struct msghdr *msg, const struct rights *rights) {
+#ifdef LINXNU_WINIT
+    if (o->client && !desktop_wayland_complete(o->client)) return -5;
+#endif
     union control_buffer control = {0};
     int count = rights->count;
     if (count && o->kind == PEER && !o->client) return -1;
@@ -846,6 +951,9 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
                 header->flags |= 8;
             } else {
                 lookup(guest)->imported = allowed;
+#ifdef LINXNU_WINIT
+                if (allowed == FRAME_IMPORT) lookup(guest)->frame_peer = o->client;
+#endif
                 descriptors[count++] = guest;
             }
         }

@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from shared_root import exercise
+from discovery import check as discover
 from session import root_env, root_image, selection_record, shared_root
 from volumes import OTHER, digest, table
 
@@ -23,7 +24,7 @@ def rejected(command, image, cwd, payload):
             raise ValueError("Unsafe GPT image selection accepted")
 
 
-def check(command, path, sector, cwd):
+def check(command, reader, path, sector, cwd):
     source = cwd.parent / "disk.img"
     uid = uuid4()
     table(path, source, sector, selected=uid.bytes_le)
@@ -32,6 +33,7 @@ def check(command, path, sector, cwd):
     size = source.stat().st_size
     selection = (uid, "disk7", "disk7s2", size, sector, 2 << 20, path.stat().st_size, kind)
     with root_image(source) as image, tempfile.TemporaryFile() as errors:
+        discover(reader, image, selection)
         with shared_root(command, image, cwd, errors, selection=selection) as root:
             exercise(root)
         errors.seek(0)
@@ -63,9 +65,9 @@ def check(command, path, sector, cwd):
 
 
 if __name__ == "__main__":
-    command = [*sys.argv[2:-1], Path(sys.argv[-1]).resolve()]
+    command, reader = ([*sys.argv[2:-2], Path(binary).resolve()] for binary in sys.argv[-2:])
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder) / "work"
         work.mkdir()
         for block in (512, 4096):
-            check(command, Path(sys.argv[1]), block, work)
+            check(command, reader, Path(sys.argv[1]), block, work)

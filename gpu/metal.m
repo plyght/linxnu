@@ -8,10 +8,17 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_WINIT)
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT_EGL)
+#define LX_METAL_EXPORT 1
+#endif
+#if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
+#endif
+#ifdef LINXNU_WINIT
+#include "../macos/events.h"
 #endif
 #include "bind.h"
 #ifdef WAYLAND_EGL
@@ -29,22 +36,19 @@ static PFNEGLCREATEPBUFFERFROMCLIENTBUFFERPROC create_buffer;
 static PFNEGLGETERRORPROC egl_error;
 static IOSurfaceRef output;
 static int selected;
-#ifdef LINXNU_QT_EGL
-static unsigned active_window;
-static IOSurfaceRef window_outputs[LX_QT_WINDOWS];
-
-void lx_metal_select(unsigned index) {
-    active_window = index;
-    output = window_outputs[index];
-}
-#endif
 #ifdef WAYLAND_EGL
+#ifdef LINXNU_QT_EGL
+enum { SOURCE_SLOTS = LX_QT_WINDOWS, EXPORT_SLOTS = LX_QT_WINDOWS * LX_SLOTS };
+static unsigned active_window;
+#else
+enum { SOURCE_SLOTS = LX_SLOTS, EXPORT_SLOTS = LX_CLIENT_SLOTS };
 static unsigned populated;
-static IOSurfaceRef sources[LX_SLOTS];
-static id<MTLTexture> textures[LX_SLOTS];
-static id<MTLSharedEvent> events[LX_SLOTS];
+#endif
+static IOSurfaceRef sources[SOURCE_SLOTS];
+static id<MTLTexture> textures[SOURCE_SLOTS];
+static id<MTLSharedEvent> events[SOURCE_SLOTS];
 static id<MTLDevice> renderer_device;
-static uint64_t signals[LX_SLOTS];
+static uint64_t signals[SOURCE_SLOTS];
 static PFNEGLCREATESYNCPROC create_sync;
 static PFNEGLDESTROYSYNCPROC destroy_sync;
 static PFNGLFLUSHPROC flush_gl;
@@ -83,10 +87,32 @@ static int metal_device(EGLDisplay display) {
     return 0;
 }
 
+#ifdef WAYLAND_EGL
+#ifdef LINXNU_QT_EGL
+void lx_metal_select(unsigned index) {
+    active_window = index;
+    output = sources[index];
+}
+#endif
+
+static int prepare_texture(unsigned slot, IOSurfaceRef source, EGLDisplay display, const EGLint *bounds) {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:bounds[1] height:bounds[3] mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead;
+    textures[slot] = [renderer_device newTextureWithDescriptor:desc iosurface:source plane:0];
+    if (!textures[slot]) return 0;
+    if (create_sync && destroy_sync && flush_gl &&
+        extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_metal_shared_event_sync"))
+        events[slot] = [renderer_device newSharedEvent];
+    return 1;
+}
+#endif
+
 static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLint *bounds) {
     EGLint target = 0;
 #if defined(WAYLAND_EGL) && !defined(LINXNU_QT_EGL)
-    if (populated >= LX_SLOTS) return EGL_NO_SURFACE;
+    if (populated >= SOURCE_SLOTS) return EGL_NO_SURFACE;
 #else
     if (output) return EGL_NO_SURFACE;
 #endif
@@ -103,19 +129,12 @@ static EGLSurface shared_buffer(EGLDisplay display, EGLConfig config, const EGLi
     if (!source) return EGL_NO_SURFACE;
     if (!output) output = source;
 #ifdef LINXNU_QT_EGL
-    window_outputs[active_window] = source;
+    sources[active_window] = source;
+    if (lx_qt_transfer() && !prepare_texture(active_window,source,display,bounds)) return EGL_NO_SURFACE;
 #elif defined(WAYLAND_EGL)
     unsigned slot = populated++;
     sources[slot] = source;
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-        width:bounds[1] height:bounds[3] mipmapped:NO];
-    desc.storageMode = MTLStorageModeShared;
-    desc.usage = MTLTextureUsageShaderRead;
-    textures[slot] = [renderer_device newTextureWithDescriptor:desc iosurface:source plane:0];
-    if (!textures[slot]) return EGL_NO_SURFACE;
-    if (create_sync && destroy_sync && flush_gl &&
-        extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_metal_shared_event_sync"))
-        events[slot] = [renderer_device newSharedEvent];
+    if (!prepare_texture(slot,source,display,bounds)) return EGL_NO_SURFACE;
 #endif
     const EGLint settings[] = {
         EGL_WIDTH, bounds[1], EGL_HEIGHT, bounds[3], EGL_IOSURFACE_PLANE_ANGLE, 0,
@@ -139,11 +158,14 @@ static int matches(const unsigned char *src, const unsigned char *expected, size
 
 #ifdef WAYLAND_EGL
 id<MTLTexture> lx_metal_texture(uint32_t token) {
-    return token && token <= LX_SLOTS ? textures[token-1] : nil;
+    return token && token <= SOURCE_SLOTS ? textures[token-1] : nil;
 }
 
 int lx_metal_fence(void *display, uint32_t token) {
-    if (!token || token > LX_SLOTS) return -1;
+#ifdef LINXNU_WINIT
+    if (!desktop_wayland_complete(0)) return -1;
+#endif
+    if (!token || token > SOURCE_SLOTS) return -1;
     unsigned slot = token-1;
     if (!events[slot]) return 0;
     uint64_t value = ++signals[slot];
@@ -160,7 +182,7 @@ int lx_metal_fence(void *display, uint32_t token) {
 }
 
 int lx_metal_wait(id<MTLCommandBuffer> command, uint32_t token) {
-    if (!command || !token || token > LX_SLOTS) return 0;
+    if (!command || !token || token > SOURCE_SLOTS) return 0;
     unsigned slot = token-1;
     if (events[slot]) {
         if (!signals[slot]) return 0;
@@ -169,14 +191,37 @@ int lx_metal_wait(id<MTLCommandBuffer> command, uint32_t token) {
     return 1;
 }
 
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_WINIT)
+#if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
 static id<MTLComputePipelineState> transfer_pipeline;
 static id<MTLCommandQueue> transfer_queue;
-static int initialized;
-#ifdef LINXNU_WESTON_CLIENT
-static id<MTLBuffer> transfer_buffers[LX_SLOTS];
-static void *transfer_pixels[LX_SLOTS];
-static int checked[LX_SLOTS];
+static int initialized, pipeline;
+static unsigned submitted, completed, deferred, blocked, samples;
+static uint64_t wait_ns;
+static double gpu_seconds;
+
+static int finish_transfer(id<MTLCommandBuffer> command) {
+    if (!command) return 0;
+    if (command.status != MTLCommandBufferStatusCompleted) {
+        uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        [command waitUntilCompleted];
+        wait_ns += clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)-start;
+        ++blocked;
+    }
+    if (command.status != MTLCommandBufferStatusCompleted) return 0;
+    ++completed;
+    double begin = command.GPUStartTime, end = command.GPUEndTime;
+    if (begin > 0 && end > begin) {
+        gpu_seconds += end-begin;
+        ++samples;
+    }
+    return 1;
+}
+
+#ifdef LX_METAL_EXPORT
+static id<MTLCommandBuffer> pending_export;
+static id<MTLBuffer> transfer_buffers[EXPORT_SLOTS];
+static void *transfer_pixels[EXPORT_SLOTS];
+static int checked[EXPORT_SLOTS];
 static unsigned registered, verified, transferred, copied;
 #endif
 
@@ -185,10 +230,16 @@ static int start_transfer(void) {
     initialized = 1;
     const char *mode = getenv("LINXNU_METAL_SHM");
     if (mode && !strcmp(mode,"cpu")) return 0;
+    const char *schedule = getenv("LINXNU_METAL_PIPELINE");
+    const char *tracking = getenv("LINXNU_METAL_UPLOAD");
+    pipeline = schedule && !strcmp(schedule,"1") && tracking && !strcmp(tracking,"verify");
+#ifdef LINXNU_QT_EGL
+    pipeline = 0;
+#endif
     NSString *code =
         @"#include <metal_stdlib>\n"
         "using namespace metal;\n"
-#ifdef LINXNU_WESTON_CLIENT
+#ifdef LX_METAL_EXPORT
         "kernel void export_bgra(texture2d<float,access::read> src [[texture(0)]],\n"
         "                        device uchar4 *dst [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
         "    uint w = src.get_width(), h = src.get_height();\n"
@@ -205,7 +256,7 @@ static int start_transfer(void) {
         "}\n";
     NSError *error = nil;
     id<MTLLibrary> library = [renderer_device newLibraryWithSource:code options:nil error:&error];
-#ifdef LINXNU_WESTON_CLIENT
+#ifdef LX_METAL_EXPORT
     id<MTLFunction> kernel = [library newFunctionWithName:@"export_bgra"];
 #else
     id<MTLFunction> kernel = [library newFunctionWithName:@"import_bgra"];
@@ -222,7 +273,7 @@ static int start_transfer(void) {
     return transfer_queue != nil;
 }
 
-#ifdef LINXNU_WESTON_CLIENT
+#ifdef LX_METAL_EXPORT
 void lx_metal_register(void *pixels, int fd, size_t span) {
     @autoreleasepool {
         long page = sysconf(_SC_PAGESIZE);
@@ -233,8 +284,8 @@ void lx_metal_register(void *pixels, int fd, size_t span) {
         }
         if (!start_transfer()) return;
         unsigned i = 0;
-        while (i < LX_SLOTS && transfer_pixels[i]) ++i;
-        if (i == LX_SLOTS) return;
+        while (i < EXPORT_SLOTS && transfer_pixels[i]) ++i;
+        if (i == EXPORT_SLOTS) return;
         void *alias = mmap(NULL,span,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
         if (alias == MAP_FAILED) {
             perror("Metal shared buffer mapping");
@@ -261,7 +312,7 @@ void lx_metal_register(void *pixels, int fd, size_t span) {
 }
 
 void lx_metal_unregister(void *pixels) {
-    for (unsigned i=0; i<LX_SLOTS; ++i) {
+    for (unsigned i=0; i<EXPORT_SLOTS; ++i) {
         if (transfer_pixels[i] != pixels) continue;
         transfer_buffers[i] = nil;
         transfer_pixels[i] = NULL;
@@ -271,24 +322,41 @@ void lx_metal_unregister(void *pixels) {
 
 static unsigned transfer_slot(void *pixels) {
     unsigned i = 0;
-    while (i < LX_SLOTS && transfer_pixels[i] != pixels) ++i;
+    while (i < EXPORT_SLOTS && transfer_pixels[i] != pixels) ++i;
     return i;
 }
 
+static uint32_t transfer_token(void) {
+#ifdef LINXNU_QT_EGL
+    return active_window+1;
+#else
+    return 1;
+#endif
+}
+
 int lx_metal_signal_pool(void *display, void *pixels) {
-    if (transfer_slot(pixels) == LX_SLOTS) return 0;
-    return lx_metal_fence(display,1);
+    if (transfer_slot(pixels) == EXPORT_SLOTS) return 0;
+    return lx_metal_fence(display,transfer_token());
+}
+
+int lx_metal_export_complete(void) {
+    if (!pending_export) return 1;
+    int ok = finish_transfer(pending_export);
+    pending_export = nil;
+    if (ok) ++transferred;
+    return ok;
 }
 
 static int export_frame(unsigned i, size_t width, size_t height) {
     @autoreleasepool {
-        id<MTLTexture> source = textures[0];
+        if (pending_export) return 0;
+        id<MTLTexture> source = lx_metal_texture(transfer_token());
         id<MTLBuffer> dest = transfer_buffers[i];
         if (!source || source.width != width || source.height != height ||
             source.device.registryID != transfer_queue.device.registryID ||
             !dest || dest.length < width*height*4) return 0;
         id<MTLCommandBuffer> command = [transfer_queue commandBuffer];
-        if (!lx_metal_wait(command,1)) return 0;
+        if (!lx_metal_wait(command,transfer_token())) return 0;
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
         if (!encoder) return 0;
         [encoder setComputePipelineState:transfer_pipeline];
@@ -298,12 +366,68 @@ static int export_frame(unsigned i, size_t width, size_t height) {
                  threadsPerThreadgroup:MTLSizeMake(8,8,1)];
         [encoder endEncoding];
         [command commit];
-        [command waitUntilCompleted];
-        return command.status == MTLCommandBufferStatusCompleted;
+        pending_export = command;
+        ++submitted;
+        return 1;
     }
 }
 #else
-static id<MTLTexture> snapshot_texture(id<MTLBuffer> source, size_t width, size_t height, int verify) {
+static id<MTLSharedEvent> import_event;
+static uint64_t import_signal;
+static PFNEGLWAITSYNCPROC wait_sync;
+
+static int finish_import(void *task) {
+    id<MTLCommandBuffer> command = (__bridge_transfer id<MTLCommandBuffer>)task;
+    return finish_transfer(command);
+}
+
+static EGLSync import_fence(EGLDisplay display, id<MTLCommandBuffer> command) {
+    if (!pipeline || !create_sync || !destroy_sync || !wait_sync ||
+        !extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_metal_shared_event_sync"))
+        return EGL_NO_SYNC;
+    if (!import_event) import_event = [renderer_device newSharedEvent];
+    id<MTLSharedEvent> event = import_event;
+    if (!event || import_signal == UINT64_MAX) return EGL_NO_SYNC;
+    uint64_t value = ++import_signal;
+    const EGLAttrib attrs[] = {
+        EGL_SYNC_METAL_SHARED_EVENT_OBJECT_ANGLE, (EGLAttrib)(__bridge void *)event,
+        EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_LO_ANGLE, (EGLAttrib)(uint32_t)value,
+        EGL_SYNC_METAL_SHARED_EVENT_SIGNAL_VALUE_HI_ANGLE, (EGLAttrib)(value>>32),
+        EGL_SYNC_CONDITION, EGL_SYNC_METAL_SHARED_EVENT_SIGNALED_ANGLE,
+        EGL_NONE
+    };
+    EGLSync fence = create_sync(display,EGL_SYNC_METAL_SHARED_EVENT_ANGLE,attrs);
+    if (!fence) {
+        egl_error();
+        return EGL_NO_SYNC;
+    }
+    [command encodeSignalEvent:event value:value];
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status != MTLCommandBufferStatusCompleted && event.signaledValue < value)
+            event.signaledValue = value;
+    }];
+    return fence;
+}
+
+static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommandBuffer> command, int verify) {
+    EGLSync fence = verify ? EGL_NO_SYNC : import_fence(display,command);
+    [command commit];
+    ++submitted;
+    if (!fence) return finish_transfer(command);
+    EGLBoolean accepted = wait_sync(display,fence,0);
+    EGLBoolean dropped = destroy_sync(display,fence);
+    if (!accepted || !dropped) {
+        egl_error();
+        return finish_transfer(command);
+    }
+    void *task = (__bridge_retained void *)command;
+    if (!desktop_wayland_defer(peer,task,finish_import)) return finish_import(task);
+    ++deferred;
+    return 1;
+}
+
+static id<MTLTexture> snapshot_texture(EGLDisplay display, unsigned long peer, id<MTLBuffer> source,
+                                       size_t width, size_t height, int verify) {
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:width height:height mipmapped:NO];
     desc.storageMode = MTLStorageModeShared;
@@ -320,9 +444,7 @@ static id<MTLTexture> snapshot_texture(id<MTLBuffer> source, size_t width, size_
     [encoder dispatchThreadgroups:MTLSizeMake((width+7)/8,(height+7)/8,1)
              threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [encoder endEncoding];
-    [command commit];
-    [command waitUntilCompleted];
-    if (command.status != MTLCommandBufferStatusCompleted) return nil;
+    if (!schedule_import(display,peer,command,verify)) return nil;
     if (verify) {
         size_t bytes = width*height*4;
         void *copy = malloc(bytes);
@@ -335,11 +457,13 @@ static id<MTLTexture> snapshot_texture(id<MTLBuffer> source, size_t width, size_
     return texture;
 }
 
-void *lx_metal_snapshot(void *display, void *alias, size_t span, size_t width, size_t height, int verify) {
+void *lx_metal_snapshot(void *display, unsigned long peer, void *alias, size_t span,
+                        size_t width, size_t height, int verify) {
     @autoreleasepool {
         long page = sysconf(_SC_PAGESIZE);
         PFNEGLCREATEIMAGEKHRPROC create = lx_egl_resolve("eglCreateImageKHR");
-        if (!create || !renderer_device || page <= 0 || span%(size_t)page ||
+        if (!peer || !desktop_wayland_complete(0) || !create || !renderer_device ||
+            page <= 0 || span%(size_t)page ||
             span > renderer_device.maxBufferLength || width > 8192 || height > 8192 ||
             !width || !height || width*height*4 > span ||
             !extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_metal_texture_client_buffer") ||
@@ -357,10 +481,12 @@ void *lx_metal_snapshot(void *display, void *alias, size_t span, size_t width, s
         }
         if (buffer.contents != alias || buffer.length != span || buffer.storageMode != MTLStorageModeShared)
             return NULL;
-        id<MTLTexture> texture = snapshot_texture(buffer,width,height,verify);
+        id<MTLTexture> texture = snapshot_texture(display,peer,buffer,width,height,verify);
         if (!texture) return NULL;
         const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR,EGL_TRUE,EGL_NONE};
-        return create(display,EGL_NO_CONTEXT,EGL_METAL_TEXTURE_ANGLE,(__bridge void *)texture,attrs);
+        EGLImageKHR image = create(display,EGL_NO_CONTEXT,EGL_METAL_TEXTURE_ANGLE,(__bridge void *)texture,attrs);
+        if (!image) desktop_wayland_complete(peer);
+        return image;
     }
 }
 #endif
@@ -371,11 +497,15 @@ int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, siz
         IOSurfaceGetHeight(output) != height || IOSurfaceGetPixelFormat(output) != 'BGRA') return 0;
     size_t stride = IOSurfaceGetBytesPerRow(output);
     if (stride < width*4 || stride > IOSurfaceGetAllocSize(output)/height) return 0;
-#ifdef LINXNU_WESTON_CLIENT
+#ifdef LX_METAL_EXPORT
     unsigned slot = transfer_slot(pixels);
-    if (slot < LX_SLOTS) {
+    if (slot < EXPORT_SLOTS) {
         if (!export_frame(slot,width,height)) return 0;
-        ++transferred;
+        if (pipeline && checked[slot] && !rgba) {
+            ++deferred;
+            return 1;
+        }
+        if (!lx_metal_export_complete()) return 0;
         if (checked[slot] && !rgba) return 1;
     } else ++copied;
 #endif
@@ -385,8 +515,8 @@ int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, siz
     for (size_t y = 0; ok && y < height; ++y) {
         unsigned char *dest = (unsigned char *)pixels+4*width*y;
         const unsigned char *src = base+stride*(height-1-y);
-#ifdef LINXNU_WESTON_CLIENT
-        if (slot < LX_SLOTS) {
+#ifdef LX_METAL_EXPORT
+        if (slot < EXPORT_SLOTS) {
             ok = !memcmp(dest,src,4*width);
             continue;
         }
@@ -394,8 +524,8 @@ int lx_metal_transfer(void *pixels, const unsigned char *rgba, size_t width, siz
         memcpy(dest,src,4*width);
     }
     if (IOSurfaceUnlock(output,kIOSurfaceLockReadOnly,NULL) != kIOReturnSuccess || !ok) return 0;
-#ifdef LINXNU_WESTON_CLIENT
-    if (slot < LX_SLOTS && !checked[slot]) {
+#ifdef LX_METAL_EXPORT
+    if (slot < EXPORT_SLOTS && !checked[slot]) {
         checked[slot] = 1;
         ++verified;
     }
@@ -428,6 +558,9 @@ static int load(void) {
     if (!lx_egl_open(lib,metal_display,shared_buffer)) return 0;
 #else
     if (!lx_egl_init(lib,metal_display,shared_buffer)) return 0;
+#endif
+#ifdef LINXNU_WINIT
+    wait_sync = dlsym(lib.egl,"eglWaitSync");
 #endif
     create_sync = dlsym(lib.egl,"eglCreateSync");
     destroy_sync = dlsym(lib.egl,"eglDestroySync");
@@ -466,41 +599,79 @@ int lx_metal_start(void) {
     return prepare();
 }
 
+static void retire_texture(unsigned slot) {
+    textures[slot] = nil;
+    events[slot] = nil;
+    signals[slot] = 0;
+    if (sources[slot]) CFRelease(sources[slot]);
+    sources[slot] = NULL;
+}
+
 void lx_metal_retire(void) {
-#ifdef LINXNU_QT_EGL
-    if (output) CFRelease(output);
-    window_outputs[active_window] = NULL;
+#ifdef LINXNU_WINIT
+    desktop_wayland_complete(0);
+    import_event = nil;
+    import_signal = 0;
 #endif
-    for (unsigned i=0; i<populated; ++i) {
-        textures[i] = nil;
-        events[i] = nil;
-        signals[i] = 0;
-        CFRelease(sources[i]);
-        sources[i] = NULL;
-    }
+#ifdef LINXNU_QT_EGL
+    retire_texture(active_window);
+#else
+    for (unsigned i=0; i<populated; ++i) retire_texture(i);
     renderer_device = nil;
     populated = 0;
+#endif
     output = NULL;
 }
 
 int lx_metal_finish(void) {
 #ifdef LINXNU_QT_EGL
     int ok = selected && lx_egl_ok();
-    for (unsigned i=0; i<LX_QT_WINDOWS; ++i)
-        if (window_outputs[i]) ok = 0;
+    for (unsigned i=0; i<SOURCE_SLOTS; ++i) {
+        if (!sources[i]) continue;
+        ok = 0;
+        retire_texture(i);
+    }
+    renderer_device = nil;
 #else
     int ok = selected && output && lx_egl_ok();
+#ifdef LINXNU_WINIT
+    if (!desktop_wayland_complete(0)) ok = 0;
 #endif
-#ifdef LINXNU_WESTON_CLIENT
+#endif
+#ifdef LX_METAL_EXPORT
+    if (!lx_metal_export_complete()) ok = 0;
+#ifdef LINXNU_QT_EGL
+    if (lx_qt_transfer()) {
+        const char *mode = getenv("LINXNU_METAL_SHM");
+        int cpu = mode && !strcmp(mode,"cpu");
+        if (cpu ? transferred || registered : copied || !registered) ok = 0;
+        fprintf(stderr,"Qt Metal shared memory %u GPU transfers, %u CPU copies, %u/%u pools verified\n",
+                transferred,copied,verified,registered);
+    }
+#else
     fprintf(stderr,"Weston Metal shared memory %u GPU transfers, %u CPU copies, %u/%u pools verified\n",
             transferred,copied,verified,registered);
-    for (unsigned i=0; i<LX_SLOTS; ++i) {
+#endif
+    for (unsigned i=0; i<EXPORT_SLOTS; ++i) {
         if (transfer_pixels[i]) ok = 0;
         transfer_buffers[i] = nil;
     }
     if (verified != registered || (!transferred && !copied)) ok = 0;
 #endif
-#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_WINIT)
+#if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
+    if (submitted) {
+#ifdef LINXNU_QT_EGL
+        const char *stage = "Qt export";
+#elif defined(LX_METAL_EXPORT)
+        const char *stage = "export";
+#else
+        const char *stage = "import";
+#endif
+        fprintf(stderr,"Metal %s %u submitted, %u deferred, %u completed, %u CPU waits, %.1f us total wait, "
+                       "%u GPU samples, %.1f us total GPU\n",stage,submitted,deferred,completed,blocked,
+                (double)wait_ns/1000,samples,gpu_seconds*1e6);
+        if (submitted != completed) ok = 0;
+    }
     transfer_pipeline = nil;
     transfer_queue = nil;
 #endif

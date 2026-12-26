@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef LINXNU_WINIT
 #include "../macos/events.h"
 #include <sys/mman.h>
@@ -113,7 +114,7 @@ struct presentation {
         int fd, width, height;
         unsigned sequence;
         int busy;
-    } images[LX_SLOTS];
+    } images[LX_CLIENT_SLOTS];
     void *manager;
     unsigned current, released, done, pending, peak, limit;
 #ifndef __APPLE__
@@ -749,6 +750,44 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
     return w.surface;
 }
 
+static int measure, pipeline;
+static struct interval {
+    uint64_t total, peak;
+    unsigned count;
+} transfer_time, callback_time, commit_time, reuse_time;
+
+static uint64_t stamp(void) {
+    struct timespec now;
+    if (!measure || clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
+    return (uint64_t)now.tv_sec*1000000000+now.tv_nsec;
+}
+
+static void sample(struct interval *phase, uint64_t start) {
+    if (!start) return;
+    uint64_t end = stamp();
+    if (end < start) return;
+    uint64_t elapsed = end-start;
+    phase->total += elapsed;
+    if (phase->peak < elapsed) phase->peak = elapsed;
+    ++phase->count;
+}
+
+static void report_time(const char *name, struct interval phase) {
+    if (!phase.count) return;
+    fprintf(stderr,"Wayland %s %u calls, %.1f us mean, %.1f us peak\n",name,phase.count,
+            (double)phase.total/phase.count/1000,(double)phase.peak/1000);
+}
+
+static int wait_previous(void) {
+    if (w.failed) return 0;
+    if (direct.done == w.frames && direct.pending < LX_SLOTS) return 1;
+    uint64_t begin = stamp();
+    while (!w.failed && (direct.done < w.frames || direct.pending >= LX_SLOTS))
+        if (dispatch(w.display,w.queue) < 0) return 0;
+    sample(&callback_time,begin);
+    return !w.failed;
+}
+
 static EGLBoolean fail_frame(void) {
     if (!w.failed) fprintf(stderr,"Cannot submit Wayland EGL frame %u\n",w.frames+1);
     w.failed = 1;
@@ -772,8 +811,26 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
         fprintf(stderr,"Wayland GLES renderer %s\n",renderer);
     }
     if (direct.limit) return present_image() ? EGL_TRUE : fail_frame();
+    unsigned slots = SHM_SLOTS;
+    if (pipeline) {
+        if ((size_t)w.width*w.height*4 <= (128u<<20)/2) slots = LX_CLIENT_SLOTS;
+        direct.current %= slots;
+        for (unsigned i=0; i<LX_CLIENT_SLOTS; ++i) {
+            struct lx_image *old = direct.images+i;
+            if (old->buffer && !old->busy && !old->callback &&
+                (old->width != w.width || old->height != w.height || i >= slots) &&
+                !release_buffer(old)) return fail_frame();
+        }
+    }
     struct lx_image *image = direct.images+direct.current;
-    if (image->busy || image->callback || !make_buffer(image)) return fail_frame();
+    if (pipeline && (image->busy || image->callback)) {
+        uint64_t blocked = stamp();
+        while (!w.failed && (image->busy || image->callback))
+            if (dispatch(w.display,w.queue) < 0) return fail_frame();
+        sample(&reuse_time,blocked);
+    }
+    if (w.failed || image->busy || image->callback || !make_buffer(image)) return fail_frame();
+    uint64_t start = stamp();
     unsigned char *dst = image->pixels;
 #ifdef __APPLE__
     unsigned char *verify = NULL;
@@ -787,6 +844,12 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     sync = lx_metal_signal_pool(w.native,dst);
     if (!w.frames && sync >= 0)
         fprintf(stderr,"Weston transfer sync %s\n",sync ? "Metal shared event" : "glFinish");
+#elif defined(LINXNU_QT_EGL)
+    if (lx_qt_transfer()) {
+        sync = lx_metal_signal_pool(w.native,dst);
+        if (!w.frames && sync >= 0)
+            fprintf(stderr,"Qt transfer sync %s\n",sync ? "Metal shared event" : "glFinish");
+    }
 #endif
     if (!sync) finish();
     int ok = sync >= 0 && gl_error() == GL_NO_ERROR && lx_metal_transfer(dst,verify,w.width,w.height);
@@ -795,15 +858,25 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
 #else
     if (!read_frame(dst)) return fail_frame();
 #endif
+    sample(&transfer_time,start);
+    int ready = !pipeline || wait_previous();
+#if defined(__APPLE__) && defined(LINXNU_WESTON_CLIENT)
+    if (!lx_metal_export_complete()) return fail_frame();
+#endif
+    if (!ready) return fail_frame();
+    start = stamp();
     if (!queue_image(image,SHM_SLOTS > 1)) return fail_frame();
+    sample(&commit_time,start);
     w.submitted_bytes += (size_t)w.width*w.height*4;
-    direct.current = (direct.current+1)%SHM_SLOTS;
+    direct.current = (direct.current+1)%slots;
     if (SHM_SLOTS == 1) {
         if (roundtrip(w.display,w.queue) < 0 || image->busy) return fail_frame();
-    } else {
+    } else if (!pipeline) {
+        start = stamp();
         while (!w.failed && (image->callback || direct.images[direct.current].busy)) {
             if (dispatch(w.display,w.queue) < 0) return fail_frame();
         }
+        sample(&callback_time,start);
     }
     if (w.failed) return fail_frame();
     w.window->attached_width = w.width;
@@ -818,17 +891,24 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
     if (dpy != w.native || surface != w.surface || !w.surface) return EGL_FALSE;
     if (direct.limit) return destroy_images(1);
     if (SHM_SLOTS > 1) {
+        if (pipeline && !wait_previous()) w.failed = 1;
         union arg blank[] = {{.obj=NULL},{.i=0},{.i=0}};
         marshal(w.proxy,1,NULL,version(w.proxy),0,blank);
         marshal(w.proxy,6,NULL,version(w.proxy),0,NULL);
         if (roundtrip(w.display,w.queue) < 0 || direct.pending || direct.done != w.frames) w.failed = 1;
 #ifdef LINXNU_WESTON_CLIENT
         fprintf(stderr,"Weston EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
+#elif defined(LINXNU_QT_EGL)
+        if (lx_qt_transfer()) fprintf(stderr,"Qt EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
 #endif
+        report_time("buffer transfer",transfer_time);
+        report_time(pipeline ? "prior callback wait" : "current callback wait",callback_time);
+        report_time("frame commit",commit_time);
+        report_time("buffer reuse wait",reuse_time);
         fprintf(stderr,"Wayland EGL shared buffers %u submitted, %u released, %u callbacks, %u peak in flight\n",
                 w.frames,direct.released,direct.done,direct.peak);
     }
-    for (unsigned i=0; i<SHM_SLOTS; ++i)
+    for (unsigned i=0; i<LX_CLIENT_SLOTS; ++i)
         if (!release_buffer(direct.images+i)) w.failed = 1;
     if (w.shm) drop(w.shm);
     clear_queue();
@@ -976,7 +1056,7 @@ static int bind_snapshot(struct desktop_pixels view, GLsizei width, GLsizei heig
         munmap(view.alias,view.span);
         return 0;
     }
-    EGLImageKHR image = lx_metal_snapshot(w.native,view.alias,view.span,width,height,view.first);
+    EGLImageKHR image = lx_metal_snapshot(w.native,view.peer,view.alias,view.span,width,height,view.first);
     if (!image) {
         fprintf(stderr,"Niri Metal snapshot unavailable (EGL %#x)\n",native_error());
         return 0;
@@ -987,7 +1067,10 @@ static int bind_snapshot(struct desktop_pixels view, GLsizei width, GLsizei heig
         fprintf(stderr,"Niri image release failed (EGL %#x)\n",native_error());
         w.failed = 1;
     }
-    if (error) fprintf(stderr,"Niri image import failed (GL %#x)\n",error);
+    if (error) {
+        desktop_wayland_complete(view.peer);
+        fprintf(stderr,"Niri image import failed (GL %#x)\n",error);
+    }
     return error == GL_NO_ERROR;
 }
 #endif
@@ -1140,6 +1223,13 @@ extern const uint32_t count __asm__("_lx_count");
 int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     if (!lib.egl || !lib.gles) return 0;
     native = lib;
+    const char *tracking = getenv("LINXNU_METAL_UPLOAD");
+    measure = tracking && !strcmp(tracking,"verify");
+#ifdef LINXNU_WESTON_CLIENT
+    const char *schedule = getenv("LINXNU_METAL_PIPELINE");
+    const char *copy = getenv("LINXNU_METAL_SHM");
+    pipeline = measure && schedule && !strcmp(schedule,"1") && (!copy || strcmp(copy,"cpu"));
+#endif
     native_proc = dlsym(lib.egl,"eglGetProcAddress");
     config_attribute = dlsym(lib.egl,"eglGetConfigAttrib");
     current_surface = dlsym(lib.egl,"eglGetCurrentSurface");

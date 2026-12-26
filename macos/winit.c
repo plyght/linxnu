@@ -80,7 +80,9 @@ int desktop_winit_control(const char *name, int requested) {
 static void *provide_pools(void *context) {
     struct connection *c = context;
     int channel = c->channel, client = c->client;
+    const char *stage;
     for (;;) {
+        stage = "request";
         uint32_t length;
         union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } data = {0};
         struct iovec io = {&length, 1};
@@ -88,10 +90,11 @@ static void *provide_pools(void *context) {
                              .msg_controllen = sizeof data.bytes};
         ssize_t received;
         do received = recvmsg(channel, &msg, 0); while (received < 0 && errno == EINTR);
-        if (!received) break;
+        if (!received || (received < 0 && errno == ECONNRESET)) break;
         int key;
         if (received < 0 || !receive_fd(&msg, &key)) goto failed;
         if (key >= 0) {
+            stage = "keymap";
             int ok = *(unsigned char *)&length == 'K' && desktop_wayland_keymap(client, key);
             close(key);
             if (!ok) goto failed;
@@ -99,10 +102,12 @@ static void *provide_pools(void *context) {
 #ifdef MSG_NOSIGNAL
             flags = MSG_NOSIGNAL;
 #endif
+            stage = "keymap acknowledgement";
             do received = send(channel, "K", 1, flags); while (received < 0 && errno == EINTR);
             if (received != 1) goto failed;
             continue;
         }
+        stage = "pool size";
         size_t offset = 1;
         while (offset < sizeof length) {
             ssize_t n = recv(channel, (char *)&length + offset, sizeof length - offset, 0);
@@ -112,7 +117,12 @@ static void *provide_pools(void *context) {
         }
         int fd = length & LX_FRAME_REQUEST ? desktop_wayland_frame_pool(client, length & ~LX_FRAME_REQUEST) :
                                              desktop_wayland_pool(client, length);
-        if (fd < 0) goto failed;
+        if (fd < 0) {
+            fprintf(stderr, "Wayland buffer allocation failed (%d)\n", fd);
+            stage = "allocation";
+            goto failed;
+        }
+        stage = "pool reply";
         int ok = desktop_share(channel, 'P', fd, -1);
         close(fd);
         if (!ok) goto failed;
@@ -121,6 +131,7 @@ static void *provide_pools(void *context) {
     atomic_store(&c->done, 1);
     return NULL;
 failed:
+    fprintf(stderr, "Wayland allocator stopped during %s after %u pools\n", stage, c->pools);
     shutdown(channel, SHUT_RDWR);
     atomic_store(&c->done, 1);
     return (void *)1;
@@ -144,7 +155,10 @@ static int attach_client(void) {
         if (candidate->active && atomic_load(&candidate->done) && !retire(candidate)) return 0;
         if (!candidate->active && !c) c = candidate;
     }
-    if (!c) return 0;
+    if (!c) {
+        fputs("Wayland connection limit reached\n", stderr);
+        return 0;
+    }
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 0;
     int ok = !fcntl(pair[0], F_SETFD, FD_CLOEXEC) && !fcntl(pair[1], F_SETFD, FD_CLOEXEC);
@@ -154,6 +168,7 @@ static int attach_client(void) {
 #endif
     c->channel = pair[0];
     c->client = ok ? desktop_listener_connect(DESKTOP_WAYLAND, 0) : -1;
+    if (c->client < 0) fprintf(stderr, "Wayland listener connect failed (%d)\n", c->client);
     c->pools = 0;
     atomic_store(&c->done, 0);
     ok = c->client >= 0 && !pthread_create(&c->allocator, NULL, provide_pools, c);

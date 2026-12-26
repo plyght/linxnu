@@ -121,17 +121,11 @@ class SharedRoot(NamedTuple):
 
 
 @contextlib.contextmanager
-def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None, direct=False):
+def root_handles(image, selection=None, *, attached_fd=None, direct=False):
     if direct and (selection is None or attached_fd is None or attached_fd == image.fileno()):
         raise ValueError("Missing test partition")
-    with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
-        channels = []
-        fds = []
-        for _ in SharedRoot._fields:
-            client, service = socket.socketpair()
-            channels.append(clients.enter_context(client))
-            fds.append(services.enter_context(service).fileno())
-        args = [*command, "--root-service", *map(str, fds)]
+    with contextlib.ExitStack() as services:
+        fds = [image.fileno()]
         selection_fd = None
         if selection is not None:
             payload = selection_record(image, selection, direct=direct)
@@ -151,7 +145,21 @@ def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None
             mode = "direct-v1" if direct else "attached-v1"
             env["LINXNU_SAMPLE_GPT"] = f"{mode}:{attached_fd}:{selection_fd}"
             fds.append(attached_fd)
-        with launch(args, cwd=cwd, pass_fds=[image.fileno(), *fds], env=env,
+        yield fds, env
+
+
+@contextlib.contextmanager
+def shared_root(command, image, cwd, errors, selection=None, *, attached_fd=None, direct=False):
+    with contextlib.ExitStack() as clients, contextlib.ExitStack() as services:
+        channels = []
+        fds = []
+        for _ in SharedRoot._fields:
+            client, service = socket.socketpair()
+            channels.append(clients.enter_context(client))
+            fds.append(services.enter_context(service).fileno())
+        args = [*command, "--root-service", *map(str, fds)]
+        handles, env = services.enter_context(root_handles(image, selection, attached_fd=attached_fd, direct=direct))
+        with launch(args, cwd=cwd, pass_fds=[*handles, *fds], env=env,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors) as process:
             services.close()
             try:

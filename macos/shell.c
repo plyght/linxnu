@@ -122,10 +122,18 @@ static int valid(word p, word n, int write_access) {
     return memory_valid(p, n, write_access);
 }
 
-#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
+#if defined(LINXNU_WINIT) || defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
 #ifdef LINXNU_TRACE_FAULT
 #include "fault.h"
 #endif
+static long mapped_read(const word *request) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+    return session_call(request);
+#else
+    return dispatch(request, valid, NULL, NULL);
+#endif
+}
+
 static long mapped_file(const word *r) {
     word length = r[1], offset = r[5];
     if (!length || length > 64ul << 20 || offset % PAGE || offset > 0x7ffffffffffffffful - length)
@@ -138,7 +146,7 @@ static long mapped_file(const word *r) {
     if (addr < 0) return addr;
     request[0] = (word)addr;
     word stat[9] = {r[4], (word)addr, [8] = 80};
-    long rc = dispatch(stat, valid, NULL, NULL);
+    long rc = mapped_read(stat);
     if (rc < 0) goto failed;
     const word *info = (const word *)addr;
     if ((info[2] & 0170000) != 0100000 || (shared && (info[2] & 0222))) {
@@ -148,7 +156,7 @@ static long mapped_file(const word *r) {
     memset((void *)addr, 0, 128);
     for (word done = 0; done < length;) {
         word read[9] = {r[4], (word)addr + done, length - done, offset + done, [8] = 67};
-        rc = dispatch(read, valid, NULL, NULL);
+        rc = mapped_read(read);
         if (rc <= 0) {
             if (!rc && (!done || page_end(done) < length)) rc = -22;
             break;
@@ -169,7 +177,10 @@ failed:
 #endif
 
 static long memory(const word *r) {
-#if defined(LINXNU_WINIT) || defined(LINXNU_QT)
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if ((command_services & SESSION_WAYLAND) && r[8] == 222 && !(r[3] & 32) &&
+        r[4] >= 3 && r[4] < SESSION_MAX) return mapped_file(r);
+#elif defined(LINXNU_WINIT) || defined(LINXNU_QT)
     if (r[8] == 222 && !(r[3] & 32) && r[4] >= 3 && r[4] < 64) return mapped_file(r);
 #endif
 #ifdef DISTRO

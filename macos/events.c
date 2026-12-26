@@ -3,6 +3,13 @@
 #ifdef LINXNU_DESKTOP_COMMANDS
 #include "session.h"
 #include "channel.h"
+#ifdef __APPLE__
+#include <util.h>
+#else
+#include <pty.h>
+#endif
+#include <stdio.h>
+#include <sys/wait.h>
 #include "../wayland/pool.h"
 #endif
 #include <errno.h>
@@ -35,7 +42,10 @@ enum {
 
 static const uint32_t EDGE = 1u << 31;
 
-enum kind { FREE, COUNTER, TIMER, SIGNALS, QUEUE, READER, WRITER, DISPLAY, SHARED, UNBOUND, LISTENER, PEER, LOCKFILE };
+enum kind {
+    FREE, COUNTER, TIMER, SIGNALS, QUEUE, READER, WRITER, DISPLAY, SHARED,
+    UNBOUND, LISTENER, PEER, LOCKFILE, MASTER
+};
 
 struct event {
     uint32_t flags, padding;
@@ -47,6 +57,9 @@ struct object {
     int refs, flags, handle, semaphore, monotonic, cursor;
     uint64_t value, deadline, interval, mask;
     word size, identity, client;
+#ifdef LINXNU_WINIT
+    word frame_peer;
+#endif
     int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid;
     struct node *node;
     char address[108], peer[108];
@@ -71,7 +84,7 @@ struct linux_pollfd {
 };
 
 struct survey {
-    struct pollfd fds[COUNT + 1];
+    struct pollfd fds[COUNT + 2];
     nfds_t count;
     uint64_t until;
     uint32_t bits[COUNT];
@@ -150,7 +163,115 @@ int desktop_events_start(void) {
     return ready;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static struct {
+    int slave, life[2], unlocked, started;
+    word number, pending;
+    pid_t child;
+} terminal = {.slave = -1, .life = {-1, -1}};
+static int terminal_notice = -1;
+static int terminal_membership = -1;
+static int join_terminal(void);
+static int desktop_terminal_connected(void);
+
+static void discard_terminal(void) {
+    if (terminal.slave >= 0) close(terminal.slave);
+    if (terminal.life[0] >= 0) close(terminal.life[0]);
+    if (terminal.life[1] >= 0) close(terminal.life[1]);
+    terminal.slave = -1;
+    terminal.life[0] = terminal.life[1] = -1;
+    terminal.number = terminal.pending = 0;
+    terminal.child = terminal.unlocked = terminal.started = 0;
+}
+
+int desktop_terminal_active(void) {
+    return terminal.number != 0;
+}
+
+void desktop_terminal_fork(int pid) {
+    if (!pid && terminal_membership >= 0) {
+        close(terminal_membership);
+        terminal_membership = -1;
+    }
+    if (!pid && terminal_notice >= 0) {
+        close(terminal_notice);
+        terminal_notice = -1;
+    }
+    if (!terminal.number) return;
+    if (terminal.child) {
+        if (!pid) discard_terminal();
+        return;
+    }
+    if (pid) {
+        close(terminal.life[1]);
+        close(terminal.slave);
+        terminal.life[1] = terminal.slave = -1;
+        terminal.child = pid;
+    } else {
+        close(terminal.life[0]);
+        terminal_notice = terminal.life[1];
+        terminal.life[0] = terminal.life[1] = -1;
+        terminal.child = -1;
+    }
+}
+
+int desktop_terminal_session(void) {
+    if (terminal.child != -1 || terminal.slave < 0 || !terminal.unlocked || terminal.started) return -38;
+    int member = join_terminal();
+    if (member < 0) return -1;
+    pid_t pid = setsid();
+    if (pid < 0) {
+        close(member);
+        return -1;
+    }
+    terminal_membership = member;
+    terminal.started = 1;
+    return pid;
+}
+
+int desktop_terminal_slave(const char *path, word flags) {
+    if (!terminal.started || terminal.slave < 0 || (flags & ~(word)(CE | 131072)) != 2) return -2;
+    char name[48];
+    snprintf(name, sizeof name, "/dev/pts/%lu", terminal.number);
+    if (strcmp(name, path)) return -2;
+    int slave = terminal.slave;
+    terminal.slave = -1;
+    return slave;
+}
+
+static long terminal_interrupt(struct survey *s) {
+    while (terminal.pending) {
+        int bit = __builtin_ctzl(terminal.pending);
+        terminal.pending &= ~(1ul << bit);
+        word handler = session_terminal_handler(bit + 1);
+        if (handler > 1) return thread_interrupt_masked(bit + 1, handler, 0);
+    }
+    if (terminal.child <= 0 || terminal.life[0] < 0) return 0;
+    struct pollfd fd = {terminal.life[0], POLLIN, 0};
+    if (poll(&fd, 1, 0) < 0) return failure(errno);
+    if (!fd.revents) {
+        s->fds[s->count++] = fd;
+        return 0;
+    }
+    unsigned char byte;
+    ssize_t n;
+    do n = read(fd.fd, &byte, 1); while (n < 0 && errno == EINTR);
+    if (n) return -5;
+    close(terminal.life[0]);
+    terminal.life[0] = -1;
+    siginfo_t event = {0};
+    int rc;
+    do rc = waitid(P_PID, (id_t)terminal.child, &event, WEXITED | WNOWAIT); while (rc && errno == EINTR);
+    if (rc || event.si_pid != terminal.child) return 0;
+    word handler = session_terminal_handler(17);
+    return handler > 1 ? thread_interrupt_masked(17, handler, 0) : 0;
+}
+#endif
+
 void desktop_events_reset(void) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+    discard_terminal();
+#endif
     listeners_stop();
     display_reset();
     for (int i = 0; i < COUNT; ++i)
@@ -239,10 +360,61 @@ static int create(enum kind kind, int flags, int handle) {
     return -24;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+int desktop_terminal_master(word flags) {
+    if (channel[0] < 0 || !desktop_terminal_connected()) return -6;
+    if ((flags & ~(word)(CE | 131072 | 0400 | NB)) != 2) return -22;
+    if (terminal.number) return -16;
+    int master, slave;
+    if (openpty(&master, &slave, NULL, NULL, NULL)) return (int)failure(errno);
+    int life[2] = {-1, -1};
+    int ok = master >= 3 && slave >= 3 && !configure(master) && !fcntl(slave, F_SETFD, FD_CLOEXEC) &&
+             !pipe(life) && !configure(life[0]) && !configure(life[1]);
+    int rc = ok ? create(MASTER, (int)flags, master) : -5;
+    if (rc < 0) {
+        if (life[0] >= 0) close_pair(life);
+        close(master);
+        close(slave);
+        return rc;
+    }
+    terminal.slave = slave;
+    terminal.number = lookup(rc)->identity = (word)rc;
+    memcpy(terminal.life, life, sizeof life);
+    return rc;
+}
+
+static long master_ioctl(struct object *o, const word *r, thread_range valid) {
+    if (r[1] == 0x5414) {
+        uint16_t fields[4];
+        if (!valid(r[2], sizeof fields, 0)) return -14;
+        memcpy(fields, (void *)r[2], sizeof fields);
+        struct winsize size = { fields[0], fields[1], fields[2], fields[3] };
+        return ioctl(o->handle, TIOCSWINSZ, &size) ? -25 : 0;
+    }
+    if (r[1] == 0x80045430) {
+        uint32_t number = (uint32_t)o->identity;
+        if (!valid(r[2], sizeof number, 1)) return -14;
+        memcpy((void *)r[2], &number, sizeof number);
+        return 0;
+    }
+    if (r[1] == 0x40045431 && terminal.slave >= 0 && o->identity == terminal.number) {
+        int lock;
+        if (!valid(r[2], sizeof lock, 0)) return -14;
+        memcpy(&lock, (void *)r[2], sizeof lock);
+        terminal.unlocked = !lock;
+        return 0;
+    }
+    return -25;
+}
+#endif
+
 static void release(int fd) {
     struct object *o = lookup(fd);
     slots[fd - FIRST] = (struct slot){0};
     if (!--o->refs) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (o->kind == MASTER && o->identity == terminal.number && !terminal.child) discard_terminal();
+#endif
         if (o->node) detach(o);
         if (o->client) peer_closed(o->client);
         if (o->kind == SHARED) {
@@ -429,6 +601,13 @@ static long signal_self(const word *r) {
             return 0;
         }
     }
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (desktop_terminal_active() && number != 17 && session_terminal_handler(number)) {
+        terminal.pending |= bit;
+        notify();
+        return 0;
+    }
+#endif
     return -95;
 }
 
@@ -600,7 +779,7 @@ static uint32_t ready(struct object *o, struct survey *s, uint32_t mask) {
         break;
     case SHARED: case LOCKFILE: bits = IN | OUT; break;
     case UNBOUND: bits = OUT | HUP; break;
-    case READER: case WRITER: case DISPLAY: case LISTENER: case PEER:
+    case READER: case WRITER: case DISPLAY: case LISTENER: case PEER: case MASTER:
         return host_ready(o, s, mask, 0);
     default: break;
     }
@@ -618,6 +797,13 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
     int maximum = (int)r[2];
     if (o->kind != QUEUE || maximum < 1 || maximum > INT_MAX / (int)sizeof(struct event)) return -22;
     long rc = check_mask(valid, r[4], r[5]);
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (rc == -95 && desktop_terminal_active()) {
+        word mask;
+        memcpy(&mask, (void *)r[4], sizeof mask);
+        if (!mask) rc = 0;
+    }
+#endif
     if (rc) return rc;
     if (maximum > WATCHES) maximum = WATCHES;
     uint64_t until;
@@ -633,6 +819,13 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
         if (slots[fd - FIRST].generation != token) return -9;
         if (!valid(r[1], maximum * sizeof(struct event), 1)) return -14;
         signal_pending();
+        struct survey s = {.until = until};
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (r[4]) {
+            long status = terminal_interrupt(&s);
+            if (status) return status;
+        }
+#endif
 #ifdef LINXNU_BUS
         if (pending & (1ul << 14)) {
             long status = bus_interrupt();
@@ -642,7 +835,6 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
             }
         }
 #endif
-        struct survey s = {.until = until};
         int count = 0, origin = o->cursor;
         for (int i = 0; i < WATCHES && count < maximum; ++i) {
             int index = (origin + i) % WATCHES;
@@ -774,9 +966,16 @@ static int send_flags(void) {
 
 static long stream_io(struct object *o, struct request *req, int receive) {
     if (!req->total) return 0;
+#ifdef LINXNU_WINIT
+    if (!receive && o->client && !desktop_wayland_complete(o->client)) return -5;
+#endif
     struct msghdr msg = {.msg_iov = req->vec, .msg_iovlen = req->count};
-    ssize_t rc = receive ? recvmsg(o->handle, &msg, MSG_DONTWAIT) :
-                           sendmsg(o->handle, &msg, MSG_DONTWAIT | send_flags());
+    ssize_t rc;
+    if (o->kind == MASTER)
+        rc = receive ? readv(o->handle, req->vec, req->count) : writev(o->handle, req->vec, req->count);
+    else
+        rc = receive ? recvmsg(o->handle, &msg, MSG_DONTWAIT) :
+                       sendmsg(o->handle, &msg, MSG_DONTWAIT | send_flags());
     if (rc < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             refresh(o, receive ? IN : OUT);
@@ -796,7 +995,7 @@ static long io_once(struct object *o, struct request *req, int receive, struct s
     if (o->kind == SHARED) return backing_io(o, req, receive);
     if (o->kind == LOCKFILE) return receive ? 0 : -95;
     if (o->kind == UNBOUND || o->kind == LISTENER) return -107;
-    if (o->kind == READER || o->kind == WRITER || o->kind == DISPLAY || o->kind == PEER) {
+    if (o->kind == READER || o->kind == WRITER || o->kind == DISPLAY || o->kind == PEER || o->kind == MASTER) {
         if ((o->kind == READER && !receive) || (o->kind == WRITER && receive)) return -9;
         long rc = stream_io(o, req, receive);
         if (rc == -11) s->fds[s->count++] = (struct pollfd){o->handle, receive ? POLLIN : POLLOUT, 0};
@@ -875,6 +1074,10 @@ static long io_wait(const word *r, thread_range valid, int fd, struct object *o)
 #include "events_wayland.h"
 #include "events_local.h"
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static int desktop_terminal_connected(void) { return connected && pool_socket >= 0; }
+#endif
+
 static long descriptor_call(const word *r, thread_range valid, int fd, struct object *o) {
     if (!o) return -9;
     switch (r[8]) {
@@ -891,6 +1094,9 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
     case 25: return control(r, fd, o);
     case 29: {
         int value;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (o->kind == MASTER && r[1] != 0x5421) return master_ioctl(o, r, valid);
+#endif
         if (r[1] != 0x5421) return -25;
         if (!valid(r[2], sizeof value, 0)) return -14;
         memcpy(&value, (void *)r[2], sizeof value);

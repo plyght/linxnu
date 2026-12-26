@@ -119,12 +119,6 @@ def attached(path, *, direct=False):
     receipt = hdiutil("attach", "-readonly", "-nomount", "-plist",
                       "-imagekey", "diskimage-class=CRawDiskImage",
                       "-drivekey", "linxnu-image-test=readonly", str(path))
-    with checked_attachment(path, receipt, direct=direct) as nodes:
-        yield nodes
-
-
-@contextlib.contextmanager
-def checked_attachment(path, receipt, *, direct=False):
     try:
         parent, child = verify(receipt, hdiutil("info", "-plist"), path)
         with block_node(child) as fd, contextlib.ExitStack() as stack:
@@ -178,6 +172,9 @@ def run(*, direct=False, desktop=None):
                 image = stack.enter_context(reference_image(path, source, uid))
                 parent, child, fd = stack.enter_context(attached(path))
             selection = (uid, parent, child, total, 512, 2 << 20, length, "data")
+            if direct:
+                from discovery import check as discover
+                discover([Path("build/direct-inspect").resolve()], image, selection, fd)
             with tempfile.TemporaryFile() as errors:
                 try:
                     with shared_root(command, image, work, errors, selection, attached_fd=fd, direct=direct) as root:

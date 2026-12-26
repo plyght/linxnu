@@ -154,9 +154,9 @@ static void claimed(DADiskRef disk, DADissenterRef error, void *context) {
     party->pending = 0;
 }
 
-static int request(struct party *party, DAReturn expected) {
+static int request(struct party *party, DAReturn expected, int prior) {
     if (party->invalid || party->pending || party->held || !same_disk(party, party->disk)) return 0;
-    if (expected == kDAReturnSuccess ? refusal(party) != 0 : !DADiskIsClaimed(party->disk)) return 0;
+    if (refusal(party) != prior) return 0;
     party->pending = 1;
     CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 4.0;
     DADiskClaim(party->disk, kDADiskClaimOptionDefault, deny_release, party, claimed, party);
@@ -173,7 +173,7 @@ static int verify(int fd, const struct volume_selection *target, uint64_t serial
     return serial && linxnu_attachment(fd, target) == serial && stamped(fd, 0, target);
 }
 
-static int rehearse(int fd, const struct volume_selection *target) {
+static int rehearse(int fd, const struct volume_selection *target, int negotiate) {
     uint64_t serial = linxnu_attachment(fd, target);
     if (!serial || !stamped(fd, 0, target)) return 66;
     CFMutableDictionaryRef match = IORegistryEntryIDMatching(serial);
@@ -186,22 +186,31 @@ static int rehearse(int fd, const struct volume_selection *target) {
     if (status) goto done;
     status = 67;
     if (CFEqual(a.session, b.session)) goto done;
+    int prior = negotiate ? ALREADY_CLAIMED : 0;
     for (int attempt = 0; ; ++attempt) {
-        status = refusal(&a);
-        if (!status) status = refusal(&b);
-        if (!status) break;
+        int first = refusal(&a), second = refusal(&b);
+        if (first == prior && second == prior) break;
+        status = first != prior ? first : second;
+        if (!status) status = 84;
         if ((status != NO_DESCRIPTION && status != ALREADY_CLAIMED) || attempt == 50) goto done;
         usleep(50000);
     }
     status = 68;
-    if (!verify(fd, target, serial) || !request(&a, kDAReturnSuccess) ||
-        !DADiskIsClaimed(a.disk) || !DADiskIsClaimed(b.disk) || a.releases) goto done;
+    if (!verify(fd, target, serial)) goto done;
+    if (!request(&a, kDAReturnSuccess, prior)) {
+        if (a.status == (DAReturn)kDAReturnBusy) status = 85;
+        if (a.status == (DAReturn)kDAReturnNotPermitted) status = 86;
+        if (a.status == (DAReturn)kDAReturnNotPrivileged) status = 87;
+        if (a.pending) status = 88;
+        goto done;
+    }
+    if (!DADiskIsClaimed(a.disk) || !DADiskIsClaimed(b.disk) || a.releases) goto done;
     status = 69;
-    if (!verify(fd, target, serial) || !request(&b, (DAReturn)kDAReturnBusy) ||
+    if (!verify(fd, target, serial) || !request(&b, (DAReturn)kDAReturnBusy, ALREADY_CLAIMED) ||
         a.invalid || a.releases != 1 || b.releases || !DADiskIsClaimed(a.disk)) goto done;
     status = 70;
     if (!relinquish(&a) || !verify(fd, target, serial) || refusal(&a) || refusal(&b) ||
-        !request(&b, kDAReturnSuccess) || !DADiskIsClaimed(b.disk) ||
+        !request(&b, kDAReturnSuccess, 0) || !DADiskIsClaimed(b.disk) ||
         a.invalid || a.releases != 1 || b.releases) goto done;
     status = 71;
     if (!relinquish(&b) || refusal(&a) || refusal(&b) || !verify(fd, target, serial)) goto done;
@@ -216,7 +225,7 @@ done:
 
 int main(int argc, char **argv) {
 #ifdef LINXNU_ATTACHED_TEST
-    if (argc != 3 || !geteuid()) return 64;
+    if ((argc != 3 && !(argc == 4 && !strcmp(argv[3], "--request-fixture-release"))) || !geteuid()) return 64;
 #else
     if (argc != 2) return 64;
 #endif
@@ -226,7 +235,7 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_ATTACHED_TEST
     int fd = descriptor(argv[2]);
     if (fd < 0 || fd == image) return 64;
-    int status = rehearse(fd, &target);
+    int status = rehearse(fd, &target, argc == 4);
     if (status) return status;
     if (close(fd) || !fixture(image, &target)) return 71;
 #endif

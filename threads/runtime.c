@@ -76,12 +76,16 @@ extern long enter_thread(struct thread *, word, const struct frame *) __asm__("_
 long thread_service(struct frame *) __asm__("_thread_service");
 
 #ifdef LINXNU_THREADS
-long thread_interrupt_handler(int number, word handler) {
+long thread_interrupt_masked(int number, word handler, word mask) {
     if (!self || number < 1 || number > 64 || handler <= 1 || (handler & 3)) return -22;
-    if (self->sigmask & (1ul << (number - 1))) return -11;
+    if (mask & (1ul << (number - 1))) return -11;
     self->interrupt = number;
     self->handler = handler;
     return -4;
+}
+
+long thread_interrupt_handler(int number, word handler) {
+    return self ? thread_interrupt_masked(number, handler, self->sigmask) : -22;
 }
 
 struct poll_wait {

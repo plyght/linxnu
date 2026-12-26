@@ -104,6 +104,10 @@ def check_compositor(channel, session):
 def switch_from_bash(channel, session, stream):
     for index in (2, 1):
         channel.sendall(f"niri msg action focus-workspace {index}\n".encode())
+        deadline = time.monotonic() + 20
+        while not any(ws["idx"] == index and ws["is_focused"] for ws in session.request("Workspaces")["Workspaces"]):
+            require(time.monotonic() < deadline, f"Niri did not switch to workspace {index}")
+            time.sleep(0.02)
         indicator(stream, index, occupied=index == 1)
         active, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["is_focused"]]
         require(active["idx"] == index, "Bash and the Pond workspace indicator disagree")

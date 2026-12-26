@@ -16,6 +16,7 @@ int thread_concurrent(void);
 
 void thread_interrupt_io(int);
 long thread_interrupt_handler(int, unsigned long);
+long thread_interrupt_masked(int, unsigned long, unsigned long);
 int thread_poll(struct pollfd *, nfds_t, int);
 ssize_t thread_stream(int, int, unsigned char *, size_t);
 #endif

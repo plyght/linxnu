@@ -28,13 +28,15 @@ enum {
     LIBRARIES = 2,
 #endif
     CHANNEL = 3, LIBRARY = 4, HANDLE = LIBRARY+LIBRARIES, HANDLES = 16,
-#ifdef LINXNU_WESTON_CLIENT
+#if defined(LINXNU_WESTON_CLIENT) && defined(WAYLAND_EGL)
+    FILES = HANDLES + LX_CLIENT_SLOTS - LX_SLOTS,
+#elif defined(LINXNU_WESTON_CLIENT)
     FILES = HANDLES,
 #else
     FILES = 3,
 #endif
 #if defined(LINXNU_WESTON_CLIENT) && defined(WAYLAND_EGL)
-    APP_FILES = FILES-LX_SLOTS, CURSOR_RESERVE = 1 << 20,
+    APP_FILES = FILES-LX_CLIENT_SLOTS, CURSOR_RESERVE = 1 << 20,
 #else
     APP_FILES = FILES, CURSOR_RESERVE = 0,
 #endif
@@ -257,7 +259,10 @@ static int request_pool(struct backing *file, uint32_t size, uint32_t reserve, i
     uint32_t request = capacity;
     if (frame && mode && !strcmp(mode,"verify")) request |= LX_FRAME_REQUEST;
     int fd = lx_pool_request(pair[1],request,&st);
-    if (fd < 0) return 0;
+    if (fd < 0) {
+        fprintf(stderr,"Wayland buffer request failed for %u bytes (errno %d)\n",capacity,errno);
+        return 0;
+    }
     for (int i = 0; i < FILES; ++i)
         if (files[i].fd >= 0 && st.st_dev == files[i].device && st.st_ino == files[i].inode) goto invalid;
     file->fd = fd;
@@ -267,6 +272,7 @@ static int request_pool(struct backing *file, uint32_t size, uint32_t reserve, i
     file->inode = st.st_ino;
     return 1;
 invalid:
+    fputs("Wayland received a duplicate backing file\n",stderr);
     close(fd);
     return 0;
 }

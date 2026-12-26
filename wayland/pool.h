@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { LX_FRAME_REQUEST = 1u << 31 };
@@ -45,26 +46,49 @@ union lx_pool_control {
     unsigned char bytes[CMSG_SPACE(sizeof(int))];
 };
 
-static int lx_pool_wait(int channel, short events) {
+static int64_t lx_pool_ms(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int lx_pool_wait(int channel, short events, int64_t until) {
     struct pollfd p = {channel, events, 0};
-    int rc;
-    do rc = poll(&p, 1, 10000); while (rc < 0 && errno == EINTR);
-    return rc == 1 && (p.revents & events);
+    for (;;) {
+        int64_t now = lx_pool_ms();
+        if (now < 0) return 0;
+        int rc = now < until ? poll(&p, 1, (int)(until - now)) : 0;
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) return 0;
+        if (rc && (p.revents & events)) return 1;
+        errno = rc ? ECONNRESET : ETIMEDOUT;
+        return 0;
+    }
 }
 
 static int lx_pool_reply(int channel, unsigned char tag, int *fd) {
-    if (!lx_pool_wait(channel, POLLIN)) return 0;
+    int64_t until = lx_pool_ms() + 10000;
     union lx_pool_control control = {0};
     unsigned char reply;
     struct iovec io = {&reply, 1};
     struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = control.bytes,
                          .msg_controllen = sizeof control.bytes};
     ssize_t n;
-    do n = recvmsg(channel, &msg, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    do {
+        if (!lx_pool_wait(channel, POLLIN, until)) return 0;
+        msg.msg_controllen = sizeof control.bytes;
+        msg.msg_flags = 0;
+        n = recvmsg(channel, &msg, MSG_DONTWAIT);
+    } while (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
     int delivered;
-    if (n < 0 || !receive_fd(&msg, &delivered)) return 0;
+    if (n < 0) return 0;
+    if (!receive_fd(&msg, &delivered)) {
+        errno = EPROTO;
+        return 0;
+    }
     if (n != 1 || reply != tag || (fd != NULL) != (delivered >= 0)) {
         if (delivered >= 0) close(delivered);
+        errno = n ? EPROTO : ECONNRESET;
         return 0;
     }
     if (fd) *fd = delivered;
@@ -85,13 +109,16 @@ static int lx_confirm_keymap(int channel, int fd) {
     c->cmsg_type = SCM_RIGHTS;
     c->cmsg_len = CMSG_LEN(sizeof fd);
     memcpy(CMSG_DATA(c), &fd, sizeof fd);
-    if (!lx_pool_wait(channel, POLLOUT)) return 0;
+    int64_t until = lx_pool_ms() + 10000;
     int flags = MSG_DONTWAIT;
 #ifdef MSG_NOSIGNAL
     flags |= MSG_NOSIGNAL;
 #endif
     ssize_t n;
-    do n = sendmsg(channel, &msg, flags); while (n < 0 && errno == EINTR);
+    do {
+        if (!lx_pool_wait(channel, POLLOUT, until)) return 0;
+        n = sendmsg(channel, &msg, flags);
+    } while (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
     return n == 1 && lx_pool_reply(channel, 'K', NULL);
 }
 
@@ -103,10 +130,11 @@ static int lx_pool_request(int channel, uint32_t request, struct stat *st) {
     flags |= MSG_NOSIGNAL;
 #endif
     size_t written = 0;
+    int64_t until = lx_pool_ms() + 10000;
     while (written < sizeof request) {
-        if (!lx_pool_wait(channel, POLLOUT)) return -1;
+        if (!lx_pool_wait(channel, POLLOUT, until)) return -1;
         ssize_t n = send(channel,(unsigned char *)&request+written,sizeof request-written,flags);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return -1;
         written += n;
     }
@@ -118,6 +146,7 @@ static int lx_pool_request(int channel, uint32_t request, struct stat *st) {
     return fd;
 invalid:
     close(fd);
+    errno = EPROTO;
     return -1;
 }
 #endif

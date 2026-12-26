@@ -5,6 +5,9 @@ from pathlib import Path
 
 from niri_root import EXPECTED, FRESH, SCRIPT, change, session
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+from clients import applications
+
 BASE = Path("build/desktop-roots")
 ADDITIONAL = rb"""set -eu
 python3.14 -I -B -S -c '
@@ -40,10 +43,12 @@ DENIED = {
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
     "wayland-info": ("bin/wayland-info",),
     "weston-simple-shm": ("bin/weston-simple-shm",),
+    "foot": ("bin/foot", "lib/libfcft.so.4", "lib/libutf8proc.so.3"),
 }
 
 
 def test(command):
+    clients = applications(offline=True)
     with tempfile.TemporaryDirectory() as folder:
         cwd = Path(folder) / "work"
         cwd.mkdir()
@@ -60,7 +65,7 @@ def test(command):
                 script = b"echo ready\n/usr/bin/" + program.encode() + b" --version\n"
                 for name in files:
                     shutil.copyfile(image, disk)
-                    change(disk, name)
+                    change(disk, name, clients.get(Path("usr", name)))
                     session(command, cwd, disk, script, b"ready\n", 126, size)
             print(f"PASS {kind} altered desktop programs and dependencies refused")
 

@@ -14,6 +14,20 @@ CLIENTS = {
                           "dc497e42916d14ab215643d15ae7399f51bb447df4d74cd478b5f8afda84c32a",
                           "1bbcf7321d5a7606bcb50bd9a258c61f7430012477870538bc6ee00b35af6755",
                           "eaa04c4e2e0a97e896d95e94492f9680d54b35e34a2e7d647949e04847269b30"),
+    "foot": ("extra/foot-1.29.0-2-aarch64.pkg.tar.xz", 317784,
+             "0d442adfec220bb95c30a6d340e9b521dcacb756d3b05bc73d856997360ece6b",
+             "2b12188d09b2049e1ca5c4be6ef616393fbc3ef74a21202c12e82ab6d6c21d3d",
+             "ee927a89ce928a1c8445db4febbf91c056e8dd340617afe5752071eff661bf3b"),
+}
+LIBRARIES = {
+    "libfcft.so.4": ("libfcft.so.4.3.3", "extra/fcft-3.3.3-1-aarch64.pkg.tar.xz", 83600,
+                     "dd72cdc9444d2bbc45a345e617a95a645040d2e7e2b0b8f7de78615a6e33bf30",
+                     "73500a1664e07b76241e013f6d7c560adf950a30106ca76925353897cf2eaea7",
+                     "084e62898fa3aabef877dc56750716003efe2a55d26805bd820660927f47185a"),
+    "libutf8proc.so.3": ("libutf8proc.so.3.3.0", "extra/libutf8proc-2.12.0-1-aarch64.pkg.tar.xz", 63748,
+                         "669e19eed37e856f1230c49ab97a3ed1d3b60a84f68f2967060cd3b95df28722",
+                         "3807542be7bd82ffd8dc19c05f575a0e68c5726da92caf84f06d262084d15798",
+                         "6991dd7cd7c93c4f5507ffd2d102109c6304087af29c3e2d0d210246ac75456d"),
 }
 
 
@@ -24,10 +38,12 @@ def applications(offline=False):
         work = Path(folder).resolve()
         keys, signature = retrieve(work, KEYRING, offline)
         verify(work, KEYRING, keys.read_bytes(), signature.read_bytes())
-        for name, (package, size, digest, sig, binary) in CLIENTS.items():
+        entries = {Path("usr/bin", name): (name, *spec) for name, spec in CLIENTS.items()}
+        entries.update({Path("usr/lib", name): spec for name, spec in LIBRARIES.items()})
+        for path, (source, package, size, digest, sig, binary) in entries.items():
             data = regular(download(work, package, size, digest, offline), size, digest)
             signed = regular(download(work, package + ".sig", 566, sig, offline), 566, sig)
             verify(work, package, data, signed)
-            path = "usr/bin/" + name
-            files[Path(path)] = checked(members(data, [path])[path], binary, path)
+            member = (path.parent / source).as_posix()
+            files[path] = checked(members(data, [member])[member], binary, member)
     return files

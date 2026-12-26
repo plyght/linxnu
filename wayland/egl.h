@@ -6,8 +6,14 @@
 
 #ifdef LINXNU_QT_EGL
 enum { LX_QT_WINDOWS = 4 };
+int lx_qt_transfer(void);
 #endif
 
+#ifdef LINXNU_WESTON_CLIENT
+enum { LX_CLIENT_SLOTS = LX_SLOTS + 1 };
+#else
+enum { LX_CLIENT_SLOTS = LX_SLOTS };
+#endif
 void lx_drop_connection(void);
 int lx_frame_pool(size_t, void **);
 int lx_release_pool(int);
@@ -25,14 +31,15 @@ int lx_metal_start(void);
 #ifdef LINXNU_QT_EGL
 void lx_metal_select(unsigned);
 #endif
-#ifdef LINXNU_WESTON_CLIENT
+#if defined(LINXNU_WESTON_CLIENT) || defined(LINXNU_QT_EGL)
 void lx_metal_register(void *, int, size_t);
 void lx_metal_unregister(void *);
 int lx_metal_signal_pool(void *, void *);
+int lx_metal_export_complete(void);
 #endif
 #ifdef LINXNU_WINIT
 int lx_metal_capture(uint32_t, uint32_t, uint32_t);
-void *lx_metal_snapshot(void *, void *, size_t, size_t, size_t, int);
+void *lx_metal_snapshot(void *, unsigned long, void *, size_t, size_t, size_t, int);
 #endif
 int lx_metal_fence(void *, uint32_t);
 int lx_metal_finish(void);

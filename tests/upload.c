@@ -1,6 +1,7 @@
 #if defined(__linux__) && defined(LINXNU_WINIT)
 #include "../macos/events.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -59,6 +60,45 @@ static int deliver(int peer, int receiver, int fd) {
     return fd;
 }
 
+struct pending {
+    const unsigned char *bytes;
+    int reader, checks, value;
+};
+
+static int read_finished(void *context) {
+    struct pending *task = context;
+    char byte;
+    assert(recv(task->reader, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    ++task->checks;
+    return task->bytes[0] == task->value && task->bytes[BYTES - 1] == task->value;
+}
+
+static void ordered(struct desktop_pixels view, int peer, int receiver, int second, int other) {
+    struct pending task = {view.alias, peer, 0, 43};
+    io.indicator = 'r';
+    io.vec = (struct iovec){&io.indicator, 1};
+    io.msg = (struct msghdr){.msg_iov = &io.vec, .msg_iovlen = 1};
+    assert(!desktop_wayland_defer(0, &task, read_finished));
+    assert(desktop_wayland_defer(view.peer, &task, read_finished));
+    assert(!desktop_wayland_defer(view.peer, &task, read_finished));
+    char value;
+    assert(CALL(64, other, (word)&io.indicator, 1) == 1 && !task.checks);
+    assert(recv(second, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1 && task.checks == 1);
+    assert(recv(peer, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
+    assert(desktop_wayland_defer(view.peer, &task, read_finished));
+    assert(CALL(211, receiver, (word)&io.msg) == 1 && task.checks == 2);
+    assert(recv(peer, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
+    ++task.value;
+    assert(desktop_wayland_defer(view.peer, &task, read_finished));
+    assert(CALL(211, receiver, (word)&io.msg) == -5 && task.checks == 3);
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == -5 && task.checks == 3);
+    assert(recv(peer, &value, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    assert(CALL(211, other, (word)&io.msg) == 1 && task.checks == 3);
+    assert(recv(second, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
+    assert(!desktop_wayland_complete(0));
+}
+
 int main(void) {
     assert(desktop_events_start());
     int server = CALL(198, AF_UNIX, SOCK_STREAM);
@@ -105,10 +145,12 @@ int main(void) {
     assert(!desktop_wayland_pixels((void *)ptr, BYTES, &view));
     assert(!CALL(215, ptr, BYTES));
     assert(!desktop_wayland_pixels((void *)ptr, BYTES, &view));
+    ordered(view, first, receiver, second, other);
     assert(bytes[0] == 43 && bytes[BYTES - 1] == 43 && !munmap(bytes, SPAN));
     desktop_wayland_disconnect(first);
     desktop_wayland_disconnect(second);
     desktop_events_reset();
-    puts("PASS Wayland frame ticket, mapping extent, alias lifetime and revocation");
+    assert(desktop_wayland_complete(0));
+    puts("PASS Wayland frame ticket, mapping extent, lifetime and peer release ordering");
 }
 #endif

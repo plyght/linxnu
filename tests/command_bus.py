@@ -37,6 +37,7 @@ def invalid(bus):
                                  (struct.pack("<ii", os.getpid(), 2), 1, socket.SOCK_STREAM),
                                  (struct.pack("<ii", os.getpid(), 3), 1, socket.SOCK_STREAM),
                                  (struct.pack("<ii", os.getpid(), 4), 1, socket.SOCK_STREAM),
+                                 (struct.pack("<ii", os.getpid(), 8), 1, socket.SOCK_STREAM),
                                  (request, 2, socket.SOCK_STREAM), (request, 1, socket.SOCK_DGRAM)):
         host, remote = socket.socketpair(type=socket.SOCK_DGRAM)
         left, right = socket.socketpair(type=kind)

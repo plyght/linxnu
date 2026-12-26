@@ -10,6 +10,12 @@ int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
 #ifdef LINXNU_DESKTOP_COMMANDS
 void desktop_command_requests(int, int, int);
+int desktop_terminal_master(unsigned long);
+int desktop_terminal_active(void);
+unsigned long session_terminal_handler(int);
+void desktop_terminal_fork(int);
+int desktop_terminal_session(void);
+int desktop_terminal_slave(const char *, unsigned long);
 #endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
 enum desktop_stream { STREAM_NIRI, STREAM_SHELL, STREAM_BUS, STREAM_COUNT };
@@ -28,6 +34,9 @@ long bus_interrupt(void);
 #ifdef LINXNU_QT
 #include "port.h"
 int desktop_wayland_attach(int, int);
+#ifdef LINXNU_QT_EGL
+int desktop_qt_frame(int, size_t, int (*)(int, long), size_t *);
+#endif
 long desktop_sendfile(const unsigned long *, syscall_fn, service_fn, thread_range);
 #endif
 int desktop_wayland_allowed(void *, int);
@@ -42,8 +51,11 @@ int desktop_wayland_frame_pool(int, size_t);
 struct desktop_pixels {
     void *alias;
     size_t span;
+    unsigned long peer;
     int first;
 };
+int desktop_wayland_defer(unsigned long, void *, int (*)(void *));
+int desktop_wayland_complete(unsigned long);
 int desktop_wayland_pixels(const void *, size_t, struct desktop_pixels *);
 #endif
 int desktop_wayland_keymap(int, int);

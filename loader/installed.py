@@ -9,7 +9,7 @@ from pathlib import Path
 from compose import BUS_CLIENTS, ThreadImage, UTILITIES, generate, program_record, write_bundle
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, require, resolve
 from plan import annotations
-from session import launch, root_env, root_image
+from session import launch, root_handles, root_image
 
 
 def receive(sock, size):
@@ -28,6 +28,24 @@ class Files:
         self.images = {}
         self.paths = {}
         self.bytes = 0
+        self.names = None
+
+    def inventory(self):
+        if self.names is None:
+            self.sock.sendall(b"\x08\0/usr/bin")
+            size, = struct.unpack("<q", receive(self.sock, 8))
+            require(0 <= size <= 1 << 20, "invalid executable directory size")
+            data = receive(self.sock, size)
+            items = data.decode("ascii").split("\0")
+            require(not items.pop() and len(items) <= 16384 and len(set(items)) == len(items) and
+                    all(NAME.fullmatch(name) for name in items), "invalid executable directory")
+            self.names = tuple(sorted(items))
+        return self.names
+
+    def discovered(self):
+        names = self.inventory()
+        require("bash" in names, "Arch Bash missing from the Linux image")
+        return self.programs(["bash", *(name for name in names if name != "bash")])
 
     def read(self, path):
         require(path.parts and not path.is_absolute() and all(NAME.fullmatch(p) for p in path.parts),
@@ -75,11 +93,11 @@ class Files:
 
 
 @contextlib.contextmanager
-def mounted(command, image):
+def mounted(command, image, selection=None, *, attached_fd=None, direct=False):
     client, server = socket.socketpair()
-    with client, server, tempfile.TemporaryFile() as errors, launch(
-            command, stdin=server, stdout=server, stderr=errors,
-            pass_fds=(image.fileno(),), env=root_env(image)) as process:
+    with client, server, tempfile.TemporaryFile() as errors, root_handles(
+            image, selection, attached_fd=attached_fd, direct=direct) as (fds, env), launch(
+            command, stdin=server, stdout=server, stderr=errors, pass_fds=fds, env=env) as process:
         server.close()
         client.settimeout(45)
         try:
@@ -93,7 +111,9 @@ def mounted(command, image):
             client.close()
             code = process.wait(timeout=30)
         errors.seek(0)
-        require(code == 0 and errors.read(16384).count(b" unmounted, ") == 1,
+        log = errors.read(16384)
+        require(code == 0 and log.count(b" unmounted, ") == 1 and
+                (not direct or log.count(b" direct partition reads") == 1),
                 "Linux image inspection failed to unmount cleanly")
 
 
@@ -121,11 +141,17 @@ def main():
     parser.add_argument("--reader", type=Path, default=Path("build/inspect"))
     parser.add_argument("--runner", default="")
     parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--discover", action="store_true", help="Resolve all eligible ARM64 programs in /usr/bin")
+    parser.add_argument("--list", action="store_true", help="List candidate names without preparing any code")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true")
     actions.add_argument("--desktop", action="store_true")
     args = parser.parse_args()
-    if not args.programs:
+    if args.list and (args.programs or args.prepare or args.desktop or args.discover):
+        parser.error("--list only accepts an image and reader options")
+    if args.discover and args.programs:
+        parser.error("use --discover or supply program names")
+    if not args.programs and not args.discover and not args.list:
         args.programs = ["bash", "cat", *UTILITIES]
         if args.desktop:
             from clients import CLIENTS
@@ -133,7 +159,11 @@ def main():
             args.programs.extend(CLIENTS)
     command = [*shlex.split(args.runner), args.reader.resolve()]
     with root_image(args.image) as image, mounted(command, image) as files:
-        graphs = files.programs(args.programs)
+        if args.list:
+            for name in files.inventory():
+                print(name)
+            return
+        graphs = files.discovered() if args.discover else files.programs(args.programs)
     print(f"Resolved {len(graphs)} commands, {len(files.paths)} distinct objects and {files.bytes} bytes")
     if args.prepare:
         output = Path("build/ref-installed.s" if args.linux else "build/installed.s")

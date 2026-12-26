@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from attached import Rejected, attached, checked_attachment, diagnostic, hdiutil, reference_image, require
+from attached import Rejected, attached, diagnostic, reference_image, require
 from session import root_image, selection_record
 from volumes import digest, table
 
@@ -31,10 +31,15 @@ STAGES = {
     81: "whole device",
     82: "non-leaf partition",
     83: "writable partition",
+    84: "fixture claim changed before the request",
+    85: "fixture holder declined release as busy",
+    86: "fixture release not permitted",
+    87: "fixture claim requires privileges",
+    88: "fixture claim timed out",
 }
 
 
-def invoke(work, image, record, fd=None):
+def invoke(work, image, record, fd=None, *, negotiate=False):
     binary = "check-claims" if fd is None else "attached-claims"
     fds = [image.fileno()] if fd is None else [image.fileno(), fd]
     reader, writer = os.pipe()
@@ -42,7 +47,8 @@ def invoke(work, image, record, fd=None):
         os.set_blocking(reader, False)
         with os.fdopen(writer, "wb", buffering=0) as output:
             require(output.write(record) == len(record), "Short claims test record")
-        result = subprocess.run([Path("build", binary).resolve(), *map(str, fds)], stdin=stream,
+        args = ["--request-fixture-release"] if negotiate else []
+        result = subprocess.run([Path("build", binary).resolve(), *map(str, fds), *args], stdin=stream,
                                 cwd=work, pass_fds=fds, capture_output=True, timeout=20)
     require(not result.stdout and (result.returncode or not result.stderr), "Unexpected claims output")
     return result.returncode
@@ -94,15 +100,12 @@ def test(live):
         if live:
             with reference_image(path, source, uid) as image:
                 with attached(path) as (parent, child, fd):
-                    status = invoke(work, image, selection(image, uid, parent, child), fd)
-                if status == 77:
-                    print("Refused existing claim on the unmounted test image", flush=True)
-                    require(digest(path) == before, "Claimed fixture changed")
-                    receipt = hdiutil("attach", "-readonly", "-mount", "optional", "-nobrowse", "-noautoopen",
-                                      "-noautofsck", "-plist", "-imagekey", "diskimage-class=CRawDiskImage",
-                                      "-drivekey", "linxnu-image-test=readonly", str(path))
-                    with checked_attachment(path, receipt) as (parent, child, fd):
-                        status = invoke(work, image, selection(image, uid, parent, child), fd)
+                    record = selection(image, uid, parent, child)
+                    status = invoke(work, image, record, fd)
+                    if status == 77:
+                        require(digest(path) == before, "Claimed fixture changed")
+                        print("Requesting voluntary release on the marked blank test partition", flush=True)
+                        status = invoke(work, image, record, fd, negotiate=True)
                 require(status == 0, "Claims rehearsal failed at " + STAGES.get(status, "service"))
         else:
             offline(work, path, source, uid)

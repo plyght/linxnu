@@ -194,18 +194,23 @@ static long file_digests(int fd, struct packet *p, slot *out) {
 enum { PART = SESSION_IO };
 #endif
 
-static long match_file(const char *path, const unsigned char *expected, long length, int program) {
-    long rc;
-    long fd = open_linux(CWD, path, 04000, 0);
-    if (fd < 0) return fd;
+static long file_length(int fd, int program) {
     unsigned char stat[128] = {0};
-    rc = call(80, fd, (long)stat, 0, 0, 0);
+    long rc = call(80, fd, (long)stat, 0, 0, 0);
+    if (rc) return rc;
     unsigned mode;
     long size;
     memcpy(&mode, stat + 16, sizeof mode);
     memcpy(&size, stat + 48, sizeof size);
-    if (!rc && ((mode & 0170000) != 0100000 || (program && !(mode & 0111)))) rc = -13;
-    if (!rc && size != length) rc = -8;
+    if ((mode & 0170000) != 0100000 || (program && (!(mode & 0111) || (mode & 06000)))) return -13;
+    return size >= 0 ? size : -8;
+}
+
+static long match_file(const char *path, const unsigned char *expected, long length, int program) {
+    long fd = open_linux(CWD, path, 04000, 0);
+    if (fd < 0) return fd;
+    long size = file_length((int)fd, program);
+    long rc = size < 0 ? size : (size == length ? 0 : -8);
     static unsigned char part[PART];
     for (long pos = 0; !rc && pos < size;) {
         long n = size - pos < PART ? size - pos : PART;
@@ -228,42 +233,61 @@ static long match_file(const char *path, const unsigned char *expected, long len
 }
 
 #ifdef BUNDLE
-static long verify_source(const struct source *s, const char *path, int program) {
+static const unsigned char *source_hashes(const struct source *s) {
     slot bytes = (slot)bundle_hash_end - (slot)bundle_hashes;
-    if (!s->size || s->size > (32ul << 20) || s->offset > bytes || s->offset % DIGEST_BYTES ||
-        ((s->size + PART - 1) / PART) * DIGEST_BYTES > bytes - s->offset ||
-        !memchr(s->path, 0, sizeof s->path) || s->path[0] != '/') return -8;
-    return match_file(path ? path : s->path, bundle_hashes + s->offset, (long)s->size, program);
+    slot n = session_hash_bytes(s->size);
+    if (!n || s->offset > bytes || s->offset % DIGEST_BYTES || n > bytes - s->offset ||
+        !memchr(s->path, 0, sizeof s->path) || s->path[0] != '/') return NULL;
+    return bundle_hashes + s->offset;
 }
 
-static long verify_object(slot index, const char *path) {
-    if (index >= glibc_count) return -8;
-    return verify_source(&bundle_files[index], path, path != NULL || index == 1);
+static long verify_source(const struct source *s, int program) {
+    const unsigned char *hashes = source_hashes(s);
+    return hashes ? match_file(s->path, hashes, (long)s->size, program) : -8;
+}
+
+static long identify_program(int fd) {
+    long size = file_length(fd, 1);
+    if (size < 0) return size;
+    if (!session_hash_bytes((slot)size)) return -13;
+    static struct packet sums;
+    slot bytes = 0;
+    for (slot i = 0; i < bundle_count; ++i) {
+        const struct program *p = &bundle_programs[i];
+        if (p->count < 2 || p->count > glibc_count || p->objects[0] >= glibc_count) return -8;
+        const struct source *source = &bundle_files[p->objects[0]];
+        if (source->size != (slot)size) continue;
+        const unsigned char *hashes = source_hashes(source);
+        if (!hashes) return -8;
+        if (!bytes) {
+            sums.arg[1] = source->size;
+            if (file_digests(fd, &sums, &bytes) || !bytes) return -13;
+        }
+        if (!memcmp(sums.bytes, hashes, bytes)) return (long)i;
+    }
+    return -13;
 }
 
 static long executable(const char *path) {
     static unsigned char verified[BUNDLE_LIMIT];
-    for (slot i = 0; i < bundle_count; ++i) {
-        const struct program *p = &bundle_programs[i];
-        if (p->count < 2 || p->count > glibc_count) return -8;
-        long code = verify_object(p->objects[0], path);
-        if (code == -8) continue;
-        if (code) return code;
-        for (slot j = 1; j < p->count; ++j) {
-            slot dependency = p->objects[j];
-            if (dependency >= glibc_count) return -8;
-            if (verified[dependency]) continue;
-            if (verify_object(dependency, NULL)) return -13;
-            verified[dependency] = 1;
-        }
-        for (slot j = 0; j < bundle_extra_count; ++j) {
-            if (bundle_extras[j].program != i) continue;
-            const struct source *s = &bundle_extras[j].file;
-            if (verify_source(s, NULL, 0)) return -13;
-        }
-        return (long)i;
+    long fd = open_linux(CWD, path, 04000, 0);
+    if (fd < 0) return fd;
+    long index = identify_program((int)fd);
+    close_linux(fd);
+    if (index < 0) return index;
+    const struct program *p = &bundle_programs[index];
+    for (slot j = 1; j < p->count; ++j) {
+        slot dependency = p->objects[j];
+        if (dependency >= glibc_count) return -8;
+        if (verified[dependency]) continue;
+        if (verify_source(&bundle_files[dependency], dependency == 1)) return -13;
+        verified[dependency] = 1;
     }
-    return -13;
+    for (slot j = 0; j < bundle_extra_count; ++j) {
+        if (bundle_extras[j].program != (slot)index) continue;
+        if (verify_source(&bundle_extras[j].file, 0)) return -13;
+    }
+    return index;
 }
 
 static int verify_root(void) {

@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from desktop_session import captures
@@ -14,7 +15,8 @@ def indicator(stream, index, occupied=False, width=WIDTH):
     left = 166 if width >= 640 else width // 2 - 25
     focus = bytes.fromhex("f7a6cbff")
     mark = bytes.fromhex("1d1d1dff")
-    for _ in range(24):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
         frame = next(stream)
         rows = [frame[i * width * 4:(i + 1) * width * 4] for i in range(32)]
         fill = []
@@ -24,7 +26,7 @@ def indicator(stream, index, occupied=False, width=WIDTH):
         dots = sum(row[4*(x+9):4*(x+15)].count(mark) for row in rows[23:25])
         if fill[index - 1] > 300 and fill[2 - index] < 32 and (dots >= 6 if occupied else dots == 0):
             return frame
-    raise ValueError(f"Pond missed workspace {index}, occupied={occupied}")
+    raise ValueError(f"Pond missed workspace {index}, occupied={occupied}, fill={fill}, dots={dots}")
 
 
 def exercise(cwd, frames, errors, compositor, panel, weston):

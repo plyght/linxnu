@@ -34,6 +34,18 @@ void desktop_command_requests(int fd, int pid, int enabled) {
     services = enabled;
 }
 
+static int join_terminal(void) {
+    if (requests < 3 || !(services & SESSION_WAYLAND)) return -1;
+    int pair[2];
+    if (pair_create(pair)) return -1;
+    int32_t request[] = {getpid(), SESSION_PTY_CHILD};
+    int sent = desktop_rights(requests, request, sizeof request, pair[1], -1);
+    close(pair[1]);
+    if (sent && lx_pool_reply(pair[0], 'T', NULL)) return pair[0];
+    close(pair[0]);
+    return -1;
+}
+
 static int receive_command_peer(int fd, int expected) {
     struct pollfd ready = {fd, POLLIN, 0};
     int rc;

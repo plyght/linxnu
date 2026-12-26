@@ -55,9 +55,12 @@ def session(command, cwd, path, script, expected, status, size=128 << 20):
     return int(stats[3])
 
 
-def change(path, name):
-    with (ELFS / name).open("rb") as f:
-        page = f.read(4096)
+def change(path, name, source=None):
+    if source is None:
+        with (ELFS / name).open("rb") as f:
+            page = f.read(4096)
+    else:
+        page = source[:4096]
     with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
         pos = image.find(page)
         if len(page) != 4096 or pos < 0 or pos % 4096 or image.find(page, pos + 1) != -1:

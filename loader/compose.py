@@ -159,6 +159,8 @@ def generate(path, linux, profile="", installed=None):
     if installed:
         import plan
         files, additions = installed
+        if files.names is not None:
+            require(set(PROGRAM_ORDER + tuple(graphs)) <= set(files.names), "incomplete Arch desktop installation")
         for graph in additions:
             for elf in graph:
                 source = files.paths[elf.name]
@@ -170,8 +172,10 @@ def generate(path, linux, profile="", installed=None):
                 else:
                     sources[elf.name] = None, source
                     annotations[elf.name] = plan.annotations(elf)
-            if graph[0].name not in PROGRAM_ORDER:
-                require(graph[0].name not in graphs, "duplicate desktop program")
+            if graph[0].name in graphs:
+                require([obj.name for obj in graphs[graph[0].name]] == [obj.name for obj in graph],
+                        "installed desktop dependencies changed")
+            elif graph[0].name not in PROGRAM_ORDER:
                 graphs[graph[0].name] = graph
     objects = []
     ids = {}

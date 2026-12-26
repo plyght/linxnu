@@ -2,6 +2,11 @@
 #define _GNU_SOURCE
 #endif
 #include "session.h"
+#ifdef LINXNU_DESKTOP_COMMANDS
+#include "events.h"
+#include <sys/ioctl.h>
+#include <termios.h>
+#endif
 #ifdef LINXNU_THREADS
 #include "../threads/runtime.h"
 #endif
@@ -20,7 +25,7 @@
 #include <unistd.h>
 
 enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
-enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3, TERMINAL = 4 };
+enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3, TERMINAL = 4, SLAVE = 5 };
 struct handle {
     int fd, local, cloexec;
 };
@@ -33,6 +38,9 @@ static struct launch next;
 static struct handle files[SESSION_MAX];
 static struct action { slot fn, flags, restorer, mask; } child_action;
 static slot signal_mask;
+#ifdef LINXNU_DESKTOP_COMMANDS
+static struct action terminal_actions[16];
+#endif
 #ifdef BUNDLE
 static slot app_begin, app_end;
 void session_code(slot begin, slot end) {
@@ -163,6 +171,9 @@ static long execute(const slot *r) {
     for (int i = 0; i < SESSION_MAX; ++i)
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};
+#ifdef LINXNU_DESKTOP_COMMANDS
+    memset(terminal_actions, 0, sizeof terminal_actions);
+#endif
     if (suspended_parent >= 0) {
         close(suspended_parent);
         suspended_parent = -1;
@@ -193,6 +204,9 @@ static long clone_process(const slot *r) {
         return result;
     }
     pid_t pid = fork();
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (pid >= 0) desktop_terminal_fork(pid);
+#endif
     if (!pid) {
         if (terminal_session && signal(SIGINT, SIG_DFL) == SIG_ERR) _exit(125);
         if (suspended_parent >= 0) close(suspended_parent);
@@ -235,10 +249,27 @@ static long wait_for_child(const slot *r) {
     return pid;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+slot session_terminal_handler(int number) {
+    if (number == 17) return child_action.fn;
+    if (number < 1 || number >= 16) return 0;
+    return terminal_actions[number].fn;
+}
+#endif
+
 static long child_signal(const slot *r) {
-    if (r[0] != 17) return -38;
+    struct action *target = &child_action;
+    if (r[0] != 17) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (!desktop_terminal_active() ||
+            (r[0] != 1 && r[0] != 2 && r[0] != 10 && r[0] != 12 && r[0] != 15)) return -38;
+        target = &terminal_actions[r[0]];
+#else
+        return -38;
+#endif
+    }
     if (r[3] != 8) return -22;
-    struct action updated = child_action;
+    struct action updated = *target;
     if (r[1]) {
         if (!valid(r[1], sizeof updated, 0)) return -14;
         memcpy(&updated, (const void *)r[1], sizeof updated);
@@ -248,9 +279,9 @@ static long child_signal(const slot *r) {
     }
     if (r[2]) {
         if (!valid(r[2], sizeof child_action, 1)) return -14;
-        memcpy((void *)r[2], &child_action, sizeof child_action);
+        memcpy((void *)r[2], target, sizeof child_action);
     }
-    child_action = updated;
+    *target = updated;
     return 0;
 }
 
@@ -364,6 +395,15 @@ static long path_call(const slot *r) {
     if (nr == 56) {
         int i = free_slot(0);
         if (i < 0) return i;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (!strcmp((const char *)packet.bytes, "/dev/ptmx")) return desktop_terminal_master(r[2]);
+        if (!strncmp((const char *)packet.bytes, "/dev/pts/", 9)) {
+            int slave = desktop_terminal_slave((const char *)packet.bytes, r[2]);
+            if (slave < 0) return slave;
+            files[i] = (struct handle){slave, SLAVE, !!(r[2] & CLOSE_EXEC)};
+            return i;
+        }
+#endif
         long fd = rpc(56, dir, r[2], r[3], n);
         if (fd < 0) return fd;
         files[i] = (struct handle){(int)fd, 0, !!(r[2] & CLOSE_EXEC)};
@@ -554,6 +594,13 @@ long session_call(const slot *r) {
     }
     case 96: case 172: case 178: return getpid();
     case 173: return getppid();
+#ifdef LINXNU_DESKTOP_COMMANDS
+    case 157: {
+        int pid = desktop_terminal_session();
+        if (pid > 0) terminal_session = pid;
+        return pid;
+    }
+#endif
     case 154: return terminal_session ? terminal_group(x, y, terminal_session) : -38;
     case 155: return x && x != (slot)getpid() ? -3 : getpgrp();
     case 133: return suspend_for_child(r);
@@ -615,7 +662,16 @@ long session_call(const slot *r) {
         }
         if (y != 3) return -22;
         break;
-    case 29: return h.local == TERMINAL ? terminal_control(h.fd, y, z, valid, terminal_session) : -25;
+    case 29:
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (h.local == SLAVE && y == 0x540e && !z && terminal_session == getpid()) {
+            if ((ioctl(h.fd, TIOCSCTTY, 0) && tcgetpgrp(h.fd) != getpid()) ||
+                tcsetpgrp(h.fd, getpid()) || !terminal_start(h.fd)) return -1;
+            files[x].local = TERMINAL;
+            return 0;
+        }
+#endif
+        return h.local == TERMINAL ? terminal_control(h.fd, y, z, valid, terminal_session) : -25;
     case 57: return release(x);
     case 61: case 63: case 64: case 67: case 68: return io(r);
     case 65: case 66: return vectors(r);
