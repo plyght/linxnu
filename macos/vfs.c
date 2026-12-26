@@ -331,7 +331,8 @@ static long identify_program(int fd) {
     slot bytes = 0;
     for (slot i = 0; i < bundle_count; ++i) {
         const struct program *p = &bundle_programs[i];
-        if (p->count < 2 || p->count > glibc_count || p->objects[0] >= glibc_count) return -8;
+        if (p->initial < 2 || p->initial > p->count || p->count > glibc_count ||
+            p->objects[0] >= glibc_count) return -8;
         const struct source *source = &bundle_files[p->objects[0]];
         if (source->size != (slot)size) continue;
         const unsigned char *hashes = source_hashes(source);
@@ -345,6 +346,8 @@ static long identify_program(int fd) {
     return -13;
 }
 
+static long measured_source(const struct source *, const char *, struct script_command *);
+
 static long executable(const char *path) {
     static unsigned char verified[BUNDLE_LIMIT];
     long fd = open_linux(CWD, path, 04000, 0);
@@ -356,18 +359,24 @@ static long executable(const char *path) {
     for (slot j = 1; j < p->count; ++j) {
         slot dependency = p->objects[j];
         if (dependency >= glibc_count) return -8;
+        if (j >= p->initial) {
+            const struct source *module = &bundle_files[dependency];
+            if (measured_source(module, module->path, NULL)) return -13;
+            continue;
+        }
         if (verified[dependency]) continue;
         if (verify_source(&bundle_files[dependency], dependency == 1)) return -13;
         verified[dependency] = 1;
     }
     for (slot j = 0; j < bundle_extra_count; ++j) {
         if (bundle_extras[j].program != (slot)index) continue;
-        if (verify_source(&bundle_extras[j].file, 0)) return -13;
+        const struct source *module = &bundle_extras[j].file;
+        if (measured_source(module, module->path, NULL)) return -13;
     }
     return index;
 }
 
-static long script_source(const struct source *source, const char *name, struct script_command *command) {
+static long measured_source(const struct source *source, const char *name, struct script_command *command) {
     enum { FSTATFS = 44, OPENAT2 = 437, NONBLOCK = 04000, NOFOLLOW = 0400000,
            NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, READONLY = 1 };
     const unsigned char *hashes = source_hashes(source);
@@ -410,7 +419,7 @@ static long script_program(struct packet *packet, slot *out) {
         if (strcmp(source->path + 9, base)) continue;
         struct script_command command;
         if (packet->size > sizeof command.path) return -36;
-        long rc = script_source(source, name, &command);
+        long rc = measured_source(source, name, &command);
         if (rc) return rc;
         int pydoc = !strcmp(source->path, "/usr/bin/pydoc3.14");
         if (pydoc != !strcmp(command.interpreter, "/usr/bin/python3.14")) return -13;
@@ -419,12 +428,12 @@ static long script_program(struct packet *packet, slot *out) {
         if (pydoc) {
             const struct program *p = &bundle_programs[index];
             if (!index || strcmp(bundle_files[p->objects[0]].path, command.interpreter)) return -13;
-            if (strcmp(name, source->path) && script_source(source, source->path, &command)) return -13;
+            if (strcmp(name, source->path) && measured_source(source, source->path, &command)) return -13;
             int found = 0;
             for (slot j = 0; j < bundle_extra_count; ++j) {
                 const struct dependency *module = &bundle_extras[j];
                 if (module->program != BUNDLE_PYDOC) continue;
-                if (script_source(&module->file, module->file.path, NULL)) return -13;
+                if (measured_source(&module->file, module->file.path, NULL)) return -13;
                 if (!strcmp(module->file.path, "/usr/lib/python3.14/pydoc.py")) found = 1;
             }
             if (!found) return -13;

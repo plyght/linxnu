@@ -7,9 +7,10 @@ import tempfile
 from pathlib import Path
 
 from catalog import ELFS
-from compose import BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, generate, program_record, python_files, write_bundle
+from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, generate, program_record, python_files,
+                     python_sources, write_bundle)
 from egl_client import check_programs, needs_egl
-from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, mapped_size, require, resolve
+from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, mapped_size, require, resolve
 from fetch import checked
 from plan import annotations
 from session import launch, root_handles, root_image
@@ -39,6 +40,7 @@ class Files:
         self.script_data = {}
         self.scripts = {}
         self.python = {}
+        self.extension_files = {}
         self.paths = {}
         self.bytes = 0
         self.names = None
@@ -67,7 +69,8 @@ class Files:
         return self.programs(["bash", *(name for name in names if name != "bash")])
 
     def read(self, path):
-        require(path.parts and not path.is_absolute() and all(NAME.fullmatch(p) for p in path.parts),
+        require(path.parts and not path.is_absolute() and
+                (path in PYTHON_EXTENSIONS or all(NAME.fullmatch(p) for p in path.parts)),
                 "invalid Linux image path")
         name = ("/" + path.as_posix()).encode("ascii")
         require(len(name) < 80, "Linux image path too long")
@@ -99,8 +102,13 @@ class Files:
                 else:
                     require(path.name not in self.paths, "ambiguous installed library")
                     require(len(self.paths) < MAX_IMAGES, "too many installed objects")
+                    if path in PYTHON_EXTENSIONS:
+                        if not self.extension_files:
+                            self.extension_files = python_files(extensions=True)
+                        require(data == self.extension_files[path][1],
+                                "Python extension differs from signed release " + path.name)
                     try:
-                        image = Elf(path.name, data)
+                        image = Elf(path.name, data, extension=path)
                     except ValueError as error:
                         raise ValueError(f"{path} ({error})") from error
                     self.paths[path.name] = path
@@ -114,6 +122,24 @@ class Files:
         extra = [(MAX_IMAGES + 1, path, data) for path, (_, data) in self.python.items()
                  if data and path.parent != PYDOC.parent and path not in seen]
         return [*modules, *extra]
+
+    def python_interpreter(self):
+        for part in (Path("usr/bin/python3.14"), Path("usr/lib/libpython3.14.so.1.0")):
+            require(part in self, "missing Python interpreter component " + str(part))
+            checked(self.images[part].data, ELFS[part], part.name)
+
+    def python_extensions(self, graph):
+        selected = [path for path in PYTHON_EXTENSIONS if path in self]
+        if not selected:
+            return
+        self.python_interpreter()
+        initial = {elf.name for elf in graph[1:]}
+        for path in selected:
+            module = self.images[path]
+            require(not module.interp and not module.soname and not module.runpath and
+                    set(module.needed) <= initial, "unsupported Python extension dependencies")
+            graph.append(module)
+        require(sum(map(mapped_size, graph)) <= MAX_PLAN, "extension mapping limit reached")
 
     def command(self, name, names, first, scripts):
         path = Path("usr/bin", name)
@@ -130,9 +156,7 @@ class Files:
                 require(data == self.python[path][1], "installed Python command differs from signed release")
                 if path == PYDOC:
                     require("python3.14" in names and "python3.14" in self.inventory(), "include python3.14 with pydoc3.14")
-                    for part in (Path("usr/bin/python3.14"), Path("usr/lib/libpython3.14.so.1.0")):
-                        require(part in self, "missing Python interpreter component " + str(part))
-                        checked(self.images[part].data, ELFS[part], part.name)
+                    self.python_interpreter()
                 else:
                     require("dirname" in names, "include dirname with python3.14-config")
             scripts[path] = data
@@ -146,6 +170,8 @@ class Files:
         else:
             require(graph[1] is first[1] and graph[0].interp == first[0].interp,
                     "incompatible installed interpreters")
+        if name == "python3.14":
+            self.python_extensions(graph)
         return graph
 
     def programs(self, names):
@@ -272,8 +298,8 @@ class Bundle:
                     raise ValueError(f"{elf.name} ({error})") from error
         record = program_record(graph, ids)
         modules = self.modules
-        if self.desktop and graph[0].name == "python3.14":
-            modules = [(len(self.programs), path, data) for path, (_, data) in python_files().items() if data]
+        if graph[0].name == "python3.14" and (self.desktop or record[-1] < record[0]):
+            modules = python_sources(len(self.programs), graph, files.extension_files)
         require(len(files.measured_modules(modules)) + len(files.scripts) <= MAX_IMAGES, "too many extra source files")
         if self.desktop and needs_egl(graph):
             check_programs(self.objects + pending, self.programs + [record])

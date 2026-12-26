@@ -20,16 +20,16 @@ static int inside(word p, word n, word base, word length) {
 
 #include "../loader/runtime.h"
 
-const word glibc_count = 3, glibc_initial = 2, bundle_count = 2;
-const char glibc_paths[][96] = {"", "", "/usr/lib/extra.so"};
+const word glibc_count = 3, bundle_count = 2;
+const struct source bundle_files[] = {[2] = {.path = "/usr/lib/python3.14/lib-dynload/extra.so"}};
 const struct image_spec glibc_layout[] = {
     {0, 0, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, PAGE, "app"},
     {PAGE, PAGE, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, PAGE, "ld.so"},
     {2*PAGE, 2*PAGE, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, 0, "extra.so"}
 };
 const struct program bundle_programs[] = {
-    {3, 0, 0, 512, {0, 1, 2}},
-    {2, 0, 0, 512, {0, 1}}
+    {3, 0, 0, 512, {0, 1, 2}, 2},
+    {2, 0, 0, 512, {0, 1}, 2}
 };
 
 void session_code(slot low, slot high) {
@@ -73,6 +73,8 @@ static void initialize(word program) {
 static void module(void) {
     word name = (word)ash_text + 64, text = (word)ash_text + 2*PAGE, data = (word)ash_data + 2*PAGE;
     assert(!valid(text, 1, 0) && !valid(data, 1, 1));
+    assert(call(56, -100, name + 4, 0, 0, 0, 0) == LONG_MIN);
+    assert(call(56, -100, name, 2, 0, 0, 0) == LONG_MIN);
     assert(call(56, -100, name, 0, 0, 0, 0) == FILE_BASE);
     assert(call(56, -100, name, 0, 0, 0, 0) == FILE_BASE + 1);
     ready(0);
@@ -143,13 +145,14 @@ int main(void) {
     ash_data = ash_text + 4*PAGE;
     ash_data_end = ash_data + 3*PAGE;
     strcpy((char *)ash_text, "/etc/ld.so.preload");
-    strcpy((char *)ash_text + 64, glibc_paths[2]);
+    strcpy((char *)ash_text + 64, bundle_files[2].path);
     exec_data();
     initialize(0);
     ordinary();
     module();
     module();
     initialize(1);
+    assert(call(56, -100, (word)ash_text + 64, 0, 0, 0, 0) == LONG_MIN);
     glibc_fini();
     assert(!munmap(area, 8*PAGE));
     puts("PASS program switches, open handles, partial loads, module reloads and sealed ranges");

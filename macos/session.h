@@ -73,7 +73,7 @@ static inline int session_script_header(const unsigned char *bytes, size_t size,
 #ifdef BUNDLE
 enum { BUNDLE_LIMIT = 256, BUNDLE_SCRIPT = BUNDLE_LIMIT, BUNDLE_PYDOC };
 struct program {
-    slot count, entry, begin, end, objects[BUNDLE_LIMIT];
+    slot count, entry, begin, end, objects[BUNDLE_LIMIT], initial;
 };
 struct source {
     slot offset, size;

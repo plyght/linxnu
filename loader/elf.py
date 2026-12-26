@@ -27,6 +27,8 @@ QT_PLUGINS = {
     "libquickwindowplugin.so": Path("usr/lib/qt6/qml/QtQuick/Window"),
 }
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
+PYTHON_EXTENSIONS = tuple(Path("usr/lib/python3.14/lib-dynload", f"{name}.cpython-314-aarch64-linux-gnu.so")
+                          for name in ("math", "array", "_json", "_struct"))
 
 
 def qt_runpath(name, directory):
@@ -61,8 +63,9 @@ def load(path, expected, root=ROOT, catalog=ELFS):
 
 
 class Elf:
-    def __init__(self, name, data):
-        require(NAME.fullmatch(name), "invalid ELF basename")
+    def __init__(self, name, data, *, extension=None):
+        require(NAME.fullmatch(name) or (extension in PYTHON_EXTENSIONS and name == extension.name),
+                "invalid ELF basename")
         self.name = name
         self.data = data
         require(data[:7] == b"\x7fELF\x02\x01\x01" and self.at("HHI", 16) == (3, 183, 1),

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import egl_client
 from catalog import ROOT, ELFS, PROGRAMS, FILESYSTEM, PACKAGES, SHELL, PYTHON
-from elf import MAX_IMAGES, NAME, closure, file_digests, load, require
+from elf import MAX_IMAGES, NAME, PYTHON_EXTENSIONS, closure, file_digests, load, require
 from fetch import CACHE, checked, members
 from plan import INDEX_PATH, INDEX, distro, emit
 from roots import BASE, BYTES, describe, make_image, materialize
@@ -36,9 +36,14 @@ PYDOC_MODULES = (
     "pkgutil.py", "platform.py", "pydoc.py", "re/__init__.py", "re/_casefix.py", "re/_compiler.py",
     "re/_constants.py", "re/_parser.py", "reprlib.py", "sysconfig/__init__.py", "textwrap.py",
     "threading.py", "token.py", "tokenize.py", "traceback.py", "types.py", "warnings.py", "weakref.py")
+JSON_MODULES = (
+    "collections/__init__.py", "copyreg.py", "enum.py", "functools.py", "json/__init__.py",
+    "json/decoder.py", "json/encoder.py", "json/scanner.py", "keyword.py", "operator.py",
+    "re/__init__.py", "re/_casefix.py", "re/_compiler.py", "re/_constants.py", "re/_parser.py",
+    "reprlib.py", "struct.py", "types.py")
 
 
-def python_files(scripts=False):
+def python_files(scripts=False, *, extensions=False):
     files = {}
     data = (CACHE / Path(PYTHON).name).read_bytes()
     checked(data, PACKAGES[PYTHON][0], PYTHON)
@@ -49,6 +54,9 @@ def python_files(scripts=False):
     if scripts:
         names.update((str(PYDOC), str(PYCONFIG)))
         names.update(docs)
+    if extensions:
+        names.update(map(str, PYTHON_EXTENSIONS))
+        names.update(f"usr/lib/python3.14/{part}" for part in JSON_MODULES)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as archive:
         for member in archive:
             if member.name not in names:
@@ -61,11 +69,23 @@ def python_files(scripts=False):
             else:
                 if path in (PYDOC, PYCONFIG):
                     require(member.mode == 0o755 and member.size <= 4096, "bad Python command")
-                limit = 131072 if member.name in docs else 65536
+                limit = 262144 if path in PYTHON_EXTENSIONS else 131072 if member.name in docs else 65536
                 require(member.isfile() and 0 < member.size <= limit, "bad Python module")
                 files[path] = member, archive.extractfile(member).read()
     require({p.as_posix() for p in files} == names, "missing signed Python files")
     return files
+
+
+def python_sources(ordinal, graph, release):
+    names = {elf.name.partition(".")[0] for elf in graph}
+    extras = set(JSON_MODULES) if "_json" in names else set()
+    if "array" in names:
+        extras.update(("collections/__init__.py", "keyword.py", "operator.py", "reprlib.py"))
+    if "_struct" in names:
+        extras.add("struct.py")
+    skip = {Path("usr/lib/python3.14", part) for part in set(JSON_MODULES) - extras}
+    return [(ordinal, path, data) for path, (_, data) in (release or python_files()).items()
+            if data and path not in PYTHON_EXTENSIONS and path not in skip]
 
 
 def include_elf(files, path, data):
@@ -141,7 +161,7 @@ def arch_files(scripts=False):
     for path, digest in ELFS.items():
         include_elf(files, path, load(ROOT / path, digest).data)
     files.update(shell_files(scripts))
-    files.update(python_files(scripts))
+    files.update(python_files(scripts, extensions=scripts))
     return files
 
 
@@ -248,15 +268,19 @@ def generate(path, linux, profile="", installed=None):
     objects = []
     ids = {}
     programs = []
+    modules = []
     for program in PROGRAM_ORDER + tuple(graphs):
         graph = graphs[program] if program in graphs else closure(program)
+        if program == "python3.14":
+            if installed:
+                graph.extend(installed[0].images[path] for path in PYTHON_EXTENSIONS if installed[0].images.get(path))
+            modules = python_sources(len(programs), graph, installed[0].extension_files if installed else None)
         for elf in graph:
             if elf.name not in ids:
                 ids[elf.name] = len(objects)
                 args = elf, len(objects), linux, annotations[elf.name]
                 objects.append(desktop.DesktopImage(*args, folder) if profile else ThreadImage(*args))
         programs.append(program_record(graph, ids))
-    modules = [(PROGRAM_ORDER.index("python3.14"), p, data) for p, (_, data) in python_files().items() if data]
     if installed:
         modules = installed[0].measured_modules(modules)
     files = [sources[obj.elf.name][1] for obj in objects]
@@ -268,10 +292,15 @@ def program_record(graph, ids):
     layout = [ids[elf.name] for elf in graph]
     require(layout[1] == 1 and len(ids) <= MAX_IMAGES, "unexpected interpreter or image count")
     app = graph[0]
+    names = {p.name for p in PYTHON_EXTENSIONS}
+    extensions = [elf for elf in graph if elf.name in names]
+    initial = len(graph) - len(extensions)
+    require(not extensions or (app.name == "python3.14" and initial >= 2 and graph[initial:] == extensions),
+            "unexpected extension layout")
     code = app.sections[".text"]
     require(code[3] <= app.entry < code[3] + code[5], "entry outside .text")
     return [len(layout), app.entry, code[3], code[3] + code[5], *layout,
-            *([0] * (MAX_IMAGES - len(layout)))]
+            *([0] * (MAX_IMAGES - len(layout))), initial]
 
 
 def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False, scripts=()):
@@ -281,7 +310,14 @@ def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=Fal
     require(len(modules) <= MAX_IMAGES, "too many extra source files")
     mask, slots = egl_client.programs(objects, programs)
     with path.open("w") as target:
-        emit(objects, linux, target, adjacent=adjacent)
+        loader = objects[1]
+        adapters = loader.adapt
+        loader.adapt = [".globl _bundle_ld_begin\n_bundle_ld_begin:", *adapters,
+                        ".globl _bundle_ld_end\n_bundle_ld_end:"]
+        try:
+            emit(objects, linux, target, adjacent=adjacent)
+        finally:
+            loader.adapt = adapters
         print(".p2align 3\n.globl _bundle_count\n_bundle_count:\n.quad", len(programs), file=target)
         print(".globl _bundle_programs\n_bundle_programs:", file=target)
         for record in programs:
@@ -291,7 +327,7 @@ def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=Fal
         verified = 0
         for obj, source in zip(objects, files):
             name = "/" + source.as_posix()
-            require(len(name) < 80 and all(NAME.fullmatch(part) for part in source.parts),
+            require(len(name) < 80 and (source in PYTHON_EXTENSIONS or all(NAME.fullmatch(part) for part in source.parts)),
                     "invalid program path")
             print(f'.quad {len(hashes)},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
             hashes.extend(file_digests(obj.elf.data))

@@ -650,6 +650,14 @@ int thread_concurrent(void) {
     return active != 0;
 }
 
+#ifdef BUNDLE
+word thread_call_site(const word *request) {
+    if (!self || self->host_sp < sizeof(struct frame)) return 0;
+    const struct frame *frame = (const struct frame *)(self->host_sp - sizeof *frame);
+    return request == frame->x ? frame->saved[11] : 0;
+}
+#endif
+
 static int reap(void) {
     for (int i = 0; i < THREADS; ++i) {
         if (!children[i].tid) continue;

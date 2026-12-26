@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
-from compose import PYCONFIG, PYDOC, PYDOC_MODULES, python_files, utilities
-from elf import ELFS, ROOT, load, require
+from compose import PYCONFIG, PYDOC, python_files, utilities
+from elf import ELFS, PYTHON_EXTENSIONS, ROOT, load, require
 from installed import Files, MAX_REQUESTS, ReaderError
 
 
@@ -44,16 +44,26 @@ def rejected(action, message, kind=ValueError):
 
 
 def python_commands(source, commands):
-    scripts = python_files(True)
+    scripts = python_files(True, extensions=True)
     entries = {**source, "/usr/bin/dirname": commands["usr/bin/dirname"],
-               **{"/" + str(path): scripts[path][1] for path in (PYCONFIG, PYDOC)}}
+               **{"/" + str(path): scripts[path][1] for path in (PYCONFIG, PYDOC, *PYTHON_EXTENSIONS)}}
     request = (PYDOC.name, PYCONFIG.name, "python3.14", "dirname")
     files = Files(Inventory(entries))
     bundle, excluded = files.select(5, request, linux=True, desktop=True)
     measured = files.measured_modules(bundle.modules)
+    expected = {p for p, (_, data) in scripts.items() if data and p.suffix == ".py"}
     require(not set(request) & excluded.keys() and set(files.scripts) == {PYDOC, PYCONFIG} and
-            len(measured) == len(bundle.modules) + len(PYDOC_MODULES) == len({p for _, p, _ in measured}),
+            len(measured) == len(expected) and {p for _, p, _ in measured} == expected,
             "missing or duplicated Python script dependencies")
+    record = next(row for row in bundle.programs if row[4] == bundle.ids["python3.14"])
+    tail = record[4 + record[-1]:4 + record[0]]
+    require(tail == [bundle.ids[p.name] for p in PYTHON_EXTENSIONS], "wrong delayed extension list")
+    plain = Files(Inventory(source)).programs(("bash", "python3.14"))
+    require(len(plain[1]) == record[-1], "missing extensions changed the mandatory startup set")
+    extension = next(p for p in PYTHON_EXTENSIONS if p.name.startswith("_json."))
+    rejected(lambda: files.read(Path("usr/lib") / extension.name), "invalid Linux image path")
+    altered = {**entries, "/" + str(extension): scripts[extension][1][:-1] + b"!"}
+    rejected(lambda: Files(Inventory(altered)).select(5, request), "Python extension differs from signed release")
     rejected(lambda: Files(Inventory(entries)).select(2, (PYDOC.name,)), "include python3.14")
     rejected(lambda: Files(Inventory(entries)).select(2, (PYCONFIG.name,)), "include dirname")
     renamed = {**entries, "/usr/bin/other": scripts[PYDOC][1]}

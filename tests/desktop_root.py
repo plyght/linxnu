@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from clients import applications
 from catalog import ELFS, ROOT
 from compose import python_files, shell_files
-from elf import load, require
+from elf import PYTHON_EXTENSIONS, load, require
 from roots import BLOCK, chunks, inline_programs
 
 BASE = Path("build/desktop-roots")
@@ -32,6 +32,21 @@ help=$(PYTHONHOME=/tmp PYTHONPATH=/tmp pydoc3.14 str.split)
 test "$PWD" = /tmp
 case "$help" in *"Help on method descriptor split in str:"*"sep=None, maxsplit=-1"*) echo "pydoc ready";; *) exit 21;; esac
 )
+printf '%s\n' '[1,2,3,4]' | python3.14 -ISB -c '
+import posix
+path = "/usr/lib/python3.14/lib-dynload/math.cpython-314-aarch64-linux-gnu.so"
+with open(path, "rb") as stream:
+    data = stream.read()
+assert data.startswith(b"\x7fELF") and len(data) == posix.stat(path).st_size
+import array, json, math, struct, sys, _json, _struct
+with open(math.__file__, "rb") as stream:
+    assert stream.read() == data
+for module in (array, math, _json, _struct):
+    assert module.__file__ == "/usr/lib/python3.14/lib-dynload/" + module.__name__ + ".cpython-314-aarch64-linux-gnu.so"
+assert json.decoder.scanstring is _json.scanstring and struct.pack is _struct.pack
+values = array.array("I", json.load(sys.stdin))
+mean = struct.unpack(">f", struct.pack(">f", math.fsum(values) / len(values)))[0]
+print(json.dumps({"norm2": math.fsum(v*v for v in values), "mean": mean}))'
 python3.14 -I -B -S -c '
 import posix as os
 for name, flags in (("x" * 250, 0), ("bad", 4)):
@@ -61,11 +76,13 @@ case "$(cat /tmp/error)" in *--linxnu-invalid*--help*) echo invalid=$code;; *) e
 """
 VERSION = (b"GNU bashbug, version 5.3.20-release\n/bin/bashbug status=2\n./bashbug status=2\nalias:two words\n"
            b"/usr\n.cpython-314-aarch64-linux-gnu.so\npydoc ready\n"
+           b'{"norm2": 30.0, "mean": 2.5}\n'
            b"memfd ready\nQuickshell 0.3.2 (revision , distributed by Arch Linux)\nhelp ready\ninvalid=109\n")
 DENIED = {
     "bashbug": ("bin/bashbug",),
     "pydoc3.14": ("bin/pydoc3.14", "bin/python3.14", "lib/python3.14/pydoc.py"),
     "python3.14-config": ("bin/python3.14-config",),
+    "python3.14": ("lib/python3.14/enum.py", *(str(p.relative_to("usr")) for p in PYTHON_EXTENSIONS)),
     "niri": ("bin/niri", "lib/libinput.so.10"),
     "quickshell": ("bin/quickshell", "lib/libproxy/libpxbackend-1.0.so"),
     "wayland-info": ("bin/wayland-info",),
@@ -161,7 +178,7 @@ def check_script_copy(path, data):
 def test(command):
     clients = applications(offline=True)
     clients.update({name: data for name, (_, data) in shell_files(True).items() if data})
-    clients.update({name: data for name, (_, data) in python_files(True).items() if data})
+    clients.update({name: data for name, (_, data) in python_files(True, extensions=True).items() if data})
     python = Path("usr/bin/python3.14")
     clients[python] = load(ROOT / python, ELFS[python]).data
     with tempfile.TemporaryDirectory() as folder:

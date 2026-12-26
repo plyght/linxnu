@@ -15,14 +15,27 @@ static struct mapped_image images[MAX_IMAGES];
 static struct library_fd { struct mapped_image *image; word pos; } files[MAX_IMAGES];
 static word active_count;
 static int libraries_ready;
-#ifdef LINXNU_MODULES
-extern const word glibc_initial __asm__("_glibc_initial");
-extern const char glibc_paths[][96] __asm__("_glibc_paths");
+#if defined(BUNDLE) || defined(LINXNU_MODULES)
 static void *module_data[MAX_IMAGES];
 #endif
 #ifdef BUNDLE
 static const struct program *active;
+static word glibc_initial;
+extern const unsigned char bundle_ld_begin[] __asm__("_bundle_ld_begin");
+extern const unsigned char bundle_ld_end[] __asm__("_bundle_ld_end");
+
+static const char *module_path(word index) {
+    return bundle_files[active->objects[index]].path;
+}
 #else
+#ifdef LINXNU_MODULES
+extern const word glibc_initial __asm__("_glibc_initial");
+extern const char glibc_paths[][96] __asm__("_glibc_paths");
+
+static const char *module_path(word index) {
+    return glibc_paths[index];
+}
+#endif
 static int glibc_argc;
 static char **glibc_argv;
 #endif
@@ -37,7 +50,9 @@ static word page_end(word bytes) {
 static int select_program(slot id) {
     if (id >= bundle_count || glibc_count > MAX_IMAGES) return 0;
     active = &bundle_programs[id];
-    if (active->count < 2 || active->count > glibc_count || active->objects[1] != 1) return 0;
+    if (active->initial < 2 || active->initial > active->count || active->count > glibc_count ||
+        active->objects[1] != 1) return 0;
+    glibc_initial = active->initial;
     memset(images, 0, sizeof images);
     memset(files, 0, sizeof files);
     active_count = active->count;
@@ -74,6 +89,13 @@ static int glibc_init(int argc, char **argv) {
             !inside(s->offset_rx, s->code_size, 0, text_bytes) ||
             !inside(s->offset_rw, page_end(s->displacement + s->mem_data), 0, data_bytes) ||
             s->relro > s->displacement + s->mem_data || !memchr(s->name, 0, sizeof s->name)) return 0;
+#ifdef BUNDLE
+        if (i >= glibc_initial) {
+            const char *path = module_path(i);
+            if (!memchr(path, 0, sizeof bundle_files[index].path) || strncmp(path, "/usr/lib/", 9) ||
+                strcmp(strrchr(path, '/') + 1, s->name)) return 0;
+        }
+#endif
         m->spec = s;
         m->text = (word)ash_text + s->offset_rx;
         m->text_end = m->text + page_end(s->code_size);
@@ -255,7 +277,7 @@ static int lookup_library(word address) {
         "/usr/bin/../lib/", "/usr/lib/libproxy/"
     };
     word limit = active_count;
-#ifdef LINXNU_MODULES
+#if defined(BUNDLE) || defined(LINXNU_MODULES)
     limit = glibc_initial;
 #endif
     for (word j = 0; j < sizeof dirs / sizeof *dirs; ++j) {
@@ -277,7 +299,7 @@ static long open_image(int i) {
     return -24;
 }
 
-#ifdef LINXNU_MODULES
+#if defined(BUNDLE) || defined(LINXNU_MODULES)
 #ifdef LINXNU_QT
 #ifdef LINXNU_QT_ROOT
 int desktop_root_plugin(syscall_fn, size_t, unsigned char *, size_t);
@@ -376,8 +398,13 @@ static int module_call(const word *r, long *result) {
     }
 #endif
     if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~02000000ul)) {
+#if defined(BUNDLE) && defined(LINXNU_THREADS)
+        if (glibc_initial == active_count) return 0;
+        word site = thread_call_site(r);
+        if (site < (word)bundle_ld_begin || site >= (word)bundle_ld_end) return 0;
+#endif
         for (word i = glibc_initial; i < active_count; ++i) {
-            const char *path = glibc_paths[i];
+            const char *path = module_path(i);
             if (glibc_path(r[1], path) || (!strchr(path + 9, '/') && glibc_path(r[1], path + 4))) {
                 *result = open_image((int)i);
                 return 1;
@@ -441,7 +468,7 @@ static long image_op(struct library_fd *f, const word *r) {
         if ((flags & ~0x810ul) != 2 || (m->state & SEALED)) return -13;
         if (prot == 5 && !offset && (!(flags & 0x10) || addr == m->text) &&
             (size == m->mem_end - m->text || size == m->text_end - m->text)) {
-#ifdef LINXNU_MODULES
+#if defined(BUNDLE) || defined(LINXNU_MODULES)
             word i = (word)(m - images);
             if (i >= glibc_initial && !module_data[i]) {
                 module_data[i] = malloc(m->mem_end - m->data);
@@ -495,7 +522,7 @@ static int image_memory(const word *r, long *result) {
 
 static int glibc_call(const word *r, long *result) {
     word nr = r[8], fd = nr == 222 ? r[4] : r[0];
-#ifdef LINXNU_MODULES
+#if defined(BUNDLE) || defined(LINXNU_MODULES)
     if (module_call(r, result)) return 1;
 #endif
     if (nr != 48 && nr != 56 && nr != 57 && nr != 63 && nr != 67 && nr != 80 &&
@@ -530,7 +557,7 @@ static int glibc_call(const word *r, long *result) {
 
 static int glibc_complete(void) {
     for (word i = 0; i < active_count; ++i) {
-#ifdef LINXNU_MODULES
+#if defined(BUNDLE) || defined(LINXNU_MODULES)
         if (i >= glibc_initial && !images[i].state) continue;
 #endif
         if (!(images[i].state & SEALED)) return 0;

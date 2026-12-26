@@ -580,6 +580,7 @@ static int run_processes(int channel) {
 #endif
 #ifdef BUNDLE
         if (!glibc_complete()) return 125;
+        glibc_fini();
 #endif
         if (distro_relro != 3) return 125;
         if (status != LONG_MIN) return (int)(status & 255);
