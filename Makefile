@@ -254,7 +254,7 @@ build/root-volume.o: lab/volume.c core/volume.h core/host.h macos/port.h | build
 build/root.elf: build/root-host.o build/switch.o build/stream.o build/root-volume.o build/root.o $(ROOT_LKL)/lkl.o macos/payload.ld
 	$(LD) -pie -Bsymbolic --no-relax --emit-relocs -T macos/payload.ld -o $@ $(filter %.o,$^)
 build/root.s: build/root.elf tools/macho.py
-	python3 tools/macho.py $< $@ --volume
+	python3 tools/macho.py $< $@ --root
 build/roots/program.s: build/root-index.json tools/roots.py tools/distro.py
 	sh tools/roots.sh
 	python3 -B tools/roots.py $@
@@ -363,6 +363,7 @@ MODULE_FLAGS = $(DESKTOP_FLAGS) -DLINXNU_MODULES
 WINIT_FLAGS = $(MODULE_FLAGS) -DLINXNU_WINIT -DLINXNU_TRACE_FAULT -DWAYLAND_EGL macos/winit.c macos/assets.c wayland/server.c wayland/egl.c
 QT_FILES = -DLINXNU_QT macos/qt_files.c macos/assets.c build/qt-assets.s
 QT_CLIENT = $(MODULE_FLAGS) -DLINXNU_TRACE_FAULT $(QT_FILES) wayland/server.c build/qt.s
+WINIT_ROOT_FLAGS = $(filter-out macos/assets.c,$(WINIT_FLAGS)) -DLINXNU_ROOT -DLINXNU_WINIT_ROOT $(MAC_VOLUME) macos/root_ui.c build/root-ui.s build/winit.s
 WINIT_RUN ?= $(ARM_RUN)
 WESTON_CLIENT = -DLINXNU_WESTON_CLIENT wayland/host.c wayland/server.c macos/address.c macos/ash_entry.S
 .PHONY: module-packages module-index mac-modules arm-modules
@@ -471,19 +472,31 @@ arm-niri-root: build/ref-root.o build/arch-index.json build/desktop-index.json a
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-niri-root.s build/ref-root.o $$(tail -1 build/ref-niri-root.log) -o build/ref-niri-root
 	python3 -B tests/niri_root.py $(ARM_RUN) build/ref-niri-root
 
-.PHONY: desktop-images mac-desktop-root arm-desktop-root
+.PHONY: desktop-images desktop-root-files mac-desktop-root arm-desktop-root mac-winit-root arm-winit-root
 desktop-images: arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop --images
-mac-desktop-root: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
+desktop-root-files: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop --materialize
+mac-desktop-root: desktop-root-files
 	python3 -B loader/compose.py --desktop build/desktop-root.s
 	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/desktop-root.s build/root.s -o build/desktop-root
 	python3 -B tests/desktop_root.py build/desktop-root
-arm-desktop-root: build/ref-root.o build/arch-index.json build/desktop-index.json arch-packages desktop-packages
-	python3 -B loader/compose.py --desktop --materialize
+arm-desktop-root: build/ref-root.o desktop-root-files
 	python3 -B loader/compose.py --desktop build/ref-desktop-root.s --linux > build/ref-desktop-root.log
 	$(ARM_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-desktop-root
 	python3 -B tests/desktop_root.py $(ARM_RUN) build/ref-desktop-root
+
+mac-winit-root: desktop-root-files build/keymap.xkb
+	python3 -B gpu/angle.py
+	python3 -B loader/winit.py > build/winit.log
+	python3 -B loader/root_ui.py
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_ROOT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/root.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/root-winit
+	python3 -B tests/winit_root.py metal build/root-winit
+arm-winit-root: build/ref-root.o desktop-root-files build/keymap.xkb
+	python3 -B loader/winit.py --linux > build/winit.log
+	python3 -B loader/root_ui.py --linux
+	$(filter-out -static,$(ARM_CC)) $(WINIT_ROOT_FLAGS) build/ref-root.o $$(tail -1 build/winit.log) -ldl -o build/root-winit
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/winit_root.py linux $(WINIT_RUN) build/root-winit
 
 .PHONY: arm-nested
 arm-nested: desktop-packages build/wayland-check

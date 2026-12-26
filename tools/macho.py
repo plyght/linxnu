@@ -15,7 +15,7 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def emit(image, out, symbol="linxnu_run"):
+def emit(image, out, symbol="linxnu_run", root=False):
     def at(fmt, offset):
         return struct.unpack_from("<"+fmt, image, offset)
 
@@ -38,6 +38,8 @@ def emit(image, out, symbol="linxnu_run"):
             "extra executable code")
     strings = buf(sections[".strtab"])
     wanted = {symbol, "__start_rodata", "__end_rodata"}
+    if root:
+        wanted.add("sha256")
     symbols = {}
     for sym in struct.iter_unpack("<IBBHQQ", buf(sections[".symtab"])):
         name = string(strings, sym[0])
@@ -45,9 +47,13 @@ def emit(image, out, symbol="linxnu_run"):
             require(name not in symbols, "duplicate symbol " + name)
             symbols[name] = sym[4]
     require(wanted == symbols.keys(), "missing payload symbol")
-    entry = symbols[symbol]
+    entries = {symbols[symbol]: symbol}
+    if root:
+        require(symbols["sha256"] not in entries, "invalid Linux digest")
+        entries[symbols["sha256"]] = "linxnu_root_digest"
     text, data = sections[".text"], sections[".data"]
-    require(text[3] <= entry < text[3] + text[5] and not entry % 4, "invalid entry point")
+    for entry in entries:
+        require(text[3] <= entry < text[3] + text[5] and not entry % 4, "invalid entry point")
     require(data[3] <= symbols["__start_rodata"] < symbols["__end_rodata"] <= data[3] + data[5],
             "invalid Linux read-only data boundaries")
     for s in (text, data):
@@ -88,15 +94,16 @@ def emit(image, out, symbol="linxnu_run"):
     def write_section(s, refs):
         body = buf(s)
         cursor = 0
-        for pc in sorted(set(refs) | {s[3]+s[5],entry if s==text else s[3]}):
+        exports = entries if s == text else {}
+        for pc in sorted(set(refs) | {s[3]+s[5]} | set(exports)):
             end = pc-s[3]
             require(cursor <= end <= len(body) and end%4==0,"invalid relocation site")
             for i in range(cursor,end,64):
                 words = struct.iter_unpack("<I",body[i:min(i+64,end)])
                 print(".long "+",".join(hex(x) for x, in words),file=out)
             cursor=end
-            if pc==entry:
-                print(f".globl _{symbol}\n_{symbol}:",file=out)
+            if pc in exports:
+                print(f".globl _{exports[pc]}\n_{exports[pc]}:",file=out)
             if pc in refs:
                 size, directive=refs[pc]
                 print(directive,file=out)
@@ -110,6 +117,7 @@ def emit(image, out, symbol="linxnu_run"):
 
 
 if __name__ == "__main__":
-    require(sys.argv[3:] in ([], ["--volume"]), "unknown build target")
+    require(sys.argv[3:] in ([], ["--volume"], ["--root"]), "unknown build target")
     with open(sys.argv[2],"w") as output:
-        emit(Path(sys.argv[1]).read_bytes(), output, "linxnu_volume" if len(sys.argv) == 4 else "linxnu_run")
+        emit(Path(sys.argv[1]).read_bytes(), output, "linxnu_volume" if len(sys.argv) == 4 else "linxnu_run",
+             sys.argv[3:] == ["--root"])

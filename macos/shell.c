@@ -389,7 +389,7 @@ static int run_processes(int channel) {
 }
 #endif
 
-#ifdef LINXNU_DESKTOP
+#if defined(LINXNU_DESKTOP) && !defined(LINXNU_WINIT_ROOT)
 static const char *ram_file;
 
 static int supply_file(syscall_fn call) {
@@ -426,7 +426,9 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     (void)linux_call;
     (void)identity;
     dispatch = service;
-#ifdef LINXNU_DESKTOP
+#ifdef LINXNU_WINIT_ROOT
+    ram_call = linux_call;
+#elif defined(LINXNU_DESKTOP)
     if (supply_file(linux_call)) return 1;
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
     if (desktop_assets(linux_call)) return 1;
@@ -508,6 +510,14 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #endif
 }
 
+#ifdef LINXNU_WINIT_ROOT
+int desktop_root(linux_uname_fn, service_fn, syscall_fn, exercise_fn);
+
+static int mounted(linux_uname_fn identity, service_fn service, syscall_fn call) {
+    return desktop_root(identity, service, call, execute);
+}
+#endif
+
 static unsigned long long now(void) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t)) abort();
@@ -548,6 +558,9 @@ int main(int argc, char **argv) {
         argv += 2;
     }
 #endif
+#ifdef LINXNU_WINIT_ROOT
+    if (argc != 3 || strcmp(argv[1], "--config") || strcmp(argv[2], "config.kdl")) return 64;
+#else
     if (argc >= 2 && !strcmp(argv[1], "--ram-file")) {
         if (argc < 4 || strcmp(argv[3], "--")) return 64;
         ram_file = argv[2];
@@ -558,6 +571,7 @@ int main(int argc, char **argv) {
         argc -= 3;
         argv += 3;
     }
+#endif
 #endif
     if (!glibc_init(argc, argv)) return 64;
 #ifdef LINXNU_TRACE_FAULT
@@ -577,7 +591,11 @@ int main(int argc, char **argv) {
     if (!arena || mapping == MAP_FAILED) return 125;
     stack = (unsigned char *)(((word)mapping + 2 * PAGE - 1) & ~(word)(PAGE - 1));
     if (mprotect(stack, STACK, PROT_READ | PROT_WRITE)) return 125;
+#ifdef LINXNU_WINIT_ROOT
+    long switches = linxnu_run(arena, size, log_message, now, mounted);
+#else
     long switches = linxnu_run(arena, size, log_message, now, execute);
+#endif
 #ifdef LINXNU_MODULES
     glibc_fini();
 #endif

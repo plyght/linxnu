@@ -101,6 +101,9 @@ def roots(create, profile=""):
     _, extra = desktop_objects(profile)
     for path, elf in extra.items():
         include_elf(files, path, elf.data)
+    if profile == "desktop":
+        from root_ui import include
+        include(files, BASE)
     size = 2 * BYTES if profile == "desktop" else BYTES
     for kind in ("ext4", "btrfs-16"):
         image = folder / (kind + ".img")

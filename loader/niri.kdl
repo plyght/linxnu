@@ -1,0 +1,17 @@
+workspace "One"
+xwayland-satellite { off; }
+binds {
+    Ctrl+F11 { focus-workspace 2; }
+    Mod+Q { close-window; }
+    Mod+Space { toggle-overview; }
+    Mod+Slash { show-hotkey-overlay; }
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+F { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+    Mod+H { focus-column-left; }
+    Mod+L { focus-column-right; }
+    Mod+J { focus-window-down; }
+    Mod+K { focus-window-up; }
+    Mod+Shift+E { quit; }
+}

@@ -2,7 +2,7 @@
 
 QUALITY_FILES := Makefile linux/Kbuild $(wildcard wayland/*.sh gpu/*.sh tools/*.mk tools/*.sh tools/*.py tests/*.py wayland/*.py loader/*.py gpu/*.py threads/*.py .github/workflows/*.yml experiments/blood/*.blood experiments/blood/*.c)
 QUALITY_FILES += $(foreach dir,core graphics lab linux macos peer tests xnu wayland loader gpu threads,$(wildcard $(dir)/*.c $(dir)/*.h $(dir)/*.S $(dir)/*.m $(dir)/*.ld))
-QUALITY_FILES += $(wildcard loader/*.qml)
+QUALITY_FILES += $(wildcard loader/*.qml loader/*.kdl)
 
 format-check:
 	@LC_ALL=C awk '/[[:space:]]$$/ {print FILENAME ":" FNR ": trailing whitespace"; bad=1} END {exit bad}' $(QUALITY_FILES)
@@ -21,6 +21,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/winit.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -DLINXNU_WINDOW -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/winit.c macos/keyboard.c
+	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_WINIT -DLINXNU_ROOT -DLINXNU_WINIT_ROOT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/winit.c macos/root_ui.c macos/storage.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -DPLAN -DLINXNU_THREADS -DLINXNU_DESKTOP -DLINXNU_MODULES -DLINXNU_QT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/events.c macos/assets.c macos/qt_files.c tests/qt_files.c tests/assets.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_WESTON_CLIENT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only wayland/host.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c

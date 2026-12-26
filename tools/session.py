@@ -97,14 +97,26 @@ class Desktop:
 
 
 @contextlib.contextmanager
-def desktop(command, cwd, config, output, errors):
+def desktop(command, cwd, config, output, errors, image=None):
+    if (config is None) == (image is None):
+        raise ValueError("Expected one Niri configuration source")
     host, guest = socket.socketpair()
-    with host, guest, tempfile.TemporaryFile() as source:
-        source.write(config)
-        source.seek(0)
-        args = [*command, "--session-fd", str(guest.fileno()), "--ram-file", "config.kdl", "--",
-                "--config", "config.kdl"]
-        with launch(args, pass_fds=[guest.fileno()], cwd=cwd, stdin=source, stdout=output, stderr=errors) as niri:
+    with host, guest, contextlib.ExitStack() as stack:
+        args = [*command, "--session-fd", str(guest.fileno())]
+        fds = [guest.fileno()]
+        env = None
+        if image is None:
+            source = stack.enter_context(tempfile.TemporaryFile())
+            source.write(config)
+            source.seek(0)
+            args.extend(["--ram-file", "config.kdl", "--"])
+        else:
+            source = subprocess.DEVNULL
+            fds.append(image.fileno())
+            env = dict(os.environ, LINXNU_SAMPLE_FD=str(image.fileno()))
+            env.pop("LINXNU_SAMPLE_GPT", None)
+        args.extend(["--config", "config.kdl"])
+        with launch(args, pass_fds=fds, cwd=cwd, env=env, stdin=source, stdout=output, stderr=errors) as niri:
             guest.close()
             with contextlib.closing(Desktop(host, cwd, errors)) as session:
                 yield session, niri

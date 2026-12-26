@@ -13,24 +13,7 @@ from pathlib import Path
 WIDTH, HEIGHT = 1024, 768
 POSITIONS = ((65, 80), (820, 610))
 SIZE = 16 + WIDTH * HEIGHT * 4
-CONFIG = b"""workspace "One"
-xwayland-satellite { off; }
-binds {
-    Ctrl+F11 { focus-workspace 2; }
-    Mod+Q { close-window; }
-    Mod+Space { toggle-overview; }
-    Mod+Slash { show-hotkey-overlay; }
-    Mod+1 { focus-workspace 1; }
-    Mod+2 { focus-workspace 2; }
-    Mod+F { maximize-column; }
-    Mod+Shift+F { fullscreen-window; }
-    Mod+H { focus-column-left; }
-    Mod+L { focus-column-right; }
-    Mod+J { focus-window-down; }
-    Mod+K { focus-window-up; }
-    Mod+Shift+E { quit; }
-}
-"""
+CONFIG = (Path(__file__).resolve().parents[1] / "loader/niri.kdl").read_bytes()
 CLIENT_CONFIG = CONFIG + b"""animations { off; }
 hotkey-overlay { skip-at-startup; }
 """
@@ -158,15 +141,23 @@ def exercise(control, client, directory, errors, pointer_frames):
             raise ValueError("Missing workspace change after keyboard shortcut")
 
 
-def capture(command, directory, client, pointer):
+def capture(command, directory, client, pointer, image=None):
     with tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors, \
             tempfile.TemporaryFile() as config:
-        config.write(CLIENT_CONFIG if client or pointer else CONFIG)
-        config.seek(0)
         host, guest = socket.socketpair()
         channel = "--client-fd" if client else "--control-fd"
-        args = [*command, channel, str(guest.fileno()), "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
-        with host, guest, subprocess.Popen(args, pass_fds=[guest.fileno()], cwd=directory, stdin=config,
+        args = [*command, channel, str(guest.fileno())]
+        fds = [guest.fileno()]
+        env = None
+        if image is None:
+            config.write(CLIENT_CONFIG if client or pointer else CONFIG)
+            config.seek(0)
+            args.extend(["--ram-file", "config.kdl", "--"])
+        else:
+            fds.append(image.fileno())
+            env = dict(os.environ, LINXNU_SAMPLE_FD=str(image.fileno()))
+        args.extend(["--config", "config.kdl"])
+        with host, guest, subprocess.Popen(args, pass_fds=fds, cwd=directory, stdin=config, env=env,
                                             stdout=frames, stderr=errors) as process:
             guest.close()
             try:
@@ -187,9 +178,9 @@ def capture(command, directory, client, pointer):
         return frames.read(3 * SIZE + 1), log
 
 
-def run(mode, command, client, pointer=False):
+def run(mode, command, client, pointer=False, image=None):
     with tempfile.TemporaryDirectory() as directory:
-        data, log = capture(command, directory, client, pointer)
+        data, log = capture(command, directory, client, pointer, image)
         require(not list(Path(directory).iterdir()), "Host directory changed")
     for expected in (b"starting version 26.04", b'loaded config from "config.kdl"',
                      b"listening on Wayland socket:", b"IPC listening on:",
@@ -214,6 +205,7 @@ def run(mode, command, client, pointer=False):
     else:
         check_frame(frames[0])
         require(frames[0] != frames[-1], "No repaint after switching workspaces")
+    return log
 
 
 def main(mode, *args):

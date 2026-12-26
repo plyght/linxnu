@@ -15,6 +15,7 @@ import render
 
 PACKAGE = "extra/wayland-1.26.0-1-aarch64.pkg.tar.xz"
 WINDOW = Path("usr/lib/libwayland-egl.so.1")
+MEMBER = "usr/lib/libwayland-egl.so.1.26.0"
 DIGEST = "40f8c72ba7675193d014946dcee8da6f33b904667c22e1fefe8ca3cfc0d3dc4f"
 ROOT = Path("build/wayland-window-lib")
 CLIENT = Path("usr/lib/libwayland-client.so.0")
@@ -23,7 +24,7 @@ EGL = Path("usr/lib/libEGL.so.1")
 
 def window():
     package = DESKTOP[PACKAGE]
-    entry = ("usr/lib/libwayland-egl.so.1.26.0", WINDOW.name, DIGEST)
+    entry = (MEMBER, WINDOW.name, DIGEST)
     fetch.fetch({fetch.KEYRING: PACKAGES[fetch.KEYRING],
                  PACKAGE: (package["sha256"], package["signature_sha256"], entry)}, ROOT)
 
@@ -38,15 +39,20 @@ def connect(egl):
     egl.refs[addr] = (12, "\n".join([egl.page(16, symbol), f"add x16,x16,{egl.low(symbol)}", "br x16"]))
 
 
+def graph():
+    images = desktop.graph("niri")
+    entries = [CLIENT, WINDOW, EGL, Path("usr/lib/libwayland-cursor.so.0")]
+    paths = modules.extend(images, entries, [(desktop.ROOT, desktop.ELFS), (ROOT, {WINDOW: DIGEST})])
+    return images, paths
+
+
 def build(linux):
     window()
     encoded = desktop.INDEX_PATH.read_bytes()
     plan.distro.digest(encoded, desktop.INDEX, "desktop operand index")
     index = json.loads(encoded)
     index[WINDOW.name] = ([], 0, 0)
-    images = desktop.graph("niri")
-    entries = [CLIENT, WINDOW, EGL, Path("usr/lib/libwayland-cursor.so.0")]
-    paths = modules.extend(images, entries, [(desktop.ROOT, desktop.ELFS), (ROOT, {WINDOW: DIGEST})])
+    images, paths = graph()
     folder = Path("build/objects-winit")
     folder.mkdir(exist_ok=True)
     objects = [desktop.DesktopImage(e, i, linux, index[e.name], folder) for i, e in enumerate(images)]
