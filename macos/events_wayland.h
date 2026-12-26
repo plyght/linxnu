@@ -187,27 +187,6 @@ int desktop_wayland_keymap(int socket, int fd) {
 }
 
 #ifdef LINXNU_QT
-static int confirm_keymap(int fd) {
-    struct stat st;
-    if (pool_socket < 0 || !anonymous_file(fd, &st) || !st.st_size || st.st_size > (1 << 20)) return 0;
-    unsigned char tag = 'K';
-    struct iovec io = {&tag, 1};
-    union control_buffer data = {0};
-    struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = data.data,
-                         .msg_controllen = CMSG_SPACE(sizeof fd)};
-    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
-    if (!c) return 0;
-    c->cmsg_level = SOL_SOCKET;
-    c->cmsg_type = SCM_RIGHTS;
-    c->cmsg_len = CMSG_LEN(sizeof fd);
-    memcpy(CMSG_DATA(c), &fd, sizeof fd);
-    ssize_t n;
-    do n = sendmsg(pool_socket, &msg, send_flags()); while (n < 0 && errno == EINTR);
-    if (n != 1) return 0;
-    do n = recv(pool_socket, &tag, 1, 0); while (n < 0 && errno == EINTR);
-    return n == 1 && tag == 'K';
-}
-
 int desktop_wayland_attach(int display, int allocator) {
     if (channel[0] < 0 || connected || display == allocator ||
         !lx_unnamed_socket(display, SOCK_STREAM) || !lx_unnamed_socket(allocator, SOCK_STREAM)) return -1;
@@ -325,6 +304,15 @@ static int backing_install(int host, int flags, int readonly, int seals) {
     return fd;
 }
 
+static long private_backing(int flags, int seals, int temporary) {
+    int host = private_file();
+    if (host < 0) return failure(errno);
+    int fd = backing_install(host, flags, 0, seals);
+    if (fd < 0) close(host);
+    else lookup(fd)->temporary = temporary;
+    return fd;
+}
+
 static long backing_create(const word *r, thread_range valid) {
     if (r[1] & ~3ul) return -22;
     for (word i = 0;; ++i) {
@@ -332,11 +320,7 @@ static long backing_create(const word *r, thread_range valid) {
         if (r[0] > ULONG_MAX - i || !valid(r[0] + i, 1, 0)) return -14;
         if (!*(const unsigned char *)(r[0] + i)) break;
     }
-    int host = private_file();
-    if (host < 0) return failure(errno);
-    int fd = backing_install(host, (r[1] & 1) ? CE : 0, 0, r[1] & 2 ? 0 : 1);
-    if (fd < 0) close(host);
-    return fd;
+    return private_backing((r[1] & 1) ? CE : 0, r[1] & 2 ? 0 : 1, 0);
 }
 
 static void backing_closed(struct object *o) {
@@ -661,6 +645,19 @@ static long outgoing(const struct linux_message *header, struct rights *rights) 
     return 0;
 }
 
+static int prepare_keymap(struct object *target) {
+    if (!target->size || target->size > 1u << 20) return 0;
+    if (target->temporary && (target->refs != 1 || target->maps)) return 0;
+    if (target->temporary && target->seals != 15) {
+#ifdef __linux__
+        if (fcntl(target->handle, F_ADD_SEALS,
+                  F_SEAL_SEAL | F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW)) return 0;
+#endif
+        target->seals = 15;
+    }
+    return target->seals == 15;
+}
+
 static long transmit(struct object *o, struct msghdr *msg, const struct rights *rights) {
     union control_buffer control = {0};
     int count = rights->count;
@@ -678,8 +675,7 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
             int fd = rights->fd[i];
             struct object *target = lookup(fd);
             if (!target || slots[fd - FIRST].generation != rights->token[i]) return -9;
-            if (o->client && (!target->size || target->size > 1u << 20 || target->seals != 15))
-                return -1;
+            if (target->temporary && (!o->client || count != 1)) return -1;
             memcpy((unsigned char *)CMSG_DATA(c) + i * sizeof(int), &target->handle, sizeof(int));
         }
     }
@@ -704,6 +700,10 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
 #endif
     for (int i = 0; i < count; ++i) {
         struct object *target = lookup(rights->fd[i]);
+        if (o->client && !prepare_keymap(target)) {
+            result = -1;
+            goto finished;
+        }
         int pin = fcntl(target->handle, F_DUPFD_CLOEXEC, 3);
         if (pin < 0) goto finished;
         enum purpose kind = o->client ? CLIENT_KEYMAP : DISPLAY_BUFFER;
@@ -742,7 +742,7 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
             memcpy(&host, (unsigned char *)CMSG_DATA(c) + pos, sizeof host);
             int allowed = o->kind == DISPLAY && keymap >= 0 && same_file(host, keymap);
 #ifdef LINXNU_QT
-            if (!allowed && o->kind == DISPLAY) allowed = confirm_keymap(host);
+            if (!allowed && o->kind == DISPLAY) allowed = lx_confirm_keymap(pool_socket, host);
 #endif
             if (o->client) {
                 pthread_mutex_lock(&ticket_lock);

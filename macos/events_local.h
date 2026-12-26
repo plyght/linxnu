@@ -192,6 +192,11 @@ static int local_path(const word *r, thread_range valid, long *result) {
         if (i < 5 && path[i] != "/tmp/"[i]) return 0;
     }
     if (i == sizeof path) return 0;
+    enum { A64_TMPFILE = 0x404000 };
+    if (connected && r[8] == 56 && r[2] == (A64_TMPFILE | CE | 2) && !strcmp(path, "/tmp")) {
+        *result = private_backing(CE, 1, 1);
+        return 1;
+    }
     int lock_file;
     if (!classify(path, &lock_file)) return 0;
     pthread_mutex_lock(&local_lock);

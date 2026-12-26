@@ -29,6 +29,18 @@ static int check_peer(void) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) || pass_fd(pair[0], fd, 'x') || errno != EPERM ||
         close(pair[0]) || close(pair[1]) || !pass_fd(first, fd, 'h')) return 110;
+    int legacy = open("/tmp", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    if (legacy < 0 || fcntl(legacy, F_GETFD) != FD_CLOEXEC || fstat(legacy, &st) ||
+        !S_ISREG(st.st_mode) || st.st_nlink || st.st_size || pass_fd(first, legacy, 'x') ||
+        errno != EPERM || ftruncate(legacy, (1 << 20) + 1) || pass_fd(first, legacy, 'x') ||
+        errno != EPERM || ftruncate(legacy, 0) || write(legacy, key, sizeof key) != sizeof key) return 112;
+    int alias = dup(legacy);
+    if (alias < 0 || pass_fd(first, legacy, 'x') || errno != EPERM || close(alias)) return 113;
+    void *map = mmap(NULL, sizeof key, PROT_READ | PROT_WRITE, MAP_SHARED, legacy, 0);
+    if (map == MAP_FAILED || pass_fd(first, legacy, 'x') || errno != EPERM ||
+        munmap(map, sizeof key) || !pass_fd(first, legacy, 'k') ||
+        pwrite(legacy, key, sizeof key, 0) != -1 || errno != EPERM ||
+        ftruncate(legacy, 0) != -1 || errno != EPERM || close(legacy)) return 114;
     char ack;
     if (read(first, &ack, 1) != 1 || ack != 'y' || !pass_fd(second, fd, 'i') || close(fd) ||
         read(first, &ack, 1) != 1 || ack != 'z' || close(first) || close(second)) return 111;

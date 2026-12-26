@@ -37,7 +37,7 @@ struct object {
     int refs, flags, handle, semaphore, monotonic, cursor;
     uint64_t value, deadline, interval, mask;
     word size, identity, client;
-    int seals, readonly, maps, passcred, locked, imported;
+    int seals, readonly, maps, passcred, locked, imported, temporary;
     struct node *node;
     char address[108], peer[108];
 };

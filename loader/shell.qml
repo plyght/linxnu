@@ -12,8 +12,14 @@ ShellRoot {
         precision: SystemClock.Seconds
     }
 
+    Loader {
+        id: calendar
+        active: false
+    }
+
     PanelWindow {
         id: panel
+        property string popup: ""
         anchors {
             top: true
             left: true
@@ -87,6 +93,19 @@ ShellRoot {
             font.family: "DejaVu Sans"
             font.pixelSize: 13
             text: Qt.formatDate(clock.date, "ddd, d MMM")
+            MouseArea {
+                anchors.fill: parent
+                anchors.margins: -6
+                enabled: format.active
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (!calendar.active) {
+                        calendar.setSource("calendar/Window.qml", { bar: panel })
+                        calendar.active = true
+                    }
+                    panel.popup = panel.popup === "calendar" ? "" : "calendar"
+                }
+            }
         }
 
         Text {

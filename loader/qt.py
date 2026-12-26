@@ -17,8 +17,8 @@ GLIBC = "core/glibc-2.43+r22+g8362e8ce10b2-2-aarch64.pkg.tar.xz"
 CTYPE = "usr/lib/locale/C.utf8/LC_CTYPE"
 CONFIG = "etc/xdg/quickshell/shell.qml"
 ARCHIVE = Path("build/qt-assets.bin")
-DIGEST = "ebb83a26b55400a3903dd2187226e51585d076970246a19b2212a8b76691e4bd"
-POND_DIGEST = "ce4b9f51dcea3c8518a26fc48dceeab533ee5131a5308dc71e039242ee540161"
+DIGEST = "16719bfd3a5e206a0590153c1b876ef21369b93c20cf542fdb7a62b99ca3f2b5"
+POND_DIGEST = "6263cc21fc3cbc91a4553ce19d7d6a8a0c040028d4394b98d46ce4abffa6c3bd"
 PLUGINS = {
     "libqwayland.so": ("platform", 67936, "517b0c096209b17b0b8bb94562954e774c9bad77c130629087a767c156c8cab1"),
     "libxdg-shell.so": ("shell", 199768, "1e28c7339d85c420cdbc98b775c0c6fd0e4076679a1b3e0aa1a32764e5c9afa2"),
@@ -43,7 +43,7 @@ def resources(work, offline, source=None):
         require(len(plugins[name]) == PLUGINS[path.name][1], "invalid Qt plugin size")
         files[name] = checked(plugins[name], digest, name)
     for name, size, digest in (
-        ("shell.qml", 2942, "425a0b036f8306e5c6ad6e7e422f4419416b4b132a0ab10ae79dcf02411d9756"),
+        ("shell.qml", 3561, "f7aa98c451e15b38bb97d5e02a52c7a0c3b794d0a3ebedf80e05d576f9938721"),
         ("CommandWindow.qml", 4585, "a1a1897051322f609f9a931a7b2ebd8ed66ccc5fcf5df903d2be99fb9885af1b"),
     ):
         files["etc/xdg/quickshell/" + name] = regular(Path(__file__).with_name(name), size, digest)

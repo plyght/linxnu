@@ -19,6 +19,12 @@ ELFS = {
 FILES = {
     "LICENSE": (1512, "d951cdf848af5e6ba75e2c8b746cf3a0e928679c9fd8c5aac52da8446ccffb01"),
     "shell/Card.qml": (982, "9eeabd7fa77bbe8466688b560d04af7a1ffb75a403ca7777eb882d79cdac961e"),
+    "shell/IconButton.qml": (1142, "5cd5b5bcfd8ab1609f9ba9f4d1992308fc3885e635b8b8eb4562ed5676ccbf16"),
+    "shell/PanelBackground.qml": (661, "02eed120e5f17ba93a52dc6c7df4626d26f8a5083247e106dc0ddca5c3903942"),
+    "shell/HoverAnimation.qml": (83, "f35b3ad2e965f4095c486eaf1892777a8e7952fc75153eafce5a6f8b6e6c5005"),
+    "shell/calendar/Card.qml": (5754, "2ff05493acf43c91a1bb3ddfe2bef7f2ccef43be808dd3776449c8b5d02cd2ca"),
+    "shell/calendar/Dates.js": (935, "a47e0b15ac11b0cdc0e9726442d0a408d6f63642fde6b044d2be1bbc3722acf7"),
+    "shell/calendar/Window.qml": (1683, "6eaa1e89afe1a41895b89803d5741c341e0decb496dc39a238a3759c8bafb20b"),
     "shell/NiriMsg.qml": (18444, "66d82feffe3304eb667be868dcd0a8139f50b47aea742299cb2046e6222b550c"),
     "shell/Toggle.qml": (2567, "50a4357f330c54b1710292e56f38edb77a7d2d7d82218ba7eab0896a843658b8"),
     "shell/PanelStyle.qml": (3787, "8f367d757dd9a417688142a99f31e170b2db59ad81d6bb960465d7e86baf2586"),
@@ -48,9 +54,47 @@ def event_model(data):
     return data
 
 
+def calendar_window(data):
+    data = data.replace(b"Shell.Theme.sidebarOuterMargin + bar.cardWidth + 10",
+                        b"Math.round((bar.width - calendar.width) / 2)")
+    data = data.replace(b"panelTop: Shell.Theme.sidebarOuterMargin",
+                        b"panelTop: bar.height + Shell.Theme.sidebarOuterMargin")
+    for start, end in ((b"  BackgroundEffect.", b"  anchors"),
+                       (b"  mask: Region", b"  onVisibleChanged"),
+                       (b"  Shell.Shadow", b"  Calendar.Card")):
+        first = data.index(start)
+        data = data[:first] + data[data.index(end, first):]
+    return data
+
+
+def panel_background(data):
+    data = data.replace(b"stacked || Theme.translucent ? 0 : 1", b"stacked ? 0 : 1")
+    return data[:data.index(b"  GradientFill {")] + b"  gradient: stacked ? null : fill\n}\n"
+
+
+def navigation_button(data):
+    data = data[:data.index(b"  property alias iconSourceSize")] + data[data.index(b"  property url iconSource"):]
+    glyph = """
+  Text {
+    anchors.centerIn: parent
+    color: Theme.colors.text
+    font.family: "DejaVu Sans"
+    font.pixelSize: root.iconWidth === 14 ? 16 : 22
+    opacity: root.glyphOpacity
+    rotation: root.iconWidth === 14 ? 0 : 90
+    text: root.iconSource.toString().endsWith("return.svg") ? "↺"
+          : root.iconSource.toString().endsWith("chevron-up.svg") ? "‹" : "›"
+  }
+
+"""
+    return data[:data.index(b"  Image {")] + glyph.encode() + data[data.index(b"  MouseArea {"):]
+
+
 def components(root):
     root = Path(root)
     require(".." not in root.parts, "ambiguous Pond path")
+    adapters = {"shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
+                "shell/IconButton.qml": navigation_button, "shell/PanelBackground.qml": panel_background}
     files = {}
     for src, spec in FILES.items():
         path = root / src
@@ -58,7 +102,7 @@ def components(root):
         data = regular(path, *spec)
         target = "usr/share/licenses/pond-interface/LICENSE" if src == "LICENSE" else (
             "etc/xdg/quickshell/" + src.removeprefix("shell/"))
-        files[target] = event_model(data) if src == "shell/NiriMsg.qml" else data
+        files[target] = adapters[src](data) if src in adapters else data
     return files
 
 

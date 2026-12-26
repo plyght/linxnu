@@ -4,7 +4,7 @@ static int exchange_files(int seat) {
     int first = desktop_listener_connect(DESKTOP_WAYLAND, 5000);
     if (first < 0) return 0;
     int second = desktop_listener_connect(DESKTOP_WAYLAND, 5000);
-    int pool = -1, extra = -1, received = -1, ok = 0;
+    int pool = -1, extra = -1, received = -1, legacy = -1, ok = 0;
     if (second < 0 || desktop_wayland_pool(-1, 64) != -9 ||
         desktop_wayland_pool(first, 0) != -22 || desktop_wayland_pool(first, (128u << 20) + 1) != -22)
         goto done;
@@ -21,6 +21,15 @@ static int exchange_files(int seat) {
     char buf[sizeof "xkb_keymap {};"];
     if (pread(received, buf, sizeof buf, 0) != sizeof buf || memcmp(buf, "xkb_keymap {};", sizeof buf) ||
         pread(pool, buf, 4, 0) != 4 || memcmp(buf, "bgr", 4)) goto done;
+    if (!take_fd(first, &legacy, 'k', 1) || desktop_wayland_allowed(NULL, legacy) ||
+        desktop_wayland_keymap(second, legacy) || !desktop_wayland_keymap(first, legacy) ||
+        desktop_wayland_keymap(first, legacy) || fcntl(legacy, F_GETFD) != FD_CLOEXEC ||
+        pread(legacy, buf, sizeof buf, 0) != sizeof buf || memcmp(buf, "xkb_keymap {};", sizeof buf))
+        goto done;
+#ifdef __linux__
+    if (pwrite(legacy, buf, sizeof buf, 0) != -1 || errno != EPERM ||
+        ftruncate(legacy, 0) != -1 || errno != EPERM) goto done;
+#endif
     int flags = 0;
 #ifdef MSG_NOSIGNAL
     flags = MSG_NOSIGNAL;
@@ -41,6 +50,7 @@ static int exchange_files(int seat) {
     }
     ok = send(first, "z", 1, flags) == 1;
 done:
+    if (legacy >= 0) close(legacy);
     if (received >= 0) close(received);
     if (pool >= 0) close(pool);
     if (extra >= 0) close(extra);

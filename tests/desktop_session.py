@@ -10,6 +10,7 @@ from pathlib import Path
 from winit import CLIENT_CONFIG, SIZE, WIDTH, HEIGHT, message, require
 from quickshell import LAYER, check_clock
 from nested import send_input
+from pond_calendar import check_calendar
 from volumes import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -93,7 +94,7 @@ def check_egl(session, stream, window):
             "Unexpected Weston EGL client or initial geometry")
     for index, size in enumerate((initial, [WIDTH, HEIGHT], initial)):
         if index:
-            session.request({"Action": {"FullscreenWindow": {"id": window["id"]}}})
+            send_input(session.seat, ((1, 87, 1), (1, 87, 0)))
         background = bytes.fromhex("000000ff" if index == 1 else "372315ff")
         widths = set()
         for _ in range(40):
@@ -137,6 +138,7 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image, pond, egl):
             print("PASS hosted Quickshell panel, monitor geometry and ticking clock", flush=True)
             if pond:
                 check_switch(session, stream)
+                check_calendar(session, stream)
             title = "simple-egl" if egl else "simple-shm"
             with session.application(weston) as child:
                 for _ in range(64):
@@ -159,9 +161,12 @@ def exercise(cwd, frames, errors, compositor, panel, weston, image, pond, egl):
                         raise ValueError("No app pixels below the panel")
                 require(qs.poll() is None and session.request("Layers") == {"Layers": [LAYER]},
                         "Quickshell exited while Weston was active")
-                session.request({"Action": {"CloseWindow": {"id": item["id"]}}})
                 if egl:
-                    require(child.wait(timeout=60) == 0, "Weston EGL did not close cleanly")
+                    send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
+                    require(child.wait(timeout=60) == 0, "Escape did not close Weston EGL cleanly")
+                    print("PASS Weston EGL handled F11 twice and exited on Escape", flush=True)
+                else:
+                    session.request({"Action": {"CloseWindow": {"id": item["id"]}}})
             require(session.request("Windows") == {"Windows": []}, "Weston window survived exit")
             print("PASS separate Quickshell and Weston processes displayed together", flush=True)
         require(session.request("Layers") == {"Layers": []}, "Quickshell layer survived exit")

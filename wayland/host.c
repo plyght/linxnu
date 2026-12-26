@@ -346,11 +346,10 @@ static int receive_keymap(struct msghdr *msg, word control, word *bytes) {
         *bytes = 0;
         return 1;
     }
-    struct stat actual;
 #ifdef LINXNU_WESTON_CLIENT
-    int ok = anonymous(fd,&actual) && actual.st_size >= 0 && actual.st_size <= (1<<20);
+    int ok = !keymap && lx_confirm_keymap(pair[1],fd);
 #else
-    struct stat expected;
+    struct stat actual, expected;
     int ok = output.key && !fstat(output.keymap,&expected) && !fstat(fd,&actual) &&
              expected.st_dev == actual.st_dev && expected.st_ino == actual.st_ino &&
              !actual.st_size && !actual.st_nlink;

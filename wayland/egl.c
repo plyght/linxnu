@@ -2,10 +2,12 @@
 #include "egl.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#ifdef __APPLE__
 #include <GLES2/gl2.h>
-#if defined(__APPLE__) || defined(LINXNU_TRACE_FAULT)
-#include <GLES2/gl2ext.h>
+#else
+#include <GLES3/gl3.h>
 #endif
+#include <GLES2/gl2ext.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -121,6 +123,10 @@ static PFNEGLQUERYSURFACEPROC query_surface;
 static PFNEGLCREATECONTEXTPROC create_context;
 static PFNEGLDESTROYCONTEXTPROC destroy_context;
 static PFNEGLRELEASETHREADPROC release_thread;
+static PFNGLGETINTEGERVPROC get_integer;
+static PFNGLPIXELSTOREIPROC pixel_store;
+static PFNGLBINDBUFFERPROC bind_buffer;
+static int gl_extension(const char *);
 #endif
 
 struct lx_exchange *lx_egl_targets(int pipelined) {
@@ -159,10 +165,8 @@ static int native_images(EGLDisplay dpy, EGLConfig config, const EGLint *bounds)
     const EGLint attributes[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     direct.reader = create_context(dpy,config,EGL_NO_CONTEXT,attributes);
     if (!direct.reader) return 0;
-    size_t bytes = (size_t)w.width*w.height*4;
-    w.rgba = malloc(bytes);
-    w.pixels = malloc(bytes);
-    if (!w.rgba || !w.pixels) return 0;
+    w.pixels = malloc((size_t)w.width*w.height*4);
+    if (!w.pixels) return 0;
 #endif
     if (direct.generation >= UINT32_MAX/LX_SLOTS) return 0;
     direct.current = 0;
@@ -318,15 +322,53 @@ static void convert(unsigned char *target) {
     }
 }
 
+static int read_frame(unsigned char *target) {
+    const char *version = (const char *)gl_string(GL_VERSION);
+    if (!version) return 0;
+    int modern = !strncmp(version,"OpenGL ES 3.",12);
+    int subimage = modern || gl_extension("GL_NV_pack_subimage");
+    int reverse = gl_extension("GL_ANGLE_pack_reverse_row_order");
+    GLint pbo = 0, format = 0, type = 0;
+    if (modern || gl_extension("GL_NV_pixel_buffer_object")) get_integer(GL_PIXEL_PACK_BUFFER_BINDING,&pbo);
+    if (reverse && gl_extension("GL_EXT_read_format_bgra")) {
+        get_integer(GL_IMPLEMENTATION_COLOR_READ_FORMAT,&format);
+        get_integer(GL_IMPLEMENTATION_COLOR_READ_TYPE,&type);
+    }
+    int bgra = format == GL_BGRA_EXT && type == GL_UNSIGNED_BYTE;
+    struct { GLenum name; GLint value, saved; } pack[] = {
+        {GL_PACK_ALIGNMENT,4,0},
+        {subimage ? GL_PACK_ROW_LENGTH : 0,0,0},
+        {subimage ? GL_PACK_SKIP_ROWS : 0,0,0},
+        {subimage ? GL_PACK_SKIP_PIXELS : 0,0,0},
+        {reverse ? GL_PACK_REVERSE_ROW_ORDER_ANGLE : 0,bgra,0}
+    };
+    size_t count = sizeof pack/sizeof *pack;
+    for (size_t i=0; i<count; ++i)
+        if (pack[i].name) get_integer(pack[i].name,&pack[i].saved);
+    if (gl_error() != GL_NO_ERROR) return 0;
+    if (!bgra && !w.rgba && !(w.rgba = malloc((size_t)w.width*w.height*4))) return 0;
+    if (pbo) bind_buffer(GL_PIXEL_PACK_BUFFER,0);
+    for (size_t i=0; i<count; ++i)
+        if (pack[i].saved != pack[i].value) pixel_store(pack[i].name,pack[i].value);
+    int ok = gl_error() == GL_NO_ERROR;
+    if (ok) {
+        read_pixels(0,0,w.width,w.height,bgra ? GL_BGRA_EXT : GL_RGBA,GL_UNSIGNED_BYTE,bgra ? target : w.rgba);
+        finish();
+    }
+    for (size_t i=0; i<count; ++i)
+        if (pack[i].saved != pack[i].value) pixel_store(pack[i].name,pack[i].saved);
+    if (pbo) bind_buffer(GL_PIXEL_PACK_BUFFER,(GLuint)pbo);
+    if (gl_error() != GL_NO_ERROR || !ok) return 0;
+    if (!bgra) convert(target);
+    return 1;
+}
+
 const uint32_t *lx_egl_capture(uint32_t slot) {
     if (!slot || slot > LX_SLOTS || atomic_load(&direct.targets[slot-1].stage) != LX_READING) return NULL;
     EGLSurface surface = direct.images[slot-1].surface;
     if (!make_current(w.native,surface,surface,direct.reader)) return NULL;
-    read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
-    finish();
-    if (gl_error() != GL_NO_ERROR ||
-        !make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) || !release_thread()) return NULL;
-    convert(w.pixels);
+    int ok = read_frame(w.pixels);
+    if (!make_current(w.native,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT) || !release_thread() || !ok) return NULL;
     return w.pixels;
 }
 #endif
@@ -561,8 +603,6 @@ static EGLBoolean inspect(EGLDisplay display, EGLSurface surface, EGLint field, 
 static int allocate_images(void) {
     const EGLint settings[] = {EGL_WIDTH,w.width,EGL_HEIGHT,w.height,EGL_NONE};
     if (direct.limit) return native_images(w.native,direct.config,settings);
-    w.rgba = malloc((size_t)w.width*w.height*4);
-    if (!w.rgba) return 0;
     w.shared = native_surface(w.native,direct.config,settings);
     ++direct.generation;
     return w.shared != EGL_NO_SURFACE;
@@ -580,6 +620,7 @@ static int replace_images(struct wl_egl_window *window) {
     } else {
         if (!native_destroy(w.native,w.shared)) return 0;
         free(w.rgba);
+        w.rgba = NULL;
         w.shared = EGL_NO_SURFACE;
 #ifdef __APPLE__
         lx_metal_retire();
@@ -647,15 +688,18 @@ static EGLBoolean swap(EGLDisplay dpy,EGLSurface surface) {
     if (image->busy || image->callback || !make_buffer(image)) return fail_frame();
     unsigned char *dst = image->pixels;
 #ifdef __APPLE__
-    if (!w.frames) read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
+    unsigned char *verify = NULL;
+    if (!w.frames) {
+        verify = malloc((size_t)w.width*w.height*4);
+        if (!verify) return fail_frame();
+        read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,verify);
+    }
     finish();
-    if (gl_error() != GL_NO_ERROR ||
-        !lx_metal_transfer(dst,w.frames ? NULL : w.rgba,w.width,w.height)) return fail_frame();
+    int ok = gl_error() == GL_NO_ERROR && lx_metal_transfer(dst,verify,w.width,w.height);
+    free(verify);
+    if (!ok) return fail_frame();
 #else
-    read_pixels(0,0,w.width,w.height,GL_RGBA,GL_UNSIGNED_BYTE,w.rgba);
-    finish();
-    if (gl_error() != GL_NO_ERROR) return fail_frame();
-    convert(dst);
+    if (!read_frame(dst)) return fail_frame();
 #endif
     if (!queue_image(image,SHM_SLOTS > 1)) return fail_frame();
     direct.current = (direct.current+1)%SHM_SLOTS;
@@ -742,9 +786,7 @@ static void copy_image(GLuint src, GLenum source, GLint level, GLint sx, GLint s
 }
 #endif
 
-#if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
-static PFNGLSHADERSOURCEPROC native_shader;
-
+#if !defined(__APPLE__) || defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
 static int gl_extension(const char *name) {
     const char *list = (const char *)gl_string(GL_EXTENSIONS);
     size_t size = strlen(name);
@@ -757,6 +799,11 @@ static int gl_extension(const char *name) {
     }
     return 0;
 }
+
+#endif
+
+#if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
+static PFNGLSHADERSOURCEPROC native_shader;
 
 static void shader_source(GLuint shader, GLsizei count, const GLchar *const *source, const GLint *length) {
     static const char prefix[] = "#version 100\n\n#define EXTERNAL\n";
@@ -875,7 +922,10 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     create_context = dlsym(lib.egl,"eglCreateContext");
     destroy_context = dlsym(lib.egl,"eglDestroyContext");
     release_thread = dlsym(lib.egl,"eglReleaseThread");
-    if (!create_context || !destroy_context || !release_thread) return 0;
+    get_integer = dlsym(lib.gles,"glGetIntegerv");
+    pixel_store = dlsym(lib.gles,"glPixelStorei");
+    bind_buffer = dlsym(lib.gles,"glBindBuffer");
+    if (!create_context || !destroy_context || !release_thread || !get_integer || !pixel_store || !bind_buffer) return 0;
 #endif
     return native_display && native_config && native_surface && native_destroy && native_query &&
            read_pixels && gl_string && gl_error && finish;
