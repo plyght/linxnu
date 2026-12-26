@@ -16,10 +16,11 @@ from fetch import CACHE, checked, members
 PACKAGE = "extra/qt6-base-6.12.1-2-aarch64.pkg.tar.xz"
 GLIBC = "core/glibc-2.43+r22+g8362e8ce10b2-2-aarch64.pkg.tar.xz"
 CTYPE = "usr/lib/locale/C.utf8/LC_CTYPE"
+CTYPE_DIGEST = "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365"
 CONFIG = "etc/xdg/quickshell/shell.qml"
 ARCHIVE = Path("build/qt-assets.bin")
 DIGEST = "2e8ba5f271234fcdd0c78513cb2a1442ad85eb1130e8fc062549e7785855d6ca"
-POND_DIGEST = "b2a7fc243a6f1f1d132e5efbb4e3179e550e0947480f966c7e684c2862b1dccc"
+POND_DIGEST = "dddeee3d023e5cf694c2e2dfac402047f5bef530e2569f9bf001e670307cea9c"
 PLUGINS = {
     "libqwayland.so": ("platform", 67936, "517b0c096209b17b0b8bb94562954e774c9bad77c130629087a767c156c8cab1"),
     "libxdg-shell.so": ("shell", 199768, "1e28c7339d85c420cdbc98b775c0c6fd0e4076679a1b3e0aa1a32764e5c9afa2"),
@@ -34,7 +35,7 @@ def resources(work, offline, source=None):
         files = assets.resources(scratch, offline)
         assets.archive(files)
         locale = members(assets.package(scratch, GLIBC, offline), [CTYPE])[CTYPE]
-        files[CTYPE] = checked(locale, "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365", CTYPE)
+        files[CTYPE] = checked(locale, CTYPE_DIGEST, CTYPE)
         if source is not None:
             files.update(pond.resources(scratch, source, offline))
         data = assets.package(scratch, PACKAGE, offline)

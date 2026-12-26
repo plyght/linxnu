@@ -23,7 +23,8 @@ from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
 from desktop_packages import AURORA, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, mounted, reader
-from media import BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, inspection_report, report_lines
+from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, inspection_report,
+                   report_lines, unprivileged)
 
 VOLUMES = ("ext4", "btrfs-16")
 FIXTURE = BUILD / "fixture-inspect"
@@ -74,6 +75,18 @@ def offline():
                 pass
     require({"LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(client_env()), "Inherited storage handles")
     print("PASS bounded partition selection and invalid device rejection")
+    command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--metal-buffers"]
+    for mode in ("--inspect", "--check-desktop"):
+        result = subprocess.run([*command, mode], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        require(result.returncode == 2 and b"--metal-buffers with --desktop" in result.stderr,
+                "Metal option accepted outside a desktop launch")
+    result = subprocess.run([*command, "--desktop", "--pond-sidebar"], env=dict(client_env(), LINXNU_METAL_SHM="cpu"),
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    status, reason = ((1, b"Metal buffers require macOS") if unprivileged() else
+                      (2, b"Metal preflight requires an unprivileged process"))
+    require(result.returncode == status and not result.stdout and reason in result.stderr,
+            "Unavailable Metal transfers did not stop launch before partition input")
+    print("PASS Metal preflight stops before partition input when transfers are unavailable")
 
 
 def images(command):

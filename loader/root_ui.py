@@ -53,8 +53,14 @@ def include(files, work, offline=False, source=None):
         files[path] = member, data
 
 
+def library_links():
+    from qt_egl import LIBRARIES
+    return {winit.WINDOW: Path(winit.MEMBER),
+            **{path: qt.pond.library_member(path) for path in (qt.pond.CORE, *LIBRARIES)}}
+
+
 def manifest(out, linux, images, plugins, files):
-    aliases = ALIASES | {winit.WINDOW: Path(winit.MEMBER)}
+    aliases = ALIASES | library_links()
     paths = {p.name: p for p in [*ELFS, *plugins]}
     require(len(paths) == len(ELFS) + len(plugins), "ambiguous desktop object")
     sources = {paths[e.name]: e.data for e in images}
@@ -106,7 +112,7 @@ def session_files(files):
                  "run/fonts/fonts.conf": files[Path("etc/fonts/fonts.conf")]}
     for name, data in files.items():
         if name.is_relative_to("etc/xdg/quickshell"):
-            require(name.suffix in (".qml", ".js") or name in (
+            require(name.suffix in (".qml", ".js") or name in (Path("etc/xdg/quickshell/LICENSE"),
                 Path("etc/xdg/quickshell/wallpaper/daylight/sky.frag.qsb"),
                 Path("etc/xdg/quickshell/wallpaper/desktop/dither.frag.qsb")), "unexpected session configuration file")
             resources["run/" + str(name.relative_to("etc"))] = data

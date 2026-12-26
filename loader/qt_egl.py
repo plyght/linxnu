@@ -67,7 +67,7 @@ MODULES = ELFS | CONTROLS
 
 def controls(work, offline):
     expected = CONTROLS | QMLDIRS
-    sources = {path: str(path) + (".12.1" if path in LIBRARIES else "") for path in expected}
+    sources = {path: str(qt.pond.library_member(path) if path in LIBRARIES else path) for path in expected}
     package = assets.package(work, qt.pond.PACKAGE, offline)
     data = members(package, list(sources.values()))
     return {path: checked(data[src], expected[path], src) for path, src in sources.items()}

@@ -11,6 +11,7 @@ from pathlib import Path
 from desktop_packages import matching_profile
 from elf import require
 from installed import reader
+from launch import MetalUnavailable, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
 from storage import partition_id, snapshot
 
@@ -19,10 +20,13 @@ RELEASED = b"PASS selected child read-only, claim released\n"
 TARGETS = ("bash", "niri", "quickshell", "foot")
 
 
+def unprivileged():
+    return os.getuid() == os.geteuid() != 0 and os.getgid() == os.getegid()
+
+
 @contextlib.contextmanager
 def selected(uid):
-    require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0 and os.getgid() == os.getegid(),
-            "Expected an unprivileged macOS process")
+    require(sys.platform == "darwin" and unprivileged(), "Expected an unprivileged macOS process")
     selection = snapshot(uid)
     selection_bytes(selection)
     require(selection[0] == uid and snapshot(uid) == selection, "Partition metadata changed")
@@ -132,7 +136,6 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
 
 
 def desktop(uid, args):
-    from launch import mounted_workstation, run_window
     report = {}
     with selected(uid) as (fd, selection), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
@@ -180,18 +183,26 @@ def main():
     parser.add_argument("--foot", action="store_true")
     parser.add_argument("--app-egl", action="store_true")
     parser.add_argument("--qt-egl", action="store_true")
+    parser.add_argument("--metal-buffers", action="store_true",
+                        help="Require Metal transfers for Quickshell and installed GLES apps before opening the partition")
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     parser.add_argument("--user", help="Check or use the specified regular Linux account and its read-only home")
     args = parser.parse_args()
-    if (not args.desktop and (args.window or args.app_egl)) or (
+    if (not args.desktop and (args.window or args.app_egl or args.metal_buffers)) or (
             args.inspect and (args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
-        parser.error("Use --window and --app-egl with --desktop. Use account, panel and terminal options to check or start a desktop.")
+        parser.error("Use --window, --app-egl and --metal-buffers with --desktop. "
+                     "Use account, panel and terminal options to check or start a desktop.")
     if args.user is not None and (args.user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", args.user)):
         parser.error("Expected a non-root Linux username")
+    if args.metal_buffers:
+        if not unprivileged():
+            parser.error("Metal preflight requires an unprivileged process.")
+        args.qt_egl = args.app_egl = True
     try:
-        uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
-        result = inspect(uid) if args.inspect else desktop(uid, args)
-    except DesktopMismatch as reason:
+        with metal_buffers(args.metal_buffers):
+            uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
+            result = inspect(uid) if args.inspect else desktop(uid, args)
+    except (DesktopMismatch, MetalUnavailable) as reason:
         print(reason, file=sys.stderr)
         return 1
     except PermissionError:

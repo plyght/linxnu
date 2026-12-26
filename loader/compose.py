@@ -219,10 +219,11 @@ def root_files(profile, source, offline=False):
 
 def split_libraries(files):
     import assets
-    import winit
     from desktop_packages import ALIASES
+    from root_ui import library_links
     result = files.copy()
-    for path, target in (ALIASES | {winit.WINDOW: Path(winit.MEMBER)}).items():
+    plugins = {path: member for path, member in library_links().items() if path in files}
+    for path, target in (ALIASES | plugins).items():
         require(target not in result and path.parent == target.parent, "conflicting desktop library")
         original, data = files[path]
         require(original.isfile() and data, "missing desktop library")

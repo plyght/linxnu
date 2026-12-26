@@ -12,8 +12,10 @@ check-pacing: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/pacing.c -o build/test-pacing
 	./build/test-pacing
 
-.PHONY: check-client-exec check-desktop-imports check-inline-programs
-check: check-client-exec check-desktop-imports check-inline-programs
+.PHONY: check-client-exec check-desktop-imports check-inline-programs check-usr-files
+check: check-client-exec check-desktop-imports check-inline-programs check-usr-files
+check-usr-files:
+	python3 -ISB tests/usr_files.py
 check-inline-programs:
 	python3 -B tests/inline_programs.py
 check-desktop-imports:

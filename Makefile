@@ -765,6 +765,9 @@ arm-niri-root: build/ref-root.o build/arch-index.json build/desktop-index.json a
 .PHONY: desktop-images desktop-root-files mac-desktop-root arm-desktop-root mac-winit-root arm-winit-root
 desktop-images: arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop $(POND_FILES) --images
+ifneq ($(strip $(POND_SOURCE)),)
+	python3 -ISB tests/aurora_install.py "$$POND_SOURCE"
+endif
 desktop-root-files: build/arch-index.json build/desktop-index.json arch-packages desktop-packages
 	python3 -B loader/compose.py --desktop $(POND_FILES) --materialize
 mac-desktop-root: desktop-root-files mac-inspect

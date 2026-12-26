@@ -1,4 +1,22 @@
-This optional macOS check only compares metadata. Supply one known Linux GPT
+When you are already running ARM64 Linux, you can check the installation
+locally from this repository with `python3 -ISB loader/aurora.py`. Use your
+regular account. No build or network connection is needed. The check reads
+the kernel's mount list and looks up 190 known files under `/usr`, including
+Bash, Niri, Quickshell, Qt for the Pond panel, fonts and keyboard data.
+It never opens a disk device, starts those programs or changes a package.
+It reports only the storage category, counts, build names and a short list
+of known package paths. Device names and account details stay out of the report.
+
+Exit status 0 means all 190 files matched one build and Linux reported a
+recognized layout. Status 1 indicates mismatches, unreadable files or an
+unconfirmed layout. Status 2 means the check could not run. A mapped
+root, including encrypted storage, can have matching files while remaining
+inaccessible to the Mac reader. Keep the installation as it is if a check
+fails. This comparison cannot prove a clean shutdown, inspect filesystem
+metadata, verify every app or confirm access from macOS. Files could also
+change before launch. The Mac repeats its own checks on the selected volume.
+
+The optional macOS preflight only compares metadata. Supply one known Linux GPT
 `PARTUUID` as a canonical UUID on standard input to
 `python3 tools/storage.py --preflight`. Keep it local. A filesystem UUID,
 volume label or BSD device name cannot substitute for the partition UUID.
@@ -104,6 +122,16 @@ of the 117 desktop files present on the image matched. The other 24 were
 absent, including Niri and Quickshell. This image alone cannot start the
 desktop.
 
+A separate desktop run used a generated, compressed Btrfs image with
+the installer’s two 262.3 libraries, a block group tree and sibling
+`root` and `home` subvolumes. The Linux reference build ran under
+QEMU user mode with software rendering. All 77 prepared commands matched.
+Niri and Quickshell used the in-memory settings, Pond opened its calendar
+and a Wayland app, and Bash read the regular user's existing home document.
+The complete image digest matched after shutdown. This exercise covers the
+read-only session. It does not measure Mac GPU performance or physical SSD
+access.
+
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262`, start from the verified
 installer's regular `root.img` file. After preparing `build/root.s` on macOS,
 run `make mac-inspect` and then
@@ -116,7 +144,8 @@ those two files in `build/aurora-262/`. Each build directory needs these
 inputs. A different version stops the import.
 
 The graphical file check accepts a library link only if its basename matches
-the versioned file from the package in the same directory. It also recognizes
+the versioned file from the package in the same directory. This includes
+the nine Qt 6.12.1 libraries used by the Pond panel. It also recognizes
 the Arch keyboard data link from `/usr/share/X11/xkb` to
 `/usr/share/xkeyboard-config-2`. The verifier opens the expected destination
 with further links and mount crossings disabled and checks the file contents.
@@ -148,8 +177,15 @@ fullscreen by default. `--window` and `--foot` select a window and the installed
 Foot terminal. `--qt-egl` selects the GLES panel build for either the check or
 the session. `--pond-sidebar` selects that build with the Pond sidebar.
 `--app-egl` selects the GLES command build at launch. Both GLES
-builds require their separate targets. Programs run as part of the host user
-session. Only use software and files you trust.
+builds require their separate targets.
+
+For the optional Metal path, also build `make mac-metal-buffers POND_SOURCE=build/pond`.
+Add `--metal-buffers` to `--desktop` to select both GLES builds and require
+Metal transfers. Before reading the partition ID, the launcher verifies
+the local signatures and checks Metal support in Niri, Quickshell and the
+graphics command runner. A failed check stops the launch. The partition
+stays read-only and the same installed file checks apply. Programs run as
+part of the host user session. Only use software and files you trust.
 
 The two graphical clients see a private, read-only copy of the project's
 Niri, Quickshell and font settings in Linux RAM. Bash still sees the installed

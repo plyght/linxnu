@@ -12,6 +12,8 @@ REVISION = "259c8bdf6525ef02fb39860ad6ade832765e3aad"
 PACKAGE = "extra/qt6-declarative-6.12.1-1-aarch64.pkg.tar.xz"
 PLUGIN = Path("usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so")
 CORE = Path("usr/lib/libQt6QmlCore.so.6")
+CORE_INDEX = PLUGIN.parent / "qmldir"
+CORE_DIGEST = "00cc2a013380a0b98a2e218fa495dc12bf4d2be13c2788acf98fedd6b76c22e7"
 ELFS = {
     PLUGIN: "baed27d84e648a46f23d94041d92dbf7fccddc3868ec6d8f4622ad5aa84f1b1f",
     CORE: "44f397b3eeebc80414ebaf227b297fce402726bf369aa62a2cc66b166061f6d5",
@@ -301,10 +303,13 @@ def components(root):
         data = regular(path, *spec)
         if src.startswith(("shell/notifications/", "shell/minimap/")):
             data = data.replace(b'import ".." as Shell', b'import qs as Shell')
-        target = "usr/share/licenses/pond-interface/LICENSE" if src == "LICENSE" else (
-            "etc/xdg/quickshell/" + src.removeprefix("shell/"))
+        target = "etc/xdg/quickshell/" + src.removeprefix("shell/")
         files[target] = adapters[src](data) if src in adapters else data
     return files
+
+
+def library_member(path):
+    return path.with_name(path.name + ".12.1")
 
 
 def resources(work, root, offline):
@@ -327,10 +332,10 @@ def resources(work, root, offline):
                                                           7759, "d34c5631323c9793b5b3f1ed2a6de241b7ed52909fea472856d986168356f0b0")
     files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),
                                                            2609, "bf01e96840ae8d67c39b9f3c892ab91b38dbe31e4a3e2b0c6c30c3c0b6aea564")
-    module = str(PLUGIN.parent / "qmldir")
-    source = str(CORE) + ".12.1"
+    module = str(CORE_INDEX)
+    source = str(library_member(CORE))
     qt = members(assets.package(work, PACKAGE, offline), [module, str(PLUGIN), source])
-    files[module] = checked(qt[module], "00cc2a013380a0b98a2e218fa495dc12bf4d2be13c2788acf98fedd6b76c22e7", module)
+    files[module] = checked(qt[module], CORE_DIGEST, module)
     files[str(PLUGIN)] = checked(qt[str(PLUGIN)], ELFS[PLUGIN], str(PLUGIN))
     files[str(CORE)] = checked(qt[source], ELFS[CORE], source)
     return files
