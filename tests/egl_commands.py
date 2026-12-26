@@ -103,16 +103,25 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, foo
             require(app["title"] == "simple-egl" and app["workspace_id"] == original["workspace_id"],
                     "Unexpected OpenGL ES client")
             x, y = WIDTH - 80, HEIGHT - 80
+            stream = captures(frames, niri, fresh=True, latest=True)
             send_input(session.seat, ((3, x, y),))
             widths = set()
-            for _ in range(48):
+            triangles = backgrounds = pointers = 0
+            deadline = time.monotonic() + 45
+            for _ in range(120):
                 frame = next(stream)
                 width = triangle(frame)
-                if width is not None and frame.count(background) >= 180000 and pointer(frame, x, y):
+                beside = frame.count(background) >= 180000
+                cursor = pointer(frame, x, y)
+                triangles += width is not None
+                backgrounds += beside
+                pointers += cursor
+                if width is not None and beside and cursor:
                     widths.add(width)
-                if len(widths) >= 2:
+                if len(widths) >= 2 or time.monotonic() >= deadline:
                     break
-            require(len(widths) >= 2, "Missing animated OpenGL ES triangle or pointer beside Bash")
+            require(len(widths) >= 2, f"Expected an animated OpenGL ES triangle beside Bash, "
+                    f"triangles={triangles}, backgrounds={backgrounds}, pointers={pointers}, widths={sorted(widths)}")
             require(session.request("Layers") == {"Layers": [LAYER]}, "Pond disappeared during launch")
             with stopped(qs) if queued else contextlib.nullcontext():
                 session.request({"Action": {"CloseWindow": {"id": app["id"]}}})

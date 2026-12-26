@@ -514,6 +514,19 @@ static int input_event(struct session *s) {
     return 1;
 }
 
+static int pending_keys(struct session *s) {
+    struct pollfd source = {s->output->events, POLLIN, 0};
+    for (unsigned i = 0; i < KEY_BURST_BYTES / 24; ++i) {
+        if (!input_event(s)) return 0;
+        if (s->input_rounds || s->closing || !memchr(s->down, 1, sizeof s->down)) return 1;
+        int ready;
+        do ready = poll(&source, 1, 0); while (ready < 0 && errno == EINTR);
+        if (!ready) return 1;
+        if (ready < 0 || !(source.revents & POLLIN) || (source.revents & (POLLERR | POLLNVAL))) return 0;
+    }
+    return 1;
+}
+
 static int wait_ready(struct session *s) {
     if (s->input_rounds || !s->mapped || (!s->focused && !s->pointer) || s->closing || s->output->events < 0) return 1;
     struct pollfd fds[] = {{s->socket,POLLIN,0},{s->output->events,POLLIN,0}};
@@ -521,7 +534,7 @@ static int wait_ready(struct session *s) {
         int n = poll(fds,2,-1);
         if (n < 0 && errno == EINTR) continue;
         if (n < 1 || fds[1].revents & (POLLERR|POLLNVAL)) return 0;
-        if ((fds[1].revents & POLLIN) && !input_event(s)) return 0;
+        if ((fds[1].revents & POLLIN) && !pending_keys(s)) return 0;
         if (fds[0].revents || s->input_rounds || s->closing) return 1;
         if (fds[1].revents & POLLHUP) return 0;
     }

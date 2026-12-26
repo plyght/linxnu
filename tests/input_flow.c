@@ -26,6 +26,29 @@ static void press(uint32_t ms, uint16_t code, int pressed) {
     assert(recv(client, packet, 1, MSG_DONTWAIT) == -1 && (errno == EWOULDBLOCK || errno == EAGAIN));
 }
 
+static void release_before_draw(void) {
+    struct lx_key_event event = {1, 0, LX_KEY, 39, 1};
+    uint32_t packet[12];
+    char frame;
+    assert(send(client, "x", 1, 0) == 1);
+    assert(send(keys, &event, sizeof event, 0) == sizeof event);
+    event.value = 0;
+    assert(send(keys, &event, sizeof event, 0) == sizeof event);
+    assert(wait_ready(&seat) && !seat.down[event.code]);
+    assert(recv(client, packet, sizeof packet, MSG_WAITALL) == sizeof packet);
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(packet[6*i] == seat.keyboard && packet[6*i+1] == ((24u << 16) | 3));
+        assert(packet[6*i+4] == event.code && packet[6*i+5] == 1-i);
+    }
+    event.value = 1;
+    assert(send(keys, &event, sizeof event, 0) == sizeof event);
+    assert(wait_ready(&seat) && seat.down[event.code]);
+    assert(recv(client, packet, 24, MSG_WAITALL) == 24 && packet[5] == 1);
+    assert(recv(seat.socket, &frame, 1, 0) == 1 && frame == 'x');
+    press(1000, event.code, 0);
+    puts("PASS queued key releases reach the compositor before concurrent redraws without delaying held keys");
+}
+
 #ifdef LINXNU_WINIT
 static void acknowledge(void) {
     uint32_t serial = seat.input_ping, stale = serial - 1;
@@ -66,6 +89,7 @@ int main(void) {
     seat.wm = 5;
     seat.focused = seat.mapped = 1;
     assert(create(&seat, seat.keyboard, KEYBOARD, 1) && create(&seat, seat.wm, WM, 1));
+    release_before_draw();
     for (unsigned i = 0; i < 1000; ++i) {
         press(i * 80, LX_LSHIFT, 1);
         press(i * 80 + 5, 30, 1);
