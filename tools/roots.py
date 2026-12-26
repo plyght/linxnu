@@ -149,6 +149,7 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
 
 def inline_program(path, data):
     return bool(data and len(data) < LEAF and (data.startswith(b"\x7fELF") or
+                (path.parent == PurePosixPath("usr/share/weston") and data.startswith(b"\x89PNG\r\n\x1a\n")) or
                 (path.parent == PurePosixPath("usr/bin") and data.startswith(b"#!"))))
 
 

@@ -220,7 +220,7 @@ class Elf:
         strings = self.data[start:start + strsize]
         runpath, = tags.get(29, [None])
         self.runpath = self.string(strings, runpath).split(":") if runpath is not None else []
-        require(all(item in ("$ORIGIN", "$ORIGIN/../lib", "/usr/lib/libproxy")
+        require(all(item in ("$ORIGIN", "$ORIGIN/../lib", "/usr/lib", "/usr/lib/libproxy")
                     or qt_runpath(self.name, item)
                     for item in self.runpath), "unsupported library search directory")
         self.needed = [self.string(strings, n) for n in tags.get(1, [])]
@@ -242,8 +242,8 @@ def dependency(elf, parent, name, catalog):
         elif qt_runpath(elf.name, directory):
             require(QT_PLUGINS.get(elf.name) == parent, "unsupported Qt plugin origin")
             locations.append(Path("usr/lib"))
-        elif directory == "/usr/lib/libproxy":
-            locations.append(Path("usr/lib/libproxy"))
+        elif directory in ("/usr/lib", "/usr/lib/libproxy"):
+            locations.append(Path(directory[1:]))
         else:
             raise ValueError("unsupported runpath")
     locations.append(Path("usr/lib"))

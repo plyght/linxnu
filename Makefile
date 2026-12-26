@@ -674,8 +674,10 @@ mac-notifications: mac-workstation
 	python3 -B tests/notifications.py build/desktop-roots/ext4.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon build/gdbus
 arm-wayland-commands: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/wayland_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/image_viewer.py build/desktop-roots/btrfs-split.img $(WINIT_RUN) build/root-winit build/ref-desktop-root build/dbus-daemon
 mac-wayland-commands: mac-workstation
 	python3 -B tests/wayland_commands.py build/desktop-roots/btrfs-16.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
+	python3 -B tests/image_viewer.py build/desktop-roots/btrfs-split.img build/root-winit build/desktop-root build/dbus-daemon
 arm-foot: arm-workstation
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/foot.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-root build/dbus-daemon
 mac-foot: mac-workstation

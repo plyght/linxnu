@@ -88,6 +88,7 @@ DENIED = {
     "wayland-info": ("bin/wayland-info",),
     "weston-simple-shm": ("bin/weston-simple-shm",),
     "weston-simple-egl": ("bin/weston-simple-egl", "lib/libGLESv2.so.2"),
+    "weston-image": ("bin/weston-image", "lib/libjpeg.so.8", "lib/libwebp.so.7", "share/weston/icon_window.png"),
     "foot": ("bin/foot", "lib/libfcft.so.4", "lib/libutf8proc.so.3"),
     "mg": ("bin/mg", "lib/libbsd.so.0", "lib/libmd.so.0"),
     "ls": ("lib/libcap.so.2",),
@@ -140,14 +141,14 @@ def script_leaf(image, data):
     return matches[0]
 
 
-def change_script(path, data):
-    require(len(data) > 64 and data.startswith(b"#!"), "Expected the installed script")
+def change_small_file(path, data):
+    require(len(data) > 64 and data.startswith((b"#!", b"\x89PNG")), "Expected an installed script or window icon")
     index = min(len(data) - 1, 1023)
     with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
         if image[1080:1082] == b"\x53\xef":
             offset = image.find(data)
             require(offset >= 0 and not offset % 4096 and image.find(data, offset + 1) < 0,
-                    "Expected one installed ext4 script")
+                    "Expected one installed ext4 file")
             image[offset + index] ^= 1
             return
         start, pos = script_leaf(image, data)
@@ -156,8 +157,10 @@ def change_script(path, data):
         image[start:start + 16384] = changed(leaf, pos, leaf[pos] ^ 1, 1)
 
 
-def check_script_copy(path, data):
-    files = {Path("usr/bin/bashbug"): (None, data)}
+def check_script_copy(path, clients):
+    files = {p: (None, body) for p, body in clients.items()
+             if p.parent == Path("usr/bin") and body.startswith(b"#!")}
+    data = files[Path("usr/bin/bashbug")][1]
     with path.open("r+b") as f, mmap.mmap(f.fileno(), 0) as image:
         start, pos = script_leaf(image, data)
         leaf = image[start:start + 16384]
@@ -169,7 +172,7 @@ def check_script_copy(path, data):
         for base in (start, 16384):
             for i in range(pos - pos % BLOCK, pos + len(data), BLOCK):
                 require(image[base + i:base + i + BLOCK] in dictionary, "Script leaked into literal blocks")
-        change_script(path, data)
+        change_small_file(path, data)
         require(image[16384:32768] == stale and image[start + pos + 1023] == data[1023] ^ 1,
                 "Changed the wrong Btrfs script copy")
         image[16384:32768] = bytes(16384)
@@ -199,9 +202,9 @@ def test(command):
                     shutil.copyfile(image, disk)
                     data = clients.get(Path("usr", name))
                     if program == "bashbug" and kind == "btrfs-16":
-                        check_script_copy(disk, data)
-                    elif name == "bin/" + program and data and data.startswith(b"#!"):
-                        change_script(disk, data)
+                        check_script_copy(disk, clients)
+                    elif data and data.startswith((b"#!", b"\x89PNG")):
+                        change_small_file(disk, data)
                     else:
                         change(disk, name, data)
                     session(command, cwd, disk, script, b"ready\n", 126, size)

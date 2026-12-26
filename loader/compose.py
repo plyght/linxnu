@@ -6,6 +6,7 @@ from pathlib import Path
 
 import egl_client
 from catalog import ROOT, ELFS, PROGRAMS, FILESYSTEM, PACKAGES, SHELL, PYTHON
+from clients import DECORATIONS
 from elf import MAX_IMAGES, NAME, PYTHON_EXTENSIONS, closure, file_digests, load, require
 from fetch import CACHE, checked, members
 from plan import INDEX_PATH, INDEX, distro, emit
@@ -201,7 +202,14 @@ def root_files(profile, source, offline=False):
         for name in BUS_CLIENTS:
             include_elf(files, Path("usr/bin", name), executable(name).data)
         for path, data in applications(offline=offline).items():
-            include_elf(files, path, data)
+            if path in DECORATIONS:
+                require(path not in files, "duplicate window decoration")
+                member = tarfile.TarInfo(path.as_posix())
+                member.mode = 0o644
+                member.size = len(data)
+                files[path] = member, data
+            else:
+                include_elf(files, path, data)
     return files
 
 
@@ -303,11 +311,17 @@ def program_record(graph, ids):
             *([0] * (MAX_IMAGES - len(layout))), initial]
 
 
+def client_resources(programs, objects):
+    return [(i, path, size, bytes.fromhex(digest)) for i, record in enumerate(programs)
+            if objects[record[4]].elf.name == "weston-image" for path, (size, digest) in DECORATIONS.items()]
+
+
 def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False, scripts=()):
     require(len(files) == len(objects) and 0 < len(programs) <= MAX_IMAGES, "invalid program table")
-    modules = list(modules)
-    modules.extend((MAX_IMAGES, p, data) for p, data in scripts)
-    require(len(modules) <= MAX_IMAGES, "too many extra source files")
+    extras = [(i, p, len(data), file_digests(data)) for i, p, data in modules]
+    extras.extend((MAX_IMAGES, p, len(data), file_digests(data)) for p, data in scripts)
+    extras.extend(client_resources(programs, objects))
+    require(len(extras) <= MAX_IMAGES, "too many extra source files")
     mask, slots = egl_client.programs(objects, programs)
     with path.open("w") as target:
         loader = objects[1]
@@ -332,17 +346,18 @@ def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=Fal
             print(f'.quad {len(hashes)},{len(obj.elf.data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
             hashes.extend(file_digests(obj.elf.data))
             verified += len(obj.elf.data)
-        print(".globl _bundle_extra_count\n_bundle_extra_count:\n.quad", len(modules), file=target)
+        print(".globl _bundle_extra_count\n_bundle_extra_count:\n.quad", len(extras), file=target)
         print(".globl _bundle_extras\n_bundle_extras:", file=target)
-        for ordinal, p, data in modules:
+        for ordinal, p, size, digests in extras:
             name = "/" + p.as_posix()
             require(len(name) < 80 and all(NAME.fullmatch(part.lstrip("_")) and
                                           not part.startswith(".") for part in p.parts),
                     "invalid module path")
             print(".quad", ordinal, file=target)
-            print(f'.quad {len(hashes)},{len(data)}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
-            hashes.extend(file_digests(data))
-            verified += len(data)
+            require(size > 0 and len(digests) == 32 * ((size + 65535) // 65536), "wrong file digest count")
+            print(f'.quad {len(hashes)},{size}\n.asciz "{name}"\n.space {79 - len(name)}', file=target)
+            hashes.extend(digests)
+            verified += size
         print(".globl _bundle_hashes\n_bundle_hashes:", file=target)
         for offset in range(0, len(hashes), 32):
             print(".byte " + ",".join(map(str, hashes[offset:offset + 32])), file=target)

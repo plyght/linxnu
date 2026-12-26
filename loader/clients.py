@@ -5,6 +5,18 @@ from desktop_packages import CACHE, download, regular, retrieve
 from elf import require
 from fetch import KEYRING, checked, members, verify
 
+WESTON = ("extra/weston-16.0.93-1-aarch64.pkg.tar.xz", 1402184,
+          "dc497e42916d14ab215643d15ae7399f51bb447df4d74cd478b5f8afda84c32a",
+          "1bbcf7321d5a7606bcb50bd9a258c61f7430012477870538bc6ee00b35af6755")
+WEBP = ("extra/libwebp-1.6.0-2-aarch64.pkg.tar.xz", 239984,
+        "0fb38b71173ed214640ab0b6d5ad22d85f884f4d368ca9fef927b51ee43d0f9e",
+        "89646365f6805ec69f76d7b1e395feff1f044217480bd17798222d54ba44aab9")
+DECORATIONS = {
+    Path("usr/share/weston/icon_window.png"): (86, "46bcd847fce7a6406124f0c29229f0239a2bf4d888811dc530c17ae9ff9067c2"),
+    Path("usr/share/weston/sign_close.png"): (104, "05206a51018b3f89674f6d5598cc1620fa1384907f4aeae2abee7160f77e56ca"),
+    Path("usr/share/weston/sign_maximize.png"): (85, "f70b74441e31b02582c7a410594b4ee2d30fadbe4d2a5aebbcc2c5a7c801543a"),
+    Path("usr/share/weston/sign_minimize.png"): (79, "5799be3d8b3db21f241f93215d017e8cba962af32c93ecf2b1c77113353e0027"),
+}
 CLIENTS = {
     "mg": ("extra/mg-20260719-1-aarch64.pkg.tar.xz", 108172,
            "2811856ee43f54dec228265e82271506a6ab54a9588fb8c3713f8eb0315186cf",
@@ -14,20 +26,21 @@ CLIENTS = {
                      "a68b948c4e049c724da6054ff875d5f91ba58e583c8f6c64ec68abec41b2cc63",
                      "f6d8ed1a65a235df97d209e5f40928fd543e0d25c94fcb45f2af1030961dc7ba",
                      "f7333a477aee017b249bceae15c93f1358c9aa93d3e87d371c88aae4daa3ff1c"),
-    "weston-simple-shm": ("extra/weston-16.0.93-1-aarch64.pkg.tar.xz", 1402184,
-                          "dc497e42916d14ab215643d15ae7399f51bb447df4d74cd478b5f8afda84c32a",
-                          "1bbcf7321d5a7606bcb50bd9a258c61f7430012477870538bc6ee00b35af6755",
-                          "eaa04c4e2e0a97e896d95e94492f9680d54b35e34a2e7d647949e04847269b30"),
-    "weston-simple-egl": ("extra/weston-16.0.93-1-aarch64.pkg.tar.xz", 1402184,
-                          "dc497e42916d14ab215643d15ae7399f51bb447df4d74cd478b5f8afda84c32a",
-                          "1bbcf7321d5a7606bcb50bd9a258c61f7430012477870538bc6ee00b35af6755",
-                          "53608623adc78c86f588394660d21fa4ffe70b3fccdd597d5bcc5073aa107121"),
+    "weston-simple-shm": (*WESTON, "eaa04c4e2e0a97e896d95e94492f9680d54b35e34a2e7d647949e04847269b30"),
+    "weston-simple-egl": (*WESTON, "53608623adc78c86f588394660d21fa4ffe70b3fccdd597d5bcc5073aa107121"),
+    "weston-image": (*WESTON, "5a3dcc03dabd7ed4c1863823d462b317f63ad55e7ee1e20bbce2630500e6d3ae"),
     "foot": ("extra/foot-1.29.0-2-aarch64.pkg.tar.xz", 317784,
              "0d442adfec220bb95c30a6d340e9b521dcacb756d3b05bc73d856997360ece6b",
              "2b12188d09b2049e1ca5c4be6ef616393fbc3ef74a21202c12e82ab6d6c21d3d",
              "ee927a89ce928a1c8445db4febbf91c056e8dd340617afe5752071eff661bf3b"),
 }
 LIBRARIES = {
+    "libjpeg.so.8": ("libjpeg.so.8.3.2", "extra/libjpeg-turbo-3.2.1-1-aarch64.pkg.tar.xz", 504328,
+                     "ad4440b30743a353b3fcac655259dae74a956d9ba97da6d02f7c78bbf6a7cf18",
+                     "36ccba866f3bca68e5dca5bd559a87f6af2638ea01b6eeec65a84e33e7b98cee",
+                     "2d500d82dd923ed8c91ab6029aa7b733f7bcda7e46160f7e53fd19e16dbbefab"),
+    "libwebp.so.7": ("libwebp.so.7.2.0", *WEBP, "23aaebf9dc3199bf1a91334b76178facd5f8219e144ecb8bb1a2685b35236479"),
+    "libsharpyuv.so.0": ("libsharpyuv.so.0.1.2", *WEBP, "ac50dbb03bd066cf669e0c5db14dbe61d5634c8491abb1ee877a0f9784995eec"),
     "libcap.so.2": ("libcap.so.2.78", "core/libcap-2.78-1-aarch64.pkg.tar.xz", 715424,
                     "828383fe196cb3bbd4ea0a7cb4385e8184ea8b281b8833eee613837eda507643",
                     "cb1f9b73122fd8b4d454709743fecec29944497d5947b670a30b956b9fc6bbfb",
@@ -70,6 +83,8 @@ def applications(offline=False):
             archive = archives.setdefault((package, size, digest, sig), {})
             require(member not in archive, "duplicate application member")
             archive[member] = path, binary
+        for path, (_, digest) in DECORATIONS.items():
+            archives[WESTON][str(path)] = path, digest
         for (package, size, digest, sig), archive in archives.items():
             data = regular(download(work, package, size, digest, offline), size, digest)
             signed = regular(download(work, package + ".sig", 566, sig, offline), 566, sig)
@@ -77,4 +92,5 @@ def applications(offline=False):
             contents = members(data, list(archive))
             for member, (path, binary) in archive.items():
                 files[path] = checked(contents[member], binary, member)
+    require(all(len(files[path]) == size for path, (size, _) in DECORATIONS.items()), "wrong window icon size")
     return files

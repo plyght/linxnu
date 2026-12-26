@@ -7,8 +7,8 @@ import tempfile
 from pathlib import Path
 
 from catalog import ELFS
-from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, generate, program_record, python_files,
-                     python_sources, write_bundle)
+from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, client_resources, generate,
+                     program_record, python_files, python_sources, write_bundle)
 from egl_client import check_programs, needs_egl
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, mapped_size, require, resolve
 from fetch import checked
@@ -225,7 +225,8 @@ class Files:
                 if graph:
                     include(graph)
                 else:
-                    require(len(self.scripts) + len(self.measured_modules(bundle.modules)) <= MAX_IMAGES,
+                    require(len(self.scripts) + len(self.measured_modules(bundle.modules)) +
+                            len(client_resources(bundle.programs, bundle.objects)) <= MAX_IMAGES,
                             "too many extra source files")
                 names.append(name)
             except ReaderError:
@@ -300,7 +301,9 @@ class Bundle:
         modules = self.modules
         if graph[0].name == "python3.14" and (self.desktop or record[-1] < record[0]):
             modules = python_sources(len(self.programs), graph, files.extension_files)
-        require(len(files.measured_modules(modules)) + len(files.scripts) <= MAX_IMAGES, "too many extra source files")
+        require(len(files.measured_modules(modules)) + len(files.scripts) +
+                len(client_resources(self.programs + [record], self.objects + pending)) <= MAX_IMAGES,
+                "too many extra source files")
         if self.desktop and needs_egl(graph):
             check_programs(self.objects + pending, self.programs + [record])
             self.egl = True
