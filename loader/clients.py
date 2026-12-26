@@ -28,6 +28,10 @@ CLIENTS = {
              "ee927a89ce928a1c8445db4febbf91c056e8dd340617afe5752071eff661bf3b"),
 }
 LIBRARIES = {
+    "libcap.so.2": ("libcap.so.2.78", "core/libcap-2.78-1-aarch64.pkg.tar.xz", 715424,
+                    "828383fe196cb3bbd4ea0a7cb4385e8184ea8b281b8833eee613837eda507643",
+                    "cb1f9b73122fd8b4d454709743fecec29944497d5947b670a30b956b9fc6bbfb",
+                    "9434c93fbe8cd6d2b5de796b3faf5da030c0e2918be299f96409493424576853"),
     "libbsd.so.0": ("libbsd.so.0.12.2", "extra/libbsd-0.12.2-2-aarch64.pkg.tar.xz", 164028,
                     "3d47f2e64ab9c2dfbdc5791ad7db237ed3c9708ad80718c26f4b850cf2b69238",
                     "d8c7a9b873c5de41fd7fc61c84ab40d41448ba0c8ef5eca68583d87fc7e09c29",

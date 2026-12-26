@@ -19,9 +19,12 @@ NAMES = {path.name: path for path in ELFS}
 FOLDER = Path("build/arch-roots")
 PROFILES = {"": (), "niri": ("niri",), "desktop": ("niri", "quickshell")}
 BUS_CLIENTS = ("dbus-send", "gdbus")
-UTILITIES = ("basename", "cut", "date", "dirname", "env", "false", "head", "id", "mkdir", "printf",
-             "pwd", "readlink", "seq", "sort", "stat", "tail", "tee", "touch", "tr", "true", "uname",
-             "uniq", "wc", "whoami")
+UTILITIES = ("base32", "base64", "basename", "chgrp", "chmod", "chown", "comm", "cut", "date", "dd", "df",
+             "dirname", "du", "env", "expand", "false", "fold", "groups", "head", "id", "join", "link",
+             "ln", "ls", "mkdir", "mktemp", "nl", "nproc", "numfmt", "od", "paste", "pathchk", "printenv",
+             "printf", "pwd", "readlink", "realpath", "rm", "rmdir", "seq", "sleep", "sort", "split",
+             "stat", "tac", "tail", "tee", "touch", "tr", "true", "truncate", "uname", "unexpand", "uniq",
+             "unlink", "wc", "whoami")
 
 
 def python_files():

@@ -539,18 +539,21 @@ static int run_processes(int channel) {
     if (read_owner()) return 125;
 #endif
 #ifdef BUNDLE
+    unsigned char *initial[MAX_IMAGES] = {0};
     for (size_t i = 0; i < sizeof egl_slots / sizeof egl_slots[0]; ++i) egl_slots[i] = reject_graphics;
 #endif
 #if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS) && defined(__APPLE__)
     pid_t initial_pid = getpid();
 #endif
+#ifndef BUNDLE
     size_t bytes = (word)ash_data_end - (word)ash_data;
     unsigned char *original = malloc(bytes);
     if (!original) return 125;
     memcpy(original, ash_data, bytes);
+#endif
     for (;;) {
 #ifdef BUNDLE
-        if (!select_program(session_args()->program)) return 125;
+        if (!select_program(session_args()->program) || program_data(initial, 0)) return 125;
         if (bundle_egl[session_args()->program]) {
 #if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
 #ifdef __APPLE__
@@ -580,12 +583,17 @@ static int run_processes(int channel) {
 #endif
         if (distro_relro != 3) return 125;
         if (status != LONG_MIN) return (int)(status & 255);
+#ifdef BUNDLE
+        if (program_data(initial, 1)) return 125;
+#else
         if (mprotect(ash_data, bytes, PROT_READ | PROT_WRITE)) return 125;
         memcpy(ash_data, original, bytes);
+#endif
         memset(distro_context, 0, 16);
         distro_relro = 0;
         memory_reset();
-        memset(stack, 0, STACK);
+        if (mmap(stack, STACK, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) != stack)
+            return 125;
     }
 }
 #endif
@@ -983,7 +991,12 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[3], "--desktop-requests")) command_services |= SESSION_NIRI | SESSION_WAYLAND;
         argc -= 3;
     }
+#endif
 #ifdef LINXNU_SESSION_USER
+#ifdef LINXNU_PERSISTENCE
+    if (argc != 4 + DESKTOP_PEERS || strcmp(argv[1], "--root-service") ||
+        strcmp(argv[argc - 2], "--user") || strcmp(argv[argc - 1], "linxnu")) return 64;
+#endif
     if (argc == 4 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service") &&
         !strcmp(argv[argc - 2], "--user")) {
         if (!getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") ||
@@ -991,7 +1004,6 @@ int main(int argc, char **argv) {
             session_user(argv[argc - 1])) return 64;
         argc -= 2;
     }
-#endif
 #endif
     if (argc == 2 + DESKTOP_PEERS && !strcmp(argv[1], "--root-service")) {
         for (int i = 0; i < DESKTOP_PEERS; ++i) {

@@ -98,6 +98,26 @@ static int glibc_init(int argc, char **argv) {
 }
 
 #ifdef BUNDLE
+static int program_data(unsigned char *initial[MAX_IMAGES], int restore) {
+    for (word i = 0; i < active_count; ++i) {
+        const struct mapped_image *image = &images[i];
+        word index = active->objects[i];
+        size_t bytes = page_end(image->mem_end - image->data);
+        if (!bytes) continue;
+        void *data = (void *)image->data;
+        if (restore) {
+            if (!initial[index] || (image->spec->relro &&
+                mprotect(data, image->spec->relro, PROT_READ | PROT_WRITE))) return -1;
+            memcpy(data, initial[index], bytes);
+        } else if (!initial[index]) {
+            initial[index] = malloc(bytes);
+            if (!initial[index]) return -1;
+            memcpy(initial[index], data, bytes);
+        }
+    }
+    return 0;
+}
+
 static int active_range(word p, word n, int write_access) {
     if (p > (word)ash_data_end || p < (write_access ? (word)ash_data : (word)ash_text)) return 0;
     for (word i = 0; i < active_count; ++i) {

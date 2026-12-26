@@ -127,10 +127,11 @@ static long dispatch(struct packet *p, long nr, const long *a) {
     case 23: case 50: case 57: case 82: case 83:
         arg[0] = a[0];
         break;
-    case 44: case 80:
-        arg[0] = a[0];
+    case 43: case 44: case 80:
+        if (nr == 43) path = 0;
+        arg[0] = nr == 43 ? -100 : a[0];
         destination = a[1];
-        length = nr == 44 ? 120 : 128;
+        length = nr == 80 ? 128 : 120;
         break;
     case 25:
         arg[0] = a[0];

@@ -22,7 +22,7 @@ static inline int session_name(const char *name) {
     return *name && strchr(letters, *name) && strlen(name) <= SESSION_NAME &&
            strspn(name, "abcdefghijklmnopqrstuvwxyz_0123456789-") == strlen(name);
 }
-#if defined(LINXNU_NIRI_ROOT) && defined(LINXNU_DESKTOP_COMMANDS) && !defined(LINXNU_PERSISTENCE) && \
+#if defined(LINXNU_NIRI_ROOT) && (defined(LINXNU_DESKTOP_COMMANDS) || defined(LINXNU_PERSISTENCE)) && \
     !defined(LINXNU_MEDIA_READER) && !defined(LINXNU_ATTACHED_TEST) && !defined(LINXNU_DIRECT_TEST)
 #define LINXNU_SESSION_USER
 int session_user(const char *);

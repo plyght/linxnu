@@ -34,6 +34,62 @@ echo 'one:two:three' | tee /tmp/note | cut -d: -f2
 cat /tmp/note | head -n 1 | tail -n 1
 /usr/bin/true
 if /usr/bin/false; then exit 21; else echo "false $?"; fi
+work=$(mktemp -d)
+cd "$work"
+mkdir records
+printf 'one\ntwo\n' > records/note
+chmod 640 records/note
+chown "$(id -u):$(id -g)" records/note
+chgrp "$(id -g)" records/note
+if chown 65534 records/note 2>/dev/null; then exit 22; fi
+if chgrp 65534 records/note 2>/dev/null; then exit 23; fi
+link records/note hard
+ln -s records/note ref
+test "$(stat -c '%a:%h:%s' hard)" = 640:2:8
+test "$(realpath ref)" = "$work/records/note"
+test "$(du -b ref | cut -f1)" = 12
+ls -1
+dd if=ref of=copy status=none
+truncate -s 3 copy
+cat copy
+echo
+unlink hard
+rm -r records ref
+test ! -e records
+split -b 1 copy part
+test "$(cat part*)" = one
+test "$(tac copy)" = one
+test "$(nproc)" -gt 0
+test "$(printenv HOME)" = /root
+test "$(groups)" = root
+test "$(numfmt --to=iec 1024)" = 1.0K
+test "$(base64 copy | base64 -d | base32 | base32 -d)" = one
+test "$(od -An -tx1 copy | tr -d ' ')" = 6f6e65
+test "$(fold -w1 copy | nl | wc -l)" = 3
+test "$(paste -d: copy copy)" = one:one
+test "$(join copy copy)" = one
+test "$(comm -12 copy copy)" = one
+test "$(printf '\tone\n' | expand | unexpand | cut -f2)" = one
+pathchk copy
+sleep 0
+rm copy part*
+cd /tmp
+rmdir "$work"
+test ! -e "$work"
+test "$(stat -f -c %t /tmp)" = 858458f6
+test "$(stat -f -c %b /)" -gt 0
+test "$(df --output=target / | tail -n 1)" = /
+test "$(df --output=target /tmp | tail -n 1)" = /tmp
+test ! -e /proc/self/fd
+test ! -e /proc/self/root
+test ! -e /proc/self/maps
+if echo forbidden 2>/dev/null > /proc/self/mountinfo; then exit 24; fi
+while read -r id parent dev start target options dash type source flags; do
+    test "$start:$dash:$source" = "/:-:$dev"
+    case "$target" in /|/run|/tmp|/dev|/dev/shm) ;; *) exit 25;; esac
+    case "$flags" in ro|rw) ;; *) exit 26;; esac
+done < /proc/self/mountinfo
+stat -f -c %t /
 exit 17
 """
 EXPECTED = b"""child
@@ -54,6 +110,10 @@ HOME=/root
 two
 one:two:three
 false 1
+hard
+records
+ref
+one
 """
 
 
@@ -65,7 +125,8 @@ def inspect(reader, work, image, extra):
                 "Invalid executable inventory")
         graphs = files.programs(("bash", "cat", *UTILITIES, "bashbug"))
         require(set(files.scripts) == {Path("usr/bin/bashbug")}, "missing measured Bash script")
-        require(len(graphs) == 26 and len(files.paths) == 30, "incorrect installed program closure")
+        require(len(graphs) == len(UTILITIES) + 2 and len(files.paths) == len(graphs) + 5
+                and "libcap.so.2" in files.paths, "incorrect installed program closure")
         require(all(files.images[Path(name)].data == data for name, data in extra.items()),
                 "loaded programs differ from signed coreutils files")
         for names in (("cat",), ("bashbug",), ("bash", "bash"), ("bash", "../cat"), ("bash", "unavailable")):
@@ -101,8 +162,10 @@ def test(reader, command):
             path = Path("build/desktop-roots", kind + ".img")
             size = path.stat().st_size
             inspect(reader, work, path, extra)
-            session(command, work, path, SCRIPT, EXPECTED, 17, size)
-            print(f"PASS {kind} 26 installed commands, identity, metadata, temporary files and pipelines", flush=True)
+            magic = b"ef53\n" if kind == "ext4" else b"9123683e\n"
+            session(command, work, path, SCRIPT, EXPECTED + magic, 17, size)
+            print(f"PASS {kind} {len(UTILITIES) + 2} installed commands, ownership, links, volume usage and pipelines",
+                  flush=True)
             session(command, work, path, b"test ! -e /tmp/note && /usr/bin/lua -v\n", b"", 126, size)
             session(command, work, path, b"/usr/bin/bashbug --version\n", b"", 126, size)
             shutil.copyfile(path, disk)

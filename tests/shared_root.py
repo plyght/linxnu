@@ -3,9 +3,11 @@ import mmap
 import os
 import shutil
 import socket
+import statistics
 import struct
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from volumes import digest
@@ -150,9 +152,45 @@ assert os.getresuid() == (1100,) * 3
 assert os.getresgid() == (1101,) * 3
 assert os.getgroups() == []
 assert os.stat("/run/user/1100/note").st_uid == 1100
+fd = os.open("/tmp/editor", os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o640)
+try:
+    assert os.write(fd, b"save") == 4
+    os.truncate("/tmp/editor", 3)
+    assert os.pread(fd, 4, 0) == b"sav"
+    os.chmod("/tmp/editor", 0o600, follow_symlinks=False)
+    assert os.fstat(fd).st_mode & 0o777 == 0o600
+    assert os.fstatvfs(fd).f_bsize == os.statvfs("/tmp").f_bsize > 0
+    for target in (fd, "/tmp/editor"):
+        os.chown(target, 1100, 1101)
+        os.chown(target, -1, 1101)
+        for uid, gid in ((0, -1), (-1, 0)):
+            try:
+                os.chown(target, uid, gid)
+            except PermissionError:
+                continue
+            raise RuntimeError("ownership change accepted")
+    st = os.fstat(fd)
+    assert (st.st_uid, st.st_gid) == (1100, 1101)
+finally:
+    os.close(fd)
+    os.unlink("/tmp/editor")
 print("account ok")'
 exit 0
 """
+
+
+def command_timing(stream):
+    stream.sendall(b"/usr/bin/true && echo ready || exit 98\n")
+    if read(stream, 6) != b"ready\n":
+        raise ValueError("Could not warm up the installed command")
+    samples = []
+    for _ in range(3):
+        start = time.monotonic_ns()
+        stream.sendall(b"for i in {1..30}; do /usr/bin/true || exit 98; done; echo ready\n")
+        if read(stream, 6) != b"ready\n":
+            raise ValueError("Repeated installed command failed")
+        samples.append((time.monotonic_ns() - start) / 30000)
+    print(f"Bash /usr/bin/true median {statistics.median(samples):.1f} us/command across three batches of 30")
 
 
 def account(path, command, cwd, errors):
@@ -171,6 +209,7 @@ def account(path, command, cwd, errors):
             peer.settimeout(None)
         with command_stream(command, root, cwd, errors) as (stream, shell):
             stream.settimeout(45)
+            command_timing(stream)
             stream.sendall(ACCOUNT_SCRIPT)
             with stream.makefile("rb") as output:
                 result = output.read(8192)

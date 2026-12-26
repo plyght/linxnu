@@ -533,6 +533,12 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         return count && x ? -38 : count;
     }
     if (nr >= 172 && nr <= 178) return single(nr, 0);
+    if (nr == 54 || nr == 55) {
+        unsigned uid = (unsigned)y, gid = nr == 54 ? (unsigned)(y >> 32) : (unsigned)z;
+        if ((uid != (unsigned)-1 && uid != single(175, 0)) ||
+            (gid != (unsigned)-1 && gid != single(177, 0))) return -1;
+        if (nr == 55) return fd < 0 ? -9 : call(nr, fd, uid, gid, 0, 0);
+    }
     if (nr == 36 || nr == 37 || nr == 38 || nr == 276) {
         if (p->size < 2 || p->size > 2 * SESSION_PATH || p->bytes[p->size - 1]) return -22;
         slot first = strlen(name) + 1;
@@ -551,8 +557,9 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (base == -1) return -9;
         return call(nr, base, p->size > 32 ? path + 32 : 0, y ? path : 0, z, 0);
     }
-    if (nr == 34 || nr == 35 || nr == 48 || nr == 49 || nr == 53 || nr == 56 || nr == 78 ||
-        nr == 79 || nr == 221 || nr == 291 || nr == 437 || nr == 439) {
+    if (nr == 34 || nr == 35 || nr == 43 || nr == 45 || nr == 48 || nr == 49 || nr == 53 ||
+        nr == 54 || nr == 56 || nr == 78 || nr == 79 || nr == 221 || nr == 291 ||
+        nr == 437 || nr == 439 || nr == 452) {
         if (!p->size || p->size > SESSION_PATH || p->bytes[p->size - 1] ||
             strlen(name) + 1 != p->size) return -22;
         long dir = (int)x == CWD || *name == '/' ? CWD : fd;
@@ -569,12 +576,32 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (config >= 0) {
             dir = config_dirs[config].fd;
             if (dir < 0 || strstr(name, "/.") || strstr(name, "//")) return -13;
+            if (nr == 45) return -30;
             name += strlen(config_dirs[config].path);
             name = name[0] && name[1] ? name + 1 : ".";
             path = (long)name;
         }
 #endif
         if (nr == 49) return replace_directory(s, open_linux(dir, name, DIRECTORY, 0));
+        if (nr == 43) {
+            slot info[15] = {0};
+            long rc;
+            if (dir == CWD) rc = call(nr, path, (long)info, 0, 0, 0);
+            else {
+                long target = open_linux(dir, name, 010000000, 0);
+                if (target < 0) return target;
+                rc = call(44, target, (long)info, 0, 0, 0);
+                if (close_linux(target)) return -5;
+            }
+            if (!rc) {
+                memcpy(p->bytes, info, sizeof info);
+                *out = sizeof info;
+            }
+            return rc;
+        }
+        if (nr == 45) return call(nr, path, y, 0, 0, 0);
+        if (nr == 54) return call(nr, dir, path, (unsigned)y, y >> 32, z);
+        if (nr == 452) return call(nr, dir, path, y & 0777, z, 0);
         if (nr == 437) {
             if ((long)x != CWD || *p->bytes != '/' || (y != 04000 && y != DIRECTORY) || z != 5) return -22;
             slot how[] = {y, 0, z};
@@ -780,6 +807,50 @@ static int read_only(const char *path, long flags) {
     return call(MOUNT, 0, (long)path, 0, BIND | REMOUNT | READ_ONLY | flags, 0) != 0;
 }
 
+#if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_PERSISTENCE)
+static int directory_mounts(void) {
+    enum { LIMIT = 65536 };
+    long source = open_linux(CWD, "/run/proc/self/mountinfo", 0, 0);
+    if (source < 0) return -1;
+    char *data = malloc(LIMIT);
+    long length = 0;
+    while (data && length < LIMIT) {
+        long n = call(63, source, (long)(data + length), LIMIT - length, 0, 0);
+        if (n < 0 || n > LIMIT - length) { length = 0; break; }
+        if (!n) break;
+        length += n;
+    }
+    if (close_linux(source) || !length || length == LIMIT || data[length - 1] != '\n') {
+        free(data);
+        return -1;
+    }
+    data[length] = 0;
+    long fd = -1;
+    if (!call(MKDIRAT, CWD, (long)"/proc/self", 0555, 0, 0))
+        fd = open_linux(CWD, "/proc/self/mountinfo", 0301, 0444);
+    unsigned roots = 0;
+    char *state;
+    int failed = fd < 0;
+    for (char *row = strtok_r(data, "\n", &state); !failed && row; row = strtok_r(NULL, "\n", &state)) {
+        unsigned id, parent, major, minor;
+        char target[64], flags[96], type[16], mode[3], line[320];
+        char *separator = strstr(row, " - ");
+        if (!separator || sscanf(row, "%u %u %u:%u %*s %63s %95[a-z,]",
+            &id, &parent, &major, &minor, target, flags) != 6 ||
+            sscanf(separator + 3, "%15s %*s %2s", type, mode) != 2 ||
+            (strcmp(mode, "ro") && strcmp(mode, "rw"))) continue;
+        if (!strcmp(target, "/") && (!strcmp(type, "ext4") || !strcmp(type, "btrfs"))) ++roots;
+        else if (strcmp(type, "ramfs") || (strcmp(target, "/tmp") && strcmp(target, "/run") &&
+                 strcmp(target, "/dev") && strcmp(target, "/dev/shm"))) continue;
+        int len = snprintf(line, sizeof line, "%u %u %u:%u / %s %s - %s %u:%u %s\n",
+                           id, parent, major, minor, target, flags, type, major, minor, mode);
+        failed = len <= 0 || len >= (int)sizeof line || call(64, fd, (long)line, len, 0, 0) != len;
+    }
+    free(data);
+    return fd < 0 || close_linux(fd) || failed || roots != 1;
+}
+#endif
+
 static int proc_files(struct runtime *fs) {
     static const char *paths[] = {"/proc/version", "/proc/uptime", "/proc/meminfo", "/proc/filesystems"};
     const char *source = "/run/proc";
@@ -787,6 +858,9 @@ static int proc_files(struct runtime *fs) {
         call(MOUNT, (long)"proc", (long)source, (long)"proc", SAFE | NO_DEV | READ_ONLY, 0))
         return -1;
     int status = 0;
+#if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_PERSISTENCE)
+    status = directory_mounts();
+#endif
     for (unsigned i = 0; i < sizeof paths / sizeof *paths; i++) {
         const char *path = paths[i];
         char name[64];
@@ -901,6 +975,32 @@ static int read_account(void) {
     return close_linux(fd) || status;
 }
 
+static long open_home(slot flags) {
+    slot how[] = {DIRECTORY, 0, flags | NO_SYMLINKS};
+    return call(OPENAT2, CWD, (long)account.home, (long)how, sizeof how, 0);
+}
+
+#ifdef LINXNU_PERSISTENCE
+static int prepare_test_home(struct runtime *fs) {
+    if (strcmp(account.name, "linxnu") || account.uid != 1100 || account.gid != 1101) return -1;
+    long fd = open_home(NO_XDEV);
+    if (fd < 0) return -1;
+    unsigned stat[32] = {0};
+    long rc = call(80, fd, (long)stat, 0, 0, 0);
+    if (!rc && (stat[6] != account.uid || stat[7] != account.gid || (stat[4] & 07777) != 0700)) {
+        rc = call(55, fd, account.uid, account.gid, 0, 0) || call(52, fd, 0700, 0, 0, 0);
+    }
+    if (close_linux(fd) || rc || attach(fs, account.home, account.home, NULL, BIND) ||
+        read_only("/", SAFE | NO_DEV)) return -1;
+    fd = open_home(0);
+    if (fd < 0) return -1;
+    unsigned bound[32] = {0};
+    rc = call(80, fd, (long)bound, 0, 0, 0);
+    return close_linux(fd) || rc || memcmp(stat, bound, 16) || (bound[4] & 07777) != 0700 ||
+           bound[6] != account.uid || bound[7] != account.gid;
+}
+#endif
+
 static int enter_account(void) {
     long uid = account.uid, gid = account.gid;
     if (call(FCHOWNAT, CWD, (long)"/tmp/fontconfig", uid, gid, 0) ||
@@ -908,8 +1008,11 @@ static int enter_account(void) {
         call(SETRESUID, uid, uid, 0, 0, 0) || single(158, 0) ||
         single(174, 0) != uid || single(175, 0) != uid ||
         single(176, 0) != gid || single(177, 0) != gid) return -1;
-    slot how[] = {DIRECTORY, 0, NO_XDEV | NO_SYMLINKS};
-    long home = call(OPENAT2, CWD, (long)account.home, (long)how, sizeof how, 0);
+#ifdef LINXNU_PERSISTENCE
+    long home = open_home(0);
+#else
+    long home = open_home(NO_XDEV);
+#endif
     if (home < 0) return -1;
     long rc = single(50, home);
     return close_linux(home) || rc;
@@ -973,6 +1076,9 @@ static int runtime_session(int (*child)(int), const int *channels) {
     if (!status && channels) status = session_config(&fs);
 #endif
 #ifdef LINXNU_SESSION_USER
+#ifdef LINXNU_PERSISTENCE
+    if (!status && (!channels || !account.name || prepare_test_home(&fs))) status = -1;
+#endif
     int enter = !status && channels && account.name;
     if (enter) status = enter_account();
 #endif

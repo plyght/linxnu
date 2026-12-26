@@ -43,6 +43,11 @@ static int server(int fd) {
     if (receive(fd, 63, 11, 3, 0, 0) || answer(fd, 3, 1)) return __LINE__;
     if (receive(fd, 80, 11, 0, 0, 0) || answer(fd, 0, 127)) return __LINE__;
     if (receive(fd, 44, 11, 0, 0, 0) || answer(fd, -9, 0)) return __LINE__;
+    for (slot n = 119; n <= 120; ++n) {
+        if (receive(fd, 43, -100, 0, 0, 2) || memcmp(request.bytes, "/", 2)) return __LINE__;
+        memset(request.bytes, 0x5a, n);
+        if (answer(fd, 0, n)) return __LINE__;
+    }
     if (receive(fd, 56, -100, 040000, 0, 2) || memcmp(request.bytes, "/", 2) ||
         answer(fd, 15, 0)) return __LINE__;
     if (receive(fd, 25, 15, 3, 0, 0) || answer(fd, 040000, 0)) return __LINE__;
@@ -107,6 +112,9 @@ static int client(int fd) {
         lkl_syscall(80, io) != -5 || lkl_syscall(44, io) != -9) return __LINE__;
     for (slot i = 0; i < sizeof data; ++i) if (data[i]) return __LINE__;
     long open_call[6] = {-100, (long)"/", 0200000};
+    long volume[6] = {(long)"/", (long)data};
+    if (lkl_syscall(43, volume) != -5 || data[0] || lkl_syscall(43, volume) ||
+        data[0] != 0x5a || data[119] != 0x5a || data[120]) return __LINE__;
     if (lkl_syscall(56, open_call) != 15) return __LINE__;
     long lock[4] = {1};
     long control[6] = {15, 3};

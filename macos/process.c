@@ -529,6 +529,15 @@ static long receive(slot dst, slot n, long rc) {
     return rc;
 }
 
+static long volume_info(slot nr, int token, slot dst, slot length) {
+    const slot bytes = 15 * sizeof(slot);
+    if (!valid(dst, bytes, 1)) return -14;
+    long rc = rpc(nr, token, 0, 0, length);
+    if (rc < 0) return rc;
+    if (rc || packet.size != bytes) return -5;
+    return receive(dst, bytes, rc);
+}
+
 static int dirfd_linux(slot handle, const unsigned char *name) {
     if (name[0] == '/' || (int)handle == CWD) return CWD;
     if (!allocated(handle)) return -9;
@@ -563,12 +572,17 @@ static long update_times(const slot *r) {
 }
 
 static long path_call(const slot *r) {
-    slot nr = r[8], dir = nr == 49 ? (slot)CWD : r[0], path = nr == 49 ? r[0] : r[1];
+    slot nr = r[8];
+    int plain = nr == 43 || nr == 45 || nr == 49;
+    slot dir = plain ? (slot)CWD : r[0], path = plain ? r[0] : r[1];
     int n = capture_string(path, (char *)packet.bytes, SESSION_PATH);
     if (n < 0) return n;
     int token = dirfd_linux(dir, packet.bytes);
     if (token < 0 && token != CWD) return token;
     dir = token;
+    if (nr == 43) return volume_info(nr, token, r[1], n);
+    if (nr == 45) return rpc(nr, dir, r[1], 0, n);
+    if (nr == 54) return rpc(nr, dir, (unsigned)r[2] | (r[3] << 32), r[4], n);
     if (nr == 56) {
         int i = free_slot(0);
         if (i < 0) return i;
@@ -750,7 +764,8 @@ long session_call(const slot *r) {
         if (!valid(dst, n, 1)) return -14;
         return receive(dst, n, rpc(nr, nr == 113 ? x : 0, n, 0, 0));
     }
-    case 34: case 35: case 48: case 49: case 53: case 56: case 78: case 79: case 291: case 439:
+    case 34: case 35: case 43: case 45: case 48: case 49: case 53: case 54: case 56:
+    case 78: case 79: case 291: case 439: case 452:
         return path_call(r);
     case 36: case 37: case 38: case 276: return pair_call(r);
     case 88: return update_times(r);
@@ -817,7 +832,7 @@ long session_call(const slot *r) {
         arc4random_buf((void *)x, n);
         return n;
     }
-    case 23: case 24: case 25: case 29: case 46: case 50: case 52: case 57:
+    case 23: case 24: case 25: case 29: case 44: case 46: case 50: case 52: case 55: case 57:
     case 61: case 62: case 63: case 64: case 65: case 66: case 67: case 68:
     case 80: case 82: case 83: break;
     default: return -38;
@@ -853,6 +868,7 @@ long session_call(const slot *r) {
     case 57: return release(x);
     case 61: case 63: case 64: case 67: case 68: return io(r);
     case 65: case 66: return vectors(r);
+    case 44: return h.local ? -38 : volume_info(nr, h.fd, y, 0);
     case 80:
         if (!valid(y, 128, 1)) return -14;
         if (!h.local) return receive(y, 128, rpc(nr, h.fd, 0, 0, 0));

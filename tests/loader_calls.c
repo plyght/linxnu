@@ -95,6 +95,29 @@ static void module(void) {
     ready(1);
 }
 
+static void exec_data(void) {
+    unsigned char *saved[MAX_IMAGES] = {0};
+    unsigned char *extra = ash_data + 2*PAGE;
+    memset(ash_data, 42, 3*PAGE);
+    assert(!mprotect(extra, PAGE, PROT_NONE));
+    assert(select_program(1) && !program_data(saved, 0));
+    assert(saved[0] && saved[1] && !saved[2]);
+    memset(ash_data, 76, 2*PAGE);
+    initialize(1);
+    assert(!mprotect(extra, PAGE, PROT_NONE));
+    assert(!program_data(saved, 1));
+    assert(!mprotect(extra, PAGE, PROT_READ | PROT_WRITE));
+    for (word i = 0; i < 3*PAGE; ++i) assert(ash_data[i] == 42);
+    extra[0] = 13;
+    assert(select_program(0) && !program_data(saved, 0));
+    assert(saved[2] && saved[2][0] == 13);
+    memset(ash_data, 0, 3*PAGE);
+    assert(!program_data(saved, 1));
+    assert(ash_data[0] == 42 && ash_data[PAGE] == 42 && extra[0] == 13);
+    for (word i = 0; i < MAX_IMAGES; ++i) free(saved[i]);
+    puts("PASS exec restores active ELF data and leaves inactive pages untouched");
+}
+
 static word cpu_time(void) {
     struct timespec t;
     assert(!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t));
@@ -121,6 +144,7 @@ int main(void) {
     ash_data_end = ash_data + 3*PAGE;
     strcpy((char *)ash_text, "/etc/ld.so.preload");
     strcpy((char *)ash_text + 64, glibc_paths[2]);
+    exec_data();
     initialize(0);
     ordinary();
     module();

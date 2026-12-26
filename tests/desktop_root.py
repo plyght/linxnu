@@ -61,6 +61,7 @@ DENIED = {
     "weston-simple-egl": ("bin/weston-simple-egl", "lib/libGLESv2.so.2"),
     "foot": ("bin/foot", "lib/libfcft.so.4", "lib/libutf8proc.so.3"),
     "mg": ("bin/mg", "lib/libbsd.so.0", "lib/libmd.so.0"),
+    "ls": ("lib/libcap.so.2",),
 }
 
 

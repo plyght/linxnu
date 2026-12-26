@@ -14,6 +14,8 @@ from session import client_env, media_handles, root_image, selection_bytes, sele
 from volumes import digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+from clients import CLIENTS
+from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, UTILITIES
 from installed import mounted, reader
 from media import BUILD, RELEASED, DesktopMismatch, check_desktop, desktop_root, summary
 
@@ -24,7 +26,9 @@ PHYSICAL = BUILD / "media-inspect"
 
 def check_summary(files):
     result = summary(files)
-    require(result == ["Found 40 eligible commands in /usr/bin.", "Resolved bash, niri, quickshell, foot.",
+    names = {*PROGRAM_ORDER, *PROFILES["desktop"], *UTILITIES, *BUS_CLIENTS, *CLIENTS, "bashbug"}
+    require(files.inventory() == tuple(sorted(names)), "Unexpected set of installed commands")
+    require(result == [f"Found {len(names)} eligible commands in /usr/bin.", "Resolved bash, niri, quickshell, foot.",
                        "Read 123 distinct ELF files. No installed programs were started."],
             f"Unexpected command inventory or dependencies {result!r}")
 
