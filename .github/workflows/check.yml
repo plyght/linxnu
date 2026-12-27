@@ -452,7 +452,9 @@ jobs:
           make mac-partition
           test -z "$(find build -name '*.img' -print -quit)"
           test -s build/session-config.s && test -s build/session-config.bin
-          codesign --verify --strict build/media-inspect build/root-winit build/root-qs-egl build/dbus-daemon
+          codesign --verify --strict build/media-inspect build/root-winit build/root-qs-egl build/dbus-daemon build/pasteboard
+          build/root-winit --check-clipboard-shortcuts
+          build/pasteboard --test
       - name: Prepare the shared root and installed Arch executables on Apple silicon
         if: runner.os == 'macOS' && !cancelled()
         run: |

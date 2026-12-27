@@ -2,6 +2,7 @@
 #include "../macos/events.h"
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -60,6 +61,35 @@ static int deliver(int peer, int receiver, int fd) {
     return fd;
 }
 
+static void selection(int first, int receiver, int second, int other) {
+    int ends[2];
+    assert(!pipe(ends));
+    assert(deliver(first, receiver, ends[1]) == -1);
+    assert(!fcntl(ends[0], F_SETFL, O_NONBLOCK) && !fcntl(ends[1], F_SETFL, O_NONBLOCK));
+    assert(deliver(first, receiver, ends[0]) == -1);
+    assert(deliver(first, receiver, second) == -1);
+    int writer = deliver(first, receiver, ends[1]);
+    assert(writer >= 0 && !close(ends[1]));
+    assert(CALL(63, writer, (word)&io.indicator, 1) == -9);
+    assert(CALL(64, writer, (word)&io.indicator, 1) == 1);
+    char value;
+    assert(read(ends[0], &value, 1) == 1 && value == 'P');
+    assert(CALL(211, other, (word)&io.msg, MSG_DONTWAIT) == 1);
+    assert(recvmsg(second, &io.msg, MSG_DONTWAIT) == 1 && !io.msg.msg_flags);
+    struct cmsghdr *c = CMSG_FIRSTHDR(&io.msg);
+    assert(c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(int)));
+    int forwarded;
+    memcpy(&forwarded, CMSG_DATA(c), sizeof forwarded);
+    assert(write(forwarded, "T", 1) == 1 && !close(forwarded));
+    assert(read(ends[0], &value, 1) == 1 && value == 'T');
+    assert(!close(ends[0]));
+    assert(CALL(64, writer, (word)&io.indicator, 1) == -32 && !CALL(57, writer));
+    assert(!pipe(ends) && !fcntl(ends[1], F_SETFL, O_NONBLOCK));
+    writer = deliver(first, receiver, ends[1]);
+    assert(writer >= 0 && !close(ends[1]) && !CALL(57, writer));
+    assert(!read(ends[0], &value, 1) && !close(ends[0]));
+}
+
 struct pending {
     const unsigned char *bytes;
     int reader, checks, value;
@@ -109,6 +139,7 @@ int main(void) {
     int second = desktop_listener_connect(DESKTOP_WAYLAND, 0);
     int receiver = CALL(202, server), other = CALL(202, server);
     assert(first >= 0 && second >= 0 && receiver >= 0 && other >= 0);
+    selection(first, receiver, second, other);
     FILE *foreign = tmpfile();
     assert(foreign && !ftruncate(fileno(foreign), SPAN));
     assert(deliver(first, receiver, fileno(foreign)) == -1);

@@ -15,6 +15,7 @@ from pond_settings import preferences
 from private_bus import session_bus
 from pty_bridge import terminal_stream
 from session import client_env, command_stream, desktop, root_image, session_owner, shared_root
+from wayland_text import text_selection
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 
@@ -98,6 +99,23 @@ def output_scale(session, event):
     return output
 
 
+def pasteboard(option, data=b""):
+    result = subprocess.run([BUILD / "pasteboard", option], input=data, capture_output=True,
+                            env=client_env(), timeout=4, check=True)
+    return result.stdout
+
+
+def transfer_text(selection, event, board=pasteboard):
+    if selection is None:
+        raise ValueError("Clipboard disabled")
+    if event == b"P":
+        selection.offer(board("--read"))
+    elif event == b"Y":
+        board("--write", selection.read())
+    else:
+        raise ValueError("Unknown clipboard request")
+
+
 def running(session, notice, compositor, panel, shell):
     if select.select([notice], [], [], 0.25)[0]:
         event = notice.recv(1)
@@ -105,7 +123,13 @@ def running(session, notice, compositor, panel, shell):
             raise RuntimeError("Window controller disconnected")
         if event == b"C":
             return False
-        output_scale(session, event)
+        if event in (b"P", b"Y"):
+            try:
+                transfer_text(session.clipboard, event)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                print("Clipboard transfer failed. Use plain UTF-8 text up to 64 KiB.", file=sys.stderr)
+        else:
+            output_scale(session, event)
     if compositor.poll() is not None:
         raise RuntimeError("The Linux compositor stopped")
     return panel.poll() is None and shell.poll() is None
@@ -113,7 +137,7 @@ def running(session, notice, compositor, panel, shell):
 
 @contextlib.contextmanager
 def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False, foot=False,
-                app_egl=False, selected=False, user=None, sidebar=False):
+                app_egl=False, selected=False, user=None, sidebar=False, clipboard=False):
     if filesystem not in ("ext4", "btrfs-16", "btrfs-split"):
         raise ValueError("Unknown test filesystem")
     path = BUILD / "desktop-roots" / (filesystem + ".img")
@@ -124,7 +148,7 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
             [service], image, cwd, errors, user=user) as root, mounted_workstation(
                 root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl, sidebar=sidebar,
                 foot=foot, runner=desktop_runner(app_egl, selected, False), show_apps=True,
-                identity=session_owner(root, user)) as state:
+                identity=session_owner(root, user), clipboard=clipboard) as state:
         yield state
 
 
@@ -175,13 +199,18 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
-                        verified=None, writable=False):
+                        verified=None, writable=False, clipboard=False):
     names = available([BUILD / runner], verified) if show_apps else ()
     if show_apps and foot and "foot" not in names:
         raise ValueError("The selected desktop needs to include foot for --foot.")
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
         command.append("--verify-sidebar" if sidebar else "--verify-drawable")
+    if clipboard:
+        helper = BUILD / "pasteboard"
+        if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
+            raise FileNotFoundError("Build the clipboard helper with make build/pasteboard first.")
+        command.append("--clipboard")
     parent, window = socket.socketpair()
     with parent, window, session_bus(
             [BUILD / "dbus-daemon"], cwd, errors, identity=identity) as bus, desktop(
@@ -194,8 +223,9 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         panel_command = [BUILD / ("root-qs-egl" if egl or sidebar else "root-qs")]
         if sidebar:
             panel_command.append("--pond-sidebar")
-        with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], panel_command,
-                             terminal=terminal, foot=foot, applications=names, writable=writable) as (panel, shell):
+        with (text_selection(session) if clipboard else contextlib.nullcontext()) as session.clipboard, desktop_clients(
+                session, root, bus, cwd, errors, [BUILD / runner], panel_command, terminal=terminal, foot=foot,
+                applications=names, writable=writable) as (panel, shell):
             yield session, parent, niri, panel, shell
 
 
@@ -215,6 +245,7 @@ def main():
     parser.set_defaults(fullscreen=True)
     parser.add_argument("--filesystem", choices=("ext4", "btrfs-16", "btrfs-split"), default="ext4")
     parser.add_argument("--user", help="Select a regular Linux account from the image, for example linxnu")
+    parser.add_argument("--clipboard", action="store_true", help="Transfer plain text with Command+Shift+V or C")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash on a private PTY")
     shell.add_argument("--foot", action="store_true", help="Run the installed Foot terminal with interactive Bash")
@@ -232,7 +263,7 @@ def main():
         with metal_buffers(args.metal_buffers, selected=args.selected), workstation(
                 args.filesystem, args.fullscreen, None, terminal=args.terminal, egl=args.qt_egl or args.metal_buffers,
                 foot=args.foot, app_egl=args.app_egl or args.metal_buffers, selected=args.selected,
-                user=args.user, sidebar=args.pond_sidebar) as state:
+                user=args.user, sidebar=args.pond_sidebar, clipboard=args.clipboard) as state:
             run_window(state)
     except (FileNotFoundError, MetalUnavailable, ValueError) as error:
         parser.error(str(error))

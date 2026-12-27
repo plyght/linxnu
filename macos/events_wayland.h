@@ -919,12 +919,30 @@ static int backing_change(const word *r, long *result) {
     return 0;
 }
 
-static long outgoing(const struct linux_message *header, struct rights *rights, int credentials) {
+static int wayland_pipe_client(void) {
+#if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
+    return connected && pool_socket >= 0;
+#else
+    return 0;
+#endif
+}
+
+static int wayland_writer(const struct object *socket, int host) {
+    if (!socket->client && !(socket->kind == DISPLAY && wayland_pipe_client())) return 0;
+    int flags = fcntl(host, F_GETFL);
+    struct stat info, local;
+    return flags >= 0 && (flags & (O_ACCMODE | O_NONBLOCK)) == (O_WRONLY | O_NONBLOCK) &&
+           !fstat(host, &info) && S_ISFIFO(info.st_mode) && !fstat(channel[1], &local) &&
+           info.st_dev == local.st_dev && info.st_rdev == local.st_rdev &&
+           info.st_nlink == local.st_nlink && info.st_uid == local.st_uid;
+}
+
+static long outgoing(const struct linux_message *header, struct rights *rights, const struct object *socket) {
     if (!header->bytes) return 0;
     struct linux_ancillary c;
     if (header->bytes < sizeof c + 4 || header->bytes > sizeof c + MAX_RIGHTS * 4) return -22;
     memcpy(&c, (void *)header->control, sizeof c);
-    if (credentials && c.level == 1 && c.type == 2) {
+    if (socket->peer_pid && c.level == 1 && c.type == 2) {
         if (c.length != sizeof c + 12 || (header->bytes != c.length && header->bytes != 32)) return -22;
         int id[3];
         memcpy(id, (void *)(header->control + sizeof c), sizeof id);
@@ -939,7 +957,9 @@ static long outgoing(const struct linux_message *header, struct rights *rights, 
         int fd = rights->fd[i];
         struct object *o = lookup(fd);
         if (!o) return -9;
-        if (o->kind != SHARED || o->imported) return -1;
+        if (o->kind == WRITER && o->native_pipe) {
+            if (!!socket->client != !!o->imported || !wayland_writer(socket, o->handle)) return -1;
+        } else if (o->kind != SHARED || o->imported) return -1;
         rights->token[i] = slots[fd - FIRST].generation;
     }
     return 0;
@@ -1003,6 +1023,7 @@ static long transmit(struct object *o, struct msghdr *msg, const struct rights *
 #endif
     for (int i = 0; i < count; ++i) {
         struct object *target = lookup(rights->fd[i]);
+        if (target->native_pipe) continue;
         if (o->client && !prepare_keymap(target)) {
             result = -1;
             goto finished;
@@ -1047,6 +1068,20 @@ static long incoming(struct object *o, struct msghdr *msg, struct linux_message 
         for (size_t pos = 0; pos + sizeof(int) <= length; pos += sizeof(int)) {
             int host, guest = -1;
             memcpy(&host, (unsigned char *)CMSG_DATA(c) + pos, sizeof host);
+            if (wayland_writer(o, host)) {
+                if (count < MAX_RIGHTS && header->bytes >= 16 + (word)(count + 1) * 4 &&
+                    !fcntl(host, F_SETFD, FD_CLOEXEC) && pipe_writer(host))
+                    guest = create(WRITER, (flags & 0x40000000) ? CE : 0, host);
+                if (guest < 0) {
+                    close(host);
+                    header->flags |= 8;
+                } else {
+                    lookup(guest)->native_pipe = 1;
+                    lookup(guest)->imported = 1;
+                    descriptors[count++] = guest;
+                }
+                continue;
+            }
             int allowed = o->kind == DISPLAY && keymap >= 0 && same_file(host, keymap);
 #if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
             if (!allowed && o->kind == DISPLAY) {
@@ -1119,7 +1154,7 @@ static long message_call(const word *r, thread_range valid, int fd, struct objec
     if (!req.total || req.total > (1 << 20)) return -22;
     struct rights rights = {0};
     if (!receive) {
-        rc = outgoing(&header, &rights, o->peer_pid);
+        rc = outgoing(&header, &rights, o);
         if (rc) return rc;
     }
     word token = slots[fd - FIRST].generation;

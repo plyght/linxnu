@@ -17,6 +17,49 @@ FloatingWindow {
     property var commands: []
     property int position: 0
     property string draft: ""
+    property var selectedRow: null
+
+    function selection(row) {
+        if (row.selectedText.length) {
+            if (selectedRow && selectedRow !== row)
+                selectedRow.deselect()
+            selectedRow = row
+        } else if (selectedRow === row)
+            selectedRow = null
+    }
+
+    function clipboardKey(event) {
+        if (event.modifiers !== (Qt.ControlModifier | Qt.ShiftModifier) ||
+            (event.key !== Qt.Key_C && event.key !== Qt.Key_V))
+            return false
+        event.accepted = true
+        if (event.isAutoRepeat || inputBlocked || !shell.connected)
+            return true
+        if (event.key === Qt.Key_C) {
+            if (selectedRow)
+                selectedRow.copy()
+            return true
+        }
+        pasteBuffer.paste()
+        const value = pasteBuffer.text
+        pasteBuffer.text = ""
+        if (!value || value.length > 4095 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value))
+            return true
+        if (interactive) {
+            shell.write(value)
+            shell.flush()
+        } else if (input.length - input.selectedText.length + value.length <= input.maximumLength) {
+            input.remove(input.selectionStart, input.selectionEnd)
+            input.insert(input.cursorPosition, value)
+        }
+        return true
+    }
+
+    TextEdit {
+        id: pasteBuffer
+        visible: false
+        textFormat: TextEdit.PlainText
+    }
 
     function append(line, submitted) {
         if (history.count === 512)
@@ -47,7 +90,7 @@ FloatingWindow {
     }
 
     function sendKey(event) {
-        if (!shell.connected || !interactive || inputBlocked)
+        if (!shell.connected || !interactive || inputBlocked || clipboardKey(event))
             return
         let key = event.text
         if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
@@ -124,6 +167,10 @@ FloatingWindow {
             wrapMode: TextEdit.WrapAnywhere
             readOnly: true
             activeFocusOnPress: false
+            selectByMouse: true
+            persistentSelection: true
+            onSelectedTextChanged: terminal.selection(this)
+            Keys.onPressed: event => terminal.sendKey(event)
             color: "#f1f5ff"
             text: terminal.line
             cursorPosition: Math.min(length, terminal.column)
@@ -152,14 +199,20 @@ FloatingWindow {
         spacing: 3
         model: history
         onHeightChanged: positionViewAtEnd()
-        delegate: Text {
+        delegate: TextEdit {
             required property string content
             required property bool command
             width: output.width
             font.family: "DejaVu Sans Mono"
             font.pixelSize: 14
-            textFormat: Text.PlainText
-            wrapMode: Text.WrapAnywhere
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.WrapAnywhere
+            readOnly: true
+            activeFocusOnPress: false
+            selectByMouse: true
+            persistentSelection: true
+            onSelectedTextChanged: terminal.selection(this)
+            Keys.onPressed: event => terminal.sendKey(event)
             color: command ? "#50dcb6" : "#dce7ff"
             text: command ? "$ " + content : content
         }
@@ -200,10 +253,11 @@ FloatingWindow {
             color: "#f1f5ff"
             selectionColor: "#2c5d89"
             selectByMouse: true
+            onSelectedTextChanged: terminal.selection(this)
             Keys.onUpPressed: terminal.recall(-1)
             Keys.onDownPressed: terminal.recall(1)
             Keys.onPressed: event => {
-                if (event.modifiers !== Qt.ControlModifier)
+                if (terminal.clipboardKey(event) || event.modifiers !== Qt.ControlModifier)
                     return
                 if (event.key === Qt.Key_L)
                     history.clear()

@@ -10,6 +10,7 @@ from desktop_commands import KEYS, captures, dismiss, locked, output_rows, send_
 from pty_bridge import Screen, terminal_socket
 from session import command_terminal, desktop, root_image, shared_root
 from volumes import digest
+from wayland_text import text_selection
 from winit import require, same_text_pixels
 
 
@@ -79,7 +80,19 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 window, = session.request("Windows")["Windows"]
                 require(window["title"] == "Bash" and window["is_focused"], "Interactive Bash lacks focus")
                 locked(path)
-                press(session.seat, *(KEYS[c] for c in "echo 2"), 105, KEYS["4"], 106, 28)
+                with text_selection(session) as clipboard:
+                    paste = [(1, key, 1) for key in (29, 42, KEYS["v"])]
+                    paste += [(1, key, 0) for key in (KEYS["v"], 42, 29)]
+                    clipboard.offer(b"echo a\necho b")
+                    send_input(session.seat, paste)
+                    press(session.seat, *(KEYS[c] for c in "echo "))
+                    wait("refused multiline terminal paste", lambda rows: len(rows) == 1 and
+                         transcript.prompt == "linxnu> echo ")
+                    clipboard.offer(b"2")
+                    send_input(session.seat, paste)
+                    wait("single line at the prompt before Enter", lambda rows: len(rows) == 1 and
+                         transcript.prompt == "linxnu> echo 2")
+                press(session.seat, 105, KEYS["4"], 106, 28)
                 wait("Readline cursor edit", lambda rows: len(rows) == 3 and transcript.text[-1:] == ("42",))
                 press(session.seat, 103, 28)
                 history = wait("Readline history", lambda rows: len(rows) == 5 and

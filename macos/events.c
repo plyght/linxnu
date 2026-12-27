@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +61,7 @@ struct object {
 #ifdef LINXNU_WINIT
     word frame_peer;
 #endif
-    int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid;
+    int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe;
     struct node *node;
     char address[108], peer[108];
 };
@@ -120,6 +121,7 @@ static pthread_mutex_t signal_lock = PTHREAD_MUTEX_INITIALIZER;
 static int channel[2] = {-1, -1};
 static uint64_t posted, pending;
 static void display_reset(void);
+static int wayland_pipe_client(void);
 static void listeners_start(void);
 static void listeners_stop(void);
 static void detach(struct object *);
@@ -202,7 +204,6 @@ void desktop_terminal_exec(int *fds, int restore) {
 }
 #endif
 static int join_terminal(void);
-static int desktop_terminal_connected(void);
 
 static void discard_terminal(void) {
     if (terminal.slave >= 0) close(terminal.slave);
@@ -480,7 +481,7 @@ static int create(enum kind kind, int flags, int handle) {
 
 #ifdef LINXNU_DESKTOP_COMMANDS
 int desktop_terminal_master(word flags) {
-    if (channel[0] < 0 || !desktop_terminal_connected()) return -6;
+    if (channel[0] < 0 || !wayland_pipe_client()) return -6;
     if ((flags & ~(word)(CE | 131072 | 0400 | NB)) != 2) return -22;
     if (terminal.number) return -16;
     int master, slave;
@@ -596,11 +597,30 @@ static int pair_create(int *pair) {
     return 0;
 }
 
+static int pipe_writer(int fd) {
+#ifdef __APPLE__
+    return !fcntl(fd, F_SETNOSIGPIPE, 1);
+#else
+    (void)fd;
+    return 1;
+#endif
+}
+
 static long pipe_create(const word *r, thread_range valid) {
     if (r[1] & ~(word)(NB | CE)) return -22;
     if (!valid(r[0], 8, 1)) return -14;
-    int pair[2], fds[2], rc = pair_create(pair);
-    if (rc) return rc;
+    int pair[2], fds[2], native = wayland_pipe_client();
+    if (native) {
+        if (pipe(pair)) return failure(errno);
+        if (configure(pair[0]) || configure(pair[1]) || !pipe_writer(pair[1])) {
+            int error = errno;
+            close_pair(pair);
+            return failure(error);
+        }
+    } else {
+        int rc = pair_create(pair);
+        if (rc) return rc;
+    }
     fds[0] = create(READER, (int)r[1], pair[0]);
     if (fds[0] < 0) {
         close_pair(pair);
@@ -612,6 +632,7 @@ static long pipe_create(const word *r, thread_range valid) {
         close(pair[1]);
         return fds[1];
     }
+    lookup(fds[0])->native_pipe = lookup(fds[1])->native_pipe = native;
     memcpy((void *)r[0], fds, sizeof fds);
     return 0;
 }
@@ -1143,6 +1164,30 @@ static int send_flags(void) {
 #endif
 }
 
+static ssize_t pipe_output(int fd, struct request *req) {
+#ifdef __APPLE__
+    return writev(fd, req->vec, req->count);
+#else
+    sigset_t mask, old;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    int error = pthread_sigmask(SIG_BLOCK, &mask, &old);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    ssize_t rc = writev(fd, req->vec, req->count);
+    error = errno;
+    if (rc < 0 && error == EPIPE && !sigismember(&old, SIGPIPE)) {
+        struct timespec zero = {0};
+        while (sigtimedwait(&mask, NULL, &zero) < 0 && errno == EINTR) {}
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = error;
+    return rc;
+#endif
+}
+
 static long stream_io(struct object *o, struct request *req, int receive) {
     if (!req->total) return 0;
 #ifdef LINXNU_WINIT
@@ -1150,7 +1195,9 @@ static long stream_io(struct object *o, struct request *req, int receive) {
 #endif
     struct msghdr msg = {.msg_iov = req->vec, .msg_iovlen = req->count};
     ssize_t rc;
-    if (o->kind == MASTER)
+    if (o->native_pipe)
+        rc = receive ? readv(o->handle, req->vec, req->count) : pipe_output(o->handle, req);
+    else if (o->kind == MASTER)
         rc = receive ? readv(o->handle, req->vec, req->count) : writev(o->handle, req->vec, req->count);
     else
         rc = receive ? recvmsg(o->handle, &msg, MSG_DONTWAIT) :
@@ -1252,10 +1299,6 @@ static long io_wait(const word *r, thread_range valid, int fd, struct object *o)
 
 #include "events_wayland.h"
 #include "events_local.h"
-
-#ifdef LINXNU_DESKTOP_COMMANDS
-static int desktop_terminal_connected(void) { return connected && pool_socket >= 0; }
-#endif
 
 static long descriptor_call(const word *r, thread_range valid, int fd, struct object *o) {
     if (!o) return -9;

@@ -10,6 +10,8 @@ For the [Mac partition build](docs/storage-preflight.md), `python3 -B loader/med
 
 Add `--terminal` to the Pond launch for interactive Bash in the panel. It works even when the Linux installation lacks Foot. If your source bundle includes `linux-inputs.zip`, add `--kit linux-inputs.zip` to setup. The launcher verifies the six Linux build inputs locally before asking for the partition. This removes the GitHub Actions login and seven-day download limit. Setup still needs Internet access for other dependencies.
 
+Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
+
 On a disposable test installation, `python3 -B loader/media.py --pond --user NAME --read-write` requests a writable mount for the whole session. The expanded sidebar shows the Linux home directory's actual mount mode. With **Home · Read/write**, an app can change the file while the desktop is open. Quitting cannot undo the change.
 
 To check an existing installation during a normal ARM64 Linux session, run `python3 -ISB loader/aurora.py` from this checkout as your regular user. It compares 187 installed files with all three builds and checks the mounted storage layout. It needs no build, downloads, administrator access or raw disk access. A match still needs the [read-only Mac check](docs/storage-preflight.md) before launch.

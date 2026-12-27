@@ -230,7 +230,9 @@ mac-media-inspect:
 	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
 partition-inputs:
 	python3 -B tools/partition_inputs.py
-mac-partition: mac-media-inspect
+build/pasteboard: macos/pasteboard.m | build
+	$(MAC_CC) -fobjc-arc -framework AppKit $< -o $@
+mac-partition: mac-media-inspect build/pasteboard
 	test -s build/kernel.s && test -s build/persistence.s && test -s build/keymap.xkb
 	python3 -B loader/pond.py --fetch
 	python3 -B loader/desktop_packages.py
@@ -738,7 +740,7 @@ arm-workstation: arm-root-session arm-desktop-root arm-bus check-mixed-poll
 		python3 -B tests/selection.py build/desktop-roots/$$image.img $(WINIT_RUN) build/ref-desktop-root build/ref-inspect; \
 		EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/desktop_commands.py build/desktop-roots/$$image.img $(WINIT_RUN) build/root-winit build/root-qs build/ref-desktop-root; \
 	done
-mac-workstation: mac-root-session mac-desktop-root mac-bus check-mixed-poll
+mac-workstation: mac-root-session mac-desktop-root mac-bus check-mixed-poll build/pasteboard
 	@set -e; for image in ext4 btrfs-16; do \
 		python3 -B tests/command_bus.py build/desktop-roots/$$image.img build/desktop-root build/dbus-daemon build/gdbus; \
 		python3 -B tests/shared_root.py --poll build/desktop-roots/$$image.img build/desktop-root; \

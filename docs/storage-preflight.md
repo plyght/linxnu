@@ -180,6 +180,21 @@ works with Bash alone. For a separate terminal with full-screen editor
 support, use `--foot` during setup and launch. Add `--window` to the
 launch for a window that can be resized.
 
+<a id="clipboard"></a>
+The optional `--clipboard` flag works in a window or fullscreen. The Mac
+clipboard stays separate until you press a shortcut in the focused window.
+Command+Shift+V offers the current Mac text to Linux apps. Any app in
+that Wayland session can then request it. Command+Shift+C replaces the Mac
+clipboard with the current Linux clipboard text. This works on read-only
+and writable mounts. macOS can deny pasteboard access.
+
+The bridge accepts one plain UTF-8 string of up to 65,536 bytes. It skips
+images, files and ASCII control characters other than tabs and line endings.
+Use Ctrl+Shift+C and Ctrl+Shift+V for copy and paste inside the terminal.
+In the panel you can select text within one row. Its paste shortcut skips
+control characters, multiline text and lines over 4,095 UTF-16 units.
+Neither Mac shortcut sends Return. Only transfer text you want to share.
+
 Setup gets the verified build inputs and builds a reader before asking
 for the partition. It checks the available commands and six libraries to
 select the profile. On Aurora 262 it also checks the installed libsystemd

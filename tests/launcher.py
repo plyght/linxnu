@@ -6,6 +6,7 @@ import time
 
 from desktop_commands import type_line
 from launch import BUILD, running, workstation
+from selection_text import exchange
 from volumes import digest
 from winit import require
 
@@ -102,7 +103,11 @@ def check(fullscreen):
     before = digest(root)
     with tempfile.TemporaryFile() as errors:
         try:
-            with workstation(filesystem, fullscreen, errors, verify_drawable=True) as state:
+            with workstation(filesystem, fullscreen, errors, verify_drawable=True, clipboard=not fullscreen) as state:
+                require((state[0].clipboard is None) == fullscreen, "Unexpected clipboard access")
+                if not fullscreen:
+                    exchange(state[0], state[0].clipboard)
+                    print("PASS AppKit opt-in Wayland clipboard session with private text", flush=True)
                 check_window(state, errors, fullscreen, motion=6 if fullscreen else 0)
         finally:
             errors.seek(0)

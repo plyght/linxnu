@@ -10,10 +10,12 @@ from desktop_commands import KEYS, WIDTH, captures, dismiss, locked, require, se
 from applications import TERMINAL, fork_connection
 from launch import desktop_clients
 from private_bus import session_bus
+from selection_text import exchange
 from quickshell import LAYER
 from session import command_stream, desktop, root_image, session_owner, shared_root
 from shared_root import CWD, HEADER, REPLY, read
 from volumes import digest
+from wayland_text import text_selection
 
 
 def focused(session, panel, shell, app, count):
@@ -62,6 +64,21 @@ def wait_for_output(peer, name, shell):
             raise ValueError(f"Foot output check for {name!r} returned {status}, {count}")
         time.sleep(0.05)
     raise ValueError(f"Foot command produced no output in /tmp/{name.decode()}")
+
+
+def clipboard(session, peer, shell):
+    with text_selection(session) as selection:
+        type_line(session.seat, 'echo yes >/tmp/clipready; read -r -n 6 text && test "$text" = clip86 && '
+                  r"printf '\033]52;c;bGludXg4Ng==\a'")
+        wait_for_output(peer, b"clipready", shell)
+        selection.offer(b"clip86")
+        keys = (29, 42, KEYS["v"])
+        send_input(session.seat, [(1, k, 1) for k in keys] + [(1, k, 0) for k in reversed(keys)])
+        deadline = time.monotonic() + 20
+        while selection.read() != b"linux86":
+            require(time.monotonic() < deadline and shell.poll() is None, "Foot text transfer failed")
+            time.sleep(0.05)
+    print("PASS Foot pasted a Wayland selection into Bash and returned a new selection", flush=True)
 
 
 def scroll(session, root, bus, cwd, errors, bash, qs, stream):
@@ -133,6 +150,9 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, wri
             previous = session.seat.gettimeout()
             session.seat.settimeout(20)
             try:
+                if not writer:
+                    exchange(session)
+                    clipboard(session, observer, shell)
                 editor(session.seat, stream, save_home=bool(writer))
                 wait_for_output(observer, b"answer", shell)
                 type_line(session.seat, "niri msg -j version >/tmp/niri")

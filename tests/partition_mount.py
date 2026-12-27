@@ -97,6 +97,8 @@ def offline():
                  ("--setup", "1", "--user", USER, "--require", "cat"), ("--pond", *options),
                  ("--setup", "1", "--user", USER, "--foot"), ("--pond", "--user", USER, "--archives", "."),
                  ("--setup", "--user", USER, "--terminal"), ("--inspect", "--terminal"),
+                 ("--inspect", "--clipboard"), ("--check-desktop", "--clipboard"),
+                 ("--setup", "--user", USER, "--clipboard"),
                  ("--check-desktop", "--terminal"), ("--pond", "--user", USER, "--terminal", "--foot"),
                  ("--inspect", "--kit", "local.zip"), ("--pond", "--user", USER, "--kit", "local.zip"),
                  ("--setup", "--user", USER, "--kit", "local.zip", "--archives", "."),

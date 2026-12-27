@@ -408,7 +408,7 @@ def preflight_failure(errors):
 
 def run_desktop(root, args, cwd, report):
     with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, terminal=args.terminal, foot=args.foot,
-                             egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write,
+                             egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write, clipboard=args.clipboard,
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user)) as state:
         run_window(state)
@@ -514,6 +514,8 @@ def check_tools(args):
         service_name(args), "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
     if args.desktop:
         programs.extend(["dbus-daemon", desktop_runner(args.app_egl, args.selected, True)])
+        if args.clipboard:
+            programs.append("pasteboard")
     for name in programs:
         path = BUILD / name
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
@@ -543,6 +545,7 @@ def main():
     access.add_argument("--read-write", action="store_true",
                         help="Mount the partition read/write for this desktop. Requests macOS access if needed.")
     parser.add_argument("--window", action="store_true")
+    parser.add_argument("--clipboard", action="store_true", help="Transfer plain text with Command+Shift+V or C")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash in the panel with a private PTY")
     shell.add_argument("--foot", action="store_true", help="Use the installed Foot terminal")
@@ -580,10 +583,10 @@ def main():
             parser.error("Use unique program basenames and leave room for Bash.")
     elif args.require:
         parser.error("--require needs --prepare-commands or --setup")
-    if (not args.desktop and (args.window or args.app_egl or args.metal_buffers or args.terminal)) or (
+    if (not args.desktop and (args.window or args.app_egl or args.metal_buffers or args.terminal or args.clipboard)) or (
             (args.inspect or args.aurora_libs or args.prepare_commands) and (
                 args.selected or args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
-        parser.error("Use --window, --terminal, --app-egl and --metal-buffers with --desktop or --pond. "
+        parser.error("Use --window, --terminal, --clipboard, --app-egl and --metal-buffers with --desktop or --pond. "
                      "Use account, panel and terminal options to check or start a desktop.")
     if args.user is not None and (args.user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", args.user)):
         parser.error("Expected a non-root Linux username")

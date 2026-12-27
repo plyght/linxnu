@@ -25,6 +25,7 @@ enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
     BOOL _retry, _hidden;
 }
 @property (nonatomic) CGSize viewport;
+@property (nonatomic) int clipboardNotice;
 - (void)connect:(int)socket;
 - (void)disconnect;
 - (int)send:(uint16_t)kind code:(uint16_t)code value:(int32_t)value;
@@ -36,6 +37,31 @@ static int key(void *context, uint16_t code, int32_t value) {
     return [(__bridge LXSeat *)context send:LX_KEY code:code value:value];
 }
 
+static char clipboardRequest(BOOL enabled, BOOL focused, NSEventModifierFlags flags,
+                             NSString *characters, BOOL repeated) {
+    if (!enabled || !focused || repeated) return 0;
+    flags &= NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (flags != (NSEventModifierFlagCommand | NSEventModifierFlagShift)) return 0;
+    if ([characters isEqualToString:@"V"] || [characters isEqualToString:@"v"]) return 'P';
+    if ([characters isEqualToString:@"C"] || [characters isEqualToString:@"c"]) return 'Y';
+    return 0;
+}
+
+static int checkClipboardShortcuts(void) {
+    NSEventModifierFlags flags = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    if (clipboardRequest(YES,YES,flags,@"V",NO) != 'P' ||
+        clipboardRequest(YES,YES,flags,@"c",NO) != 'Y' ||
+        clipboardRequest(NO,YES,flags,@"V",NO) ||
+        clipboardRequest(YES,NO,flags,@"C",NO) ||
+        clipboardRequest(YES,YES,flags,@"V",YES) ||
+        clipboardRequest(YES,YES,flags,@"X",NO) ||
+        clipboardRequest(YES,YES,flags | NSEventModifierFlagOption,@"C",NO) ||
+        clipboardRequest(YES,YES,NSEventModifierFlagCommand,@"V",NO) ||
+        clipboardRequest(YES,YES,NSEventModifierFlagShift,@"C",NO)) return 1;
+    puts("Clipboard shortcut filter passed");
+    return 0;
+}
+
 @implementation LXSeat
 - (instancetype)initWithFrame:(NSRect)rect {
     self = [super initWithFrame:rect];
@@ -43,6 +69,7 @@ static int key(void *context, uint16_t code, int32_t value) {
         _keyboard.emit = key;
         _keyboard.context = (__bridge void *)self;
         _fd = -1;
+        _clipboardNotice = -1;
     }
     return self;
 }
@@ -62,6 +89,7 @@ static int key(void *context, uint16_t code, int32_t value) {
     [self cursor:NO];
     if (_fd >= 0) close(_fd);
     _fd = -1;
+    _clipboardNotice = -1;
     _count = 0;
 }
 - (void)flush {
@@ -100,8 +128,21 @@ static int key(void *context, uint16_t code, int32_t value) {
 }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)sendClipboardShortcut:(NSEvent *)event {
+    if (_clipboardNotice < 0 || event.type != NSEventTypeKeyDown) return NO;
+    char request = clipboardRequest(_fd >= 0,self.window.isKeyWindow,
+        event.modifierFlags,event.charactersIgnoringModifiers,event.isARepeat);
+    if (!request) return NO;
+    ssize_t n;
+    do n = send(_clipboardNotice,&request,1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    if (n != 1) NSBeep();
+    return YES;
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    return [self sendClipboardShortcut:event] || [super performKeyEquivalent:event];
+}
 - (void)keyDown:(NSEvent *)event {
-    if (event.isARepeat) return;
+    if (event.isARepeat || [self sendClipboardShortcut:event]) return;
     lx_keyboard_flags(&_keyboard,UINT16_MAX,event.modifierFlags);
     lx_keyboard_key(&_keyboard,event.keyCode,1);
 }
@@ -258,6 +299,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     CGSize _requested, _first;
     unsigned _completed, _resized;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
+    BOOL _clipboard;
     BOOL _verifyDrawable, _verifySidebar, _verifyCube, _verified, _entered;
     BOOL _pacing, _eager, _matched, _cancelledTick;
     BOOL _suspended, _deferred, _asleep, _didHide;
@@ -295,6 +337,8 @@ static int present(void *context, const struct lx_frame *frame) {
     _verifySidebar = argc >= 3 && !strcmp(argv[2],"--verify-sidebar");
     _verifyDrawable = _verifySidebar || (argc >= 3 && !strcmp(argv[2],"--verify-drawable"));
     if (_verifyDrawable) { --argc; ++argv; }
+    _clipboard = argc >= 3 && !strcmp(argv[2],"--clipboard");
+    if (_clipboard) { --argc; ++argv; }
     _argc = argc-1;
     _argv = argv+1;
     _notice = -1;
@@ -306,7 +350,7 @@ static int present(void *context, const struct lx_frame *frame) {
         _argc -= 2;
         _argv += 2;
     }
-    if (_verifyDrawable && _notice < 0) return nil;
+    if ((_verifyDrawable || _clipboard) && _notice < 0) return nil;
     _released = dispatch_semaphore_create(0);
     _metrics = [LXMetrics new];
     return self;
@@ -580,6 +624,7 @@ static int present(void *context, const struct lx_frame *frame) {
 - (void)closeSession {
     if (_closing || !_running) return;
     _closing = YES;
+    _view.clipboardNotice = -1;
     [_view blur];
     if (_pending.image) {
         [self retirePending];
@@ -597,6 +642,7 @@ static int present(void *context, const struct lx_frame *frame) {
         do n = send(_notice,"C",1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
         if (n == 1) {
             _requestedClose = YES;
+            _view.clipboardNotice = -1;
             [_view blur];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{
                 [self closeSession];
@@ -653,6 +699,7 @@ static int present(void *context, const struct lx_frame *frame) {
     int socket = desktop_winit_view(&_output);
     if (socket < 0) { [self finish:1]; return; }
     [_view connect:socket];
+    if (_clipboard) _view.clipboardNotice = _notice;
     _running = YES;
     fprintf(stderr,"Window starts at %ux%u, display link requests %d Hz\n",_output.width,_output.height,hz);
     if (_fullscreen) [_window toggleFullScreen:nil];
@@ -727,6 +774,9 @@ static int present(void *context, const struct lx_frame *frame) {
 @end
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1],"--check-clipboard-shortcuts")) {
+        @autoreleasepool { return checkClipboardShortcuts(); }
+    }
     if (argc < 2 || (strcmp(argv[1],"--window") && strcmp(argv[1],"--fullscreen") &&
         strcmp(argv[1],"--window-check"))) return desktop_linux_main(argc,argv);
     @autoreleasepool {
