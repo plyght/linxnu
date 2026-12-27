@@ -3,6 +3,12 @@
 check: check-pool check-scripts check-input-flow
 .PHONY: check-loader-calls
 check: check-loader-calls
+.PHONY: check-vim
+check: check-vim
+check-vim: | build
+	python3 -ISB -Werror tests/vim_adapter.py
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -pthread -DLINXNU_VIM tests/vim_timeout.c macos/vim.c -o build/test-vim-timeout
+	./build/test-vim-timeout
 check-loader-calls: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/loader_calls.c -o build/test-loader-calls
 	./build/test-loader-calls
@@ -118,7 +124,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/vfs.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG -DLINXNU_MEDIA_READER -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/vfs.c macos/assets.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_DESKTOP_COMMANDS -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/events.c
-	$(HOSTCC) -std=gnu11 -DLINXNU_CLIENT_EGL -DLINXNU_DESKTOP_COMMANDS -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/events.c threads/runtime.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_VIM -DLINXNU_CLIENT_EGL -DLINXNU_DESKTOP_COMMANDS -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c macos/process.c macos/events.c threads/runtime.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_DURABILITY -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DLINXNU_PERSISTENCE -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c lab/root.c lab/volume.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/inspect.c

@@ -143,14 +143,16 @@ long terminal_group(slot pid, slot group, pid_t session) {
 }
 
 long terminal_select(int fd, const slot *r, range_fn check) {
-    if (r[0] != 1 || !r[1] || r[2]) return -38;
-    slot read_set, exception_set = 0;
-    if (!check(r[1], sizeof read_set, 1)) return -14;
-    memcpy(&read_set, (void *)r[1], sizeof read_set);
-    if (!(read_set & 1)) return -38;
-    if (r[3]) {
-        if (!check(r[3], sizeof exception_set, 1)) return -14;
-        memcpy(&exception_set, (void *)r[3], sizeof exception_set);
+    if (r[0] != 1) return -38;
+    static const short interests[] = {POLLIN, POLLOUT, POLLPRI};
+    static const short ready[] = {POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI};
+    short events = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (!r[i + 1]) continue;
+        slot mask;
+        if (!check(r[i + 1], sizeof mask, 1)) return -14;
+        memcpy(&mask, (void *)r[i + 1], sizeof mask);
+        if (mask & 1) events |= interests[i];
     }
     int timeout = -1;
     if (r[4]) {
@@ -171,12 +173,15 @@ long terminal_select(int fd, const slot *r, range_fn check) {
             if (mask) return -38;
         }
     }
-    struct pollfd p = {fd, POLLIN | ((exception_set & 1) ? POLLPRI : 0), 0};
-    if (poll(&p, 1, timeout) < 0) return errno == EINTR ? -4 : -5;
+    struct pollfd p = {fd, events, 0};
+    if (poll(&p, events != 0, timeout) < 0) return errno == EINTR ? -4 : -5;
     if (p.revents & POLLNVAL) return -9;
-    read_set = !!(p.revents & (POLLIN | POLLHUP | POLLERR));
-    exception_set = !!(p.revents & POLLPRI);
-    memcpy((void *)r[1], &read_set, sizeof read_set);
-    if (r[3]) memcpy((void *)r[3], &exception_set, sizeof exception_set);
-    return (long)(read_set + exception_set);
+    long count = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (!r[i + 1]) continue;
+        slot mask = (events & interests[i]) && (p.revents & ready[i]);
+        memcpy((void *)r[i + 1], &mask, sizeof mask);
+        count += (long)mask;
+    }
+    return count;
 }

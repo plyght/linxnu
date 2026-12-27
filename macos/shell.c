@@ -641,6 +641,9 @@ static int run_processes(int channel) {
 #else
         long status = enter_ash(session_stack());
 #endif
+#ifdef LINXNU_VIM
+        lx_vim_delete_timer();
+#endif
 #ifdef LINXNU_DESKTOP_COMMANDS
 #ifdef LINXNU_CLIENT_EGL
         if (session_graphics && (!desktop_egl_stop() || status == LONG_MIN)) return 126;

@@ -17,6 +17,7 @@ from private_bus import session_bus
 from session import desktop, root_image, session_owner, shared_root
 from session_bus import call
 from volumes import digest
+from winit import HEIGHT
 
 BASE = [dict(LAYER, namespace="pond-wallpaper", layer="Background"), dict(LAYER, namespace="pond-sidebar")]
 CALENDAR = dict(MENU, namespace="pond-calendar-winit")
@@ -75,6 +76,7 @@ def wait_for(session, frames, layers, visible, failure):
         if visible(frame) and session.request("Layers") == {"Layers": layers}:
             return frame
         require(time.monotonic() < deadline, failure)
+    raise ValueError(failure)
 
 
 def ready(frame):
@@ -86,39 +88,64 @@ def ready(frame):
             len(set(memoryview(sky).cast("I"))) > 32 and frame.count(bytes.fromhex("241810ff")) > 240000)
 
 
-def toggle_sidebar(session, stream, initial, original):
-    def geometry(frame):
-        row = region(frame, 0, 520, WIDTH, 1)
-        fill = bytes.fromhex("241810ff")
-        return row.find(fill * 64) // 4, row.count(fill)
+def bash_geometry(frame):
+    row = region(frame, 0, 520, WIDTH, 1)
+    fill = bytes.fromhex("241810ff")
+    return row.find(fill * 64) // 4, row.count(fill)
 
-    def check_focus():
+
+def toggle_sidebar(session, stream, original):
+    height = original["layout"]["window_size"][1]
+    gap = (HEIGHT - height) // 2
+    expanded = 166
+    compact = 58
+    width = (WIDTH - expanded - 3 * gap) // 2
+    growth = (expanded - compact) // 2
+    observed = None
+
+    def check_focus(expected):
         window, = session.request("Windows")["Windows"]
         require(window["id"] == original["id"] and window["is_focused"] and
                 window["workspace_id"] == original["workspace_id"], "Toggling Pond lost the active Bash window")
+        size = window["layout"]["window_size"]
+        require(size == [expected, height], f"Expected Bash to measure {expected}x{height}, got {size}")
 
-    edge, width = geometry(initial)
-    require(edge >= 166, "Missing Bash alongside the expanded sidebar")
+    def full(frame):
+        left, size = bash_geometry(frame)
+        return (size == width and (left == expanded + gap or abs(2 * left + size - WIDTH - expanded) <= 1)
+                and ready(frame) and prompt(frame) is not None)
+
+    initial = wait_for(session, stream, BASE, full, "Pond clock, date, workspace, sky or Bash layout missing")
+    check_focus(width)
+    edge, _ = bash_geometry(initial)
+    print("PASS Pond daylight wallpaper, clock and live workspace map alongside Bash", flush=True)
 
     def collapsed(frame):
-        left, size = geometry(frame)
-        if left < 58 or max(region(frame, 15, 94, 38, 20)[::4]) < 200:
+        nonlocal observed
+        left, size = bash_geometry(frame)
+        clock = max(region(frame, 15, 94, 38, 20)[::4])
+        date = region(frame, 115, 15, 40, 44)[::4]
+        observed = left, size, clock, max(date) - min(date)
+        if size != width + growth or clock < 200 or max(date) - min(date) >= 64:
             return False
-        if 2 * edge + width == WIDTH + 166:
-            return 2 * left + size == WIDTH + 58
-        return left == edge - 108
+        if edge == expanded + gap:
+            return left in (edge, compact + gap)
+        return abs(2 * left + size - WIDTH - compact) <= 1
 
     toggle = ((1, 56, 1), (1, KEYS["b"], 1), (1, KEYS["b"], 0), (1, 56, 0))
     send_input(session.seat, toggle)
-    wait_for(session, stream, BASE, collapsed,
-             "Pond did not show the compact clock and return space to Bash")
-    check_focus()
+    try:
+        wait_for(session, stream, BASE, collapsed, "Pond did not show the compact clock and return space to Bash")
+    except ValueError as error:
+        raise ValueError(f"{error}, started at x={edge} width={width}, "
+                         f"last (x, width, clock, date contrast)={observed}") from error
+    check_focus(width + growth)
     send_input(session.seat, toggle)
-    wait_for(session, stream, BASE,
-             lambda f: geometry(f) == (edge, width) and ready(f) and prompt(f) is not None,
+    wait_for(session, stream, BASE, lambda f: full(f) and bash_geometry(f)[0] == edge,
              "Pond did not restore the expanded sidebar and Bash prompt")
-    check_focus()
+    check_focus(width)
     print("PASS Pond Alt+B returned 108 pixels to Niri and restored the same Bash workspace", flush=True)
+    return prompt(initial)
 
 
 def choose_north(session, stream):
@@ -216,11 +243,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, caller
         with desktop_clients(session, root, bus, cwd, errors, bash, [*panel, "--pond-sidebar"],
                              applications=names) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
-            initial = wait_for(session, stream, BASE, lambda f: ready(f) and prompt(f) is not None,
-                               "Pond clock, date, workspace, sky or command prompt missing")
-            empty = prompt(initial)
-            print("PASS Pond daylight wallpaper, clock and live workspace map alongside Bash", flush=True)
-            toggle_sidebar(session, stream, initial, original)
+            empty = toggle_sidebar(session, stream, original)
             click(session, 80, 36)
             today = bytes.fromhex("f7a6cbff")
             wait_for(session, stream, [*BASE, CALENDAR], lambda f: region(f, 176, 86, 264, 226).count(today) >= 300,

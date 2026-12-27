@@ -101,6 +101,10 @@ extern const struct dependency bundle_extras[] __asm__("_bundle_extras");
 extern const slot bundle_count __asm__("_bundle_count");
 extern const struct program bundle_programs[] __asm__("_bundle_programs");
 extern const unsigned char bundle_egl[] __asm__("_bundle_egl");
+#ifdef LINXNU_VIM
+int lx_vim_timer_active(void);
+void lx_vim_delete_timer(void);
+#endif
 #if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
 extern int session_graphics;
 #endif

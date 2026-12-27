@@ -551,6 +551,9 @@ static long execute(const slot *r) {
 }
 
 static long clone_process(const slot *r) {
+#ifdef LINXNU_VIM
+    if (lx_vim_timer_active()) return -11;
+#endif
 #if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
     if (session_graphics) return -11;
 #endif

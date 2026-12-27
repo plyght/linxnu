@@ -696,9 +696,13 @@ python3 -B loader/media.py --pond --user USER --authorize-read --terminal-app lu
 The mounted Aurora test also prepared `vim`, `foot` and `cat`. Discovery
 found Vim as a terminal app. The installed Vim 9.2 read the GNOME edit
 in Ex mode and wrote a temporary file that cat read back on the same
-read-only session. The loader accepts Vim's specific
-`/usr/lib/perl5/5.44/core_perl/CORE` search path. Perl plugins and a
-full interactive Vim session remain unverified.
+read-only session. In the Linux reference build, launching Vim from Pond
+opened Foot. The command `:view notes.txt` displayed the line written by
+GNOME Text Editor. Quitting Vim returned focus to Bash on the same desktop.
+The loader checks the exact Arch ARM64 Vim 9.2.1571 executable before
+adapting its three regex timer functions to a monotonic host timer. It
+accepts Vim's specific `/usr/lib/perl5/5.44/core_perl/CORE` search path.
+Perl plugins and interactive use of other Vim builds remain unverified.
 
 Both launch options are repeatable. Pond lists up to 32 apps in total.
 Each name must identify a prepared executable under `/usr/bin`. The

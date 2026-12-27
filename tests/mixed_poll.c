@@ -318,11 +318,34 @@ static void notifications(int counter) {
     puts("PASS mixed Linux ppoll with a shared inotify queue, regular file and desktop counter");
 }
 
+static void terminal_sets(int master, int slave) {
+    word input = 1, output = 0, except = 1;
+    long timeout[2] = {0, 0};
+    word args[6] = {1, (word)&input, (word)&output, (word)&except, (word)timeout, 0};
+    assert(!terminal_select(slave, args, accessible));
+    assert(!input && !output && !except);
+    input = 1;
+    args[2] = 2;
+    assert(terminal_select(slave, args, accessible) == -14 && input == 1);
+    args[2] = (word)&output;
+    assert(write(master, "v\n", 2) == 2);
+    timeout[0] = 2;
+    assert(terminal_select(slave, args, accessible) == 1);
+    assert(input == 1 && !output && !except);
+    output = 1;
+    assert(terminal_select(slave, args, accessible) == 2);
+    assert(input == 1 && output == 1 && !except);
+    char buf[2];
+    assert(read(slave, buf, 2) == 2 && !memcmp(buf, "v\n", 2));
+    puts("PASS terminal pselect6 with empty and active output sets");
+}
+
 int main(int argc, char **argv) {
     int low[2], master, slave, input = dup(0);
     int service = argc == 2 ? desktop_channel(argv[1]) : -1;
     assert(argc == 1 || (argc == 2 && service >= 3));
     assert(input >= 0 && !openpty(&master, &slave, NULL, NULL, NULL));
+    terminal_sets(master, slave);
     assert(dup2(slave, 0) == 0 && !close(slave));
     assert(!session_begin(service, SESSION_SCRIPT, accessible, 0));
     assert(dup2(input, 0) == 0 && !close(input));
