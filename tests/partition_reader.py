@@ -195,11 +195,15 @@ def offline():
     require({"LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(client_env()), "Inherited storage handles")
     print("PASS bounded partition selection and invalid device rejection")
     command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--metal-buffers"]
-    for flag in ("--n", "--net", "--read-w", "--authorize-r", "--clip"):
+    for flag in ("--n", "--net", "--read-w", "--authorize-r", "--clip", "--installed"):
         result = subprocess.run([*command[:-1], "--pond", "--user", "linxnu", flag], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
         require(result.returncode == 2 and b"unrecognized arguments" in result.stderr,
                 f"Accepted an abbreviated permission flag {flag}")
+    result = subprocess.run([*command[:-1], "--desktop", "--installed-apps"], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=10)
+    require(result.returncode == 2 and b"--installed-apps requires --pond" in result.stderr,
+            "Installed programs listed outside Pond")
     for options in (("--inspect",), ("--setup", "--user", "linxnu"), ("--desktop",), ("--check-desktop",),
                     ("--prepare-commands", "24"), ("--aurora-libs",)):
         result = subprocess.run([*command[:-1], *options, "--network"], stdin=subprocess.DEVNULL,

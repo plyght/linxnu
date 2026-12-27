@@ -72,10 +72,14 @@ def supported(files, verified=None, *, extra=()):
     return names
 
 
-def available(command, verified=None, *, extra=()):
+def linked_files(command):
     linked = subprocess.check_output([*command, "--list-commands"], stdin=subprocess.DEVNULL,
                                      env=client_env(), text=True, timeout=20)
-    return supported(set(linked.splitlines()), verified, extra=extra)
+    return set(linked.splitlines())
+
+
+def available(command, verified=None, *, extra=()):
+    return supported(linked_files(command), verified, extra=extra)
 
 
 def menu_commands(names, *, writable=False, extra=()):
@@ -110,7 +114,7 @@ def fork_connection(source):
         raise
 
 
-def desktop_terms(data):
+def desktop_fields(data):
     if not 0 < len(data) <= MAX_DESKTOP or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", data):
         return None
     desktop = configparser.RawConfigParser(delimiters=("=",), comment_prefixes=("#",))
@@ -125,6 +129,13 @@ def desktop_terms(data):
     if (fields.get("Type") != "Application" or not fields.get("Name") or
             any(fields.get(key, "false") != "false" for key in ("Hidden", "NoDisplay"))):
         return None
+    return fields
+
+
+def desktop_terms(data):
+    fields = desktop_fields(data)
+    if fields is None:
+        return None
     terms = {}
     for key in ("Name", "GenericName", "Keywords", "Comment"):
         text = fields.get(key, "")
@@ -133,9 +144,23 @@ def desktop_terms(data):
     return " ".join(terms)[:320].rstrip()
 
 
-def desktop_entries(channel, entries, *, extra=()):
-    choices = COMMANDS | extra_commands(extra)
-    if len(entries) > MAX_APPS or any(name not in choices for name in entries):
+def desktop_launch(name, data):
+    fields = desktop_fields(data)
+    if (fields is None or not APP_NAME.fullmatch(name) or fields.get("DBusActivatable", "false") != "false"
+            or any(key in fields for key in ("OnlyShowIn", "NotShowIn", "Path"))):
+        return None
+    executable = (name, "/usr/bin/" + name)
+    parts = fields.get("Exec", "").split()
+    terminal = fields.get("Terminal", "false")
+    if (not parts or parts[0] not in executable or fields.get("TryExec", name) not in executable or
+            terminal not in ("true", "false") or (len(parts) > 1 and
+            (len(parts) != 2 or parts[1] not in ("%f", "%F", "%u", "%U")))):
+        return None
+    return terminal == "true"
+
+
+def read_desktop_files(channel, entries, *, discover=False):
+    if len(entries) > 512 or any(not APP_NAME.fullmatch(name) for name in entries):
         raise ValueError("Unexpected desktop entry")
 
     def inspect(fd):
@@ -154,15 +179,15 @@ def desktop_entries(channel, entries, *, extra=()):
         for component in (b"/usr\0", b"share\0", b"applications\0"):
             parent, _ = filesystem_request(channel, 56, parent, flags | 0o40000, body=component)
             if parent == -2:
-                return dict.fromkeys(entries, "")
+                return {} if discover else dict.fromkeys(entries, "")
             if parent < 0:
                 return {}
             stack.callback(filesystem_request, channel, 57, parent)
             if not stat.S_ISDIR(inspect(parent)[0]):
-                return dict.fromkeys(entries, "")
+                return {} if discover else dict.fromkeys(entries, "")
         for name in entries:
             fd, _ = filesystem_request(channel, 56, parent, flags, body=name.encode("ascii") + b".desktop\0")
-            if fd == -2:
+            if fd == -2 and not discover:
                 result[name] = ""
             if fd < 0:
                 continue
@@ -171,11 +196,35 @@ def desktop_entries(channel, entries, *, extra=()):
                 if not stat.S_ISREG(mode) or not 0 < size <= MAX_DESKTOP:
                     continue
                 count, data = filesystem_request(channel, 67, fd, size, limit=size)
-                if count == len(data) == size and (terms := desktop_terms(data)) is not None:
-                    result[name] = terms
+                if count == len(data) == size:
+                    parsed = desktop_launch(name, data) if discover else desktop_terms(data)
+                    if parsed is not None:
+                        result[name] = parsed
             finally:
                 filesystem_request(channel, 57, fd)
     return result
+
+
+def desktop_entries(channel, entries, *, extra=()):
+    choices = COMMANDS | extra_commands(extra)
+    if len(entries) > MAX_APPS or any(name not in choices for name in entries):
+        raise ValueError("Unexpected desktop entry")
+    return read_desktop_files(channel, entries)
+
+
+def installed_apps(channel, files, verified, *, extra=()):
+    if not verified or len(verified) > 512:
+        raise ValueError("Installed apps require a verified desktop.")
+    names = supported(files, verified, extra=extra)
+    candidates = sorted(name for name, ok in verified.items() if ok and name not in COMMANDS and
+                        name not in names and APP_NAME.fullmatch(name) and "/usr/bin/" + name in files)
+    if not candidates or len(names) == MAX_APPS:
+        return names, extra
+    records = read_desktop_files(channel, candidates, discover=True)
+    additions = tuple((name, terminal) for name, terminal in records.items()
+                      if not terminal or "foot" in names)[:MAX_APPS - len(names)]
+    extra = (*extra, *additions)
+    return supported(files, verified, extra=extra), extra
 
 
 def visible_entries(channel, entries, extra):

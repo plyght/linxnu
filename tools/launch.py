@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from applications import FOOT, available, menu
+from applications import FOOT, available, installed_apps, linked_files, menu
 from pond_settings import preferences
 from private_bus import session_bus
 from pty_bridge import terminal_stream
@@ -201,8 +201,11 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
-                        verified=None, writable=False, clipboard=False, extra=(), network=False):
-    names = available([BUILD / runner], verified, extra=extra) if show_apps else ()
+                        verified=None, writable=False, clipboard=False, extra=(), network=False, discover=False):
+    if discover and show_apps:
+        names, extra = installed_apps(root.shell, linked_files([BUILD / runner]), verified, extra=extra)
+    else:
+        names = available([BUILD / runner], verified, extra=extra) if show_apps else ()
     if show_apps and foot and "foot" not in names:
         raise ValueError("The selected desktop needs to include foot for --foot.")
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]

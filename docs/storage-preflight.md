@@ -487,6 +487,17 @@ instructions. Missing entries retain the built-in labels. Hidden entries
 and malformed records stay out of the menu. Bash can still run the verified
 commands.
 
+With `--pond --installed-apps`, the launcher looks for a same-name
+`.desktop` file for each additional prepared, verified program. Its
+`Exec` field must name the executable directly by basename or full
+`/usr/bin` path. A single optional file or URL field code is allowed
+and omitted when opening the program. Linxnu always constructs the
+command from the verified basename. It never runs the entry as shell
+text. Entries that need a particular desktop, a working directory,
+D-Bus activation or other arguments are skipped. `Terminal=true`
+requires the verified Foot terminal. Built-in apps and explicit
+selections take priority within the 32-entry limit.
+
 To add an installed program outside the built-in list, use `--require NAME`
 at setup. At launch, add `--app NAME` to `--pond` for a standalone program
 or `--terminal-app NAME` to open it in Foot. For example, on a test

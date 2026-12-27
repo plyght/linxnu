@@ -1,5 +1,5 @@
 from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
-from applications import MAX_DESKTOP, desktop_entries, desktop_terms
+from applications import MAX_DESKTOP, desktop_entries, desktop_launch, desktop_terms
 
 
 MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
@@ -23,6 +23,14 @@ def check_metadata():
                  b"[Desktop Entry]\nType=Application\n", entry + b"Comment=" + b"x" * MAX_DESKTOP):
         require(desktop_terms(data) is None, "Accepted an incomplete or oversized desktop entry")
     require(len(desktop_terms(entry + b"Keywords=" + b"x" * 2048)) == 320, "Unbounded search terms")
+    require(desktop_launch("nnn", data=entry + b"Exec=nnn %f\nTerminal=true") is True and
+            desktop_launch("nnn", entry + b"Exec=/usr/bin/nnn\nTryExec=nnn") is False,
+            "Trusted desktop command or terminal choice was lost")
+    for arguments in (b"", b"other", b"nnn;x", b"nnn %i", b"nnn %f %u", b"nnn --launch", b"/tmp/nnn",
+                      b"sh -c nnn", b"nnn\nTryExec=other", b"nnn\nTerminal=yes", b"nnn\nPath=/tmp",
+                      b"nnn\nDBusActivatable=true", b"nnn\nHidden=true", b"nnn\nOnlyShowIn=GNOME;"):
+        require(desktop_launch("nnn", entry + b"Exec=" + arguments) is None,
+                "Accepted a launcher that needs different execution semantics")
     try:
         desktop_entries(None, ("../other",))
     except ValueError:

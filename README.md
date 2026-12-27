@@ -18,6 +18,8 @@ Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](
 
 To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.
 
+For automatic discovery, add `--installed-apps` to `--pond`. Pond lists verified commands with matching launchers under `/usr/share/applications`. It opens terminal entries in Foot when available. Entries that point to wrappers or require arguments stay out of the list.
+
 For installed Wayland utilities, setup accepts `--require wmenu --require fuzzel --require grim`. From Bash, try `printf 'one\ntwo\n' | fuzzel --dmenu` or pipe the list into `wmenu`. The [Wayland test](tests/wayland_menu.py) runs both menus and uses Grim in a second shell to capture Niri while Fuzzel has keyboard focus. The capture includes Linux desktop pixels only.
 
 On a disposable test installation, `python3 -B loader/media.py --pond --user NAME --read-write` requests a writable mount for the whole session. The expanded sidebar shows the Linux home directory's actual mount mode. With **Home · Read/write**, an app can change the file while the desktop is open. Quitting cannot undo the change. The [supported Btrfs layouts](docs/storage-preflight.md) include Aurora’s `root` and `home` pair and Arch’s `@` and `@home` pair on a single partition.

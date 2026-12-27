@@ -464,7 +464,7 @@ def run_desktop(root, args, cwd, report):
                              egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write, clipboard=args.clipboard,
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user),
-                             extra=args.extra, network=args.network) as state:
+                             extra=args.extra, network=args.network, discover=args.installed_apps) as state:
         run_window(state)
 
 
@@ -615,6 +615,8 @@ def main():
                         help="Require this program for --prepare-commands or --setup. Repeat for more programs.")
     parser.add_argument("--app", metavar="NAME", action="append", default=[],
                         help="Add a prepared executable to Pond's Apps menu. Repeat for more programs.")
+    parser.add_argument("--installed-apps", action="store_true",
+                        help="List prepared programs with matching desktop entries in Pond's Apps menu.")
     parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
                         help="Add a prepared executable to Pond's Apps menu and open it in Foot.")
     parser.add_argument("--qt-egl", action="store_true")
@@ -625,6 +627,8 @@ def main():
     args = parser.parse_args()
     if args.network and not args.pond:
         parser.error("--network requires --pond")
+    if args.installed_apps and not args.pond:
+        parser.error("--installed-apps requires --pond")
     args.extra = tuple((name, terminal) for terminal, names in ((False, args.app), (True, args.terminal_app))
                        for name in names)
     if args.extra:
