@@ -10,6 +10,7 @@ Item {
     property bool sidebar: false
     property var commands: []
     property var keywords: []
+    property var labels: []
     readonly property bool ready: link.connected && commands.length > 0
     readonly property bool pressing: hit.pressed
     width: sidebar ? parent.width : 92
@@ -30,6 +31,9 @@ Item {
     }
 
     function title(name) {
+        const label = labels[commands.indexOf(name)]
+        if (label && label.toLowerCase() !== name.toLowerCase())
+            return label + " (" + name + ")"
         switch (name) {
         case "foot": return "Foot terminal"
         case "mg": return "Mg text editor"
@@ -94,12 +98,15 @@ Item {
         }
         const entries = apps.map(app => Array.isArray(app) ? app : [app, ""])
         const names = entries.map(entry => entry[0])
-        if (!entries.every((entry, i) => entry.length === 2 && typeof entry[0] === "string"
+        if (!entries.every((entry, i) => (entry.length === 2 || entry.length === 3) && typeof entry[0] === "string"
                            && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,62}$/.test(entry[0]) && names.indexOf(entry[0]) === i
-                           && typeof entry[1] === "string" && /^[a-z0-9 ]{0,320}$/.test(entry[1]))) {
+                           && typeof entry[1] === "string" && /^[a-z0-9 ]{0,320}$/.test(entry[1])
+                           && (entry.length === 2 || (typeof entry[2] === "string"
+                               && /^[^<>&/\\\x00-\x1f\x7f]{1,64}$/.test(entry[2]))))) {
             link.connected = false
             return
         }
+        labels = entries.map(entry => entry[2] || "")
         keywords = entries.map(entry => entry[1])
         commands = names
     }

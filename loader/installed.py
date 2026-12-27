@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import copy
+import re
 import shlex
 import socket
 import struct
@@ -13,8 +14,8 @@ import gtk_icons
 import sqlite_wal
 import vim_timeout
 from catalog import ELFS
-from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, TRACKER_PARSER, ThreadImage, UTILITIES, client_resources,
-                     generate, program_record, python_files, python_sources, write_bundle)
+from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, TRACKER_PARSER, ZSH_MODULES, ThreadImage, UTILITIES,
+                     client_resources, generate, program_record, python_files, python_sources, write_bundle)
 from egl_client import (LINKED_VULKAN, VULKAN_CLIENTS, VULKAN_LOADER, WAYLAND_CLIENT,
                         check_programs, linked_vulkan, needs_egl)
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, mapped_size, require, resolve
@@ -233,6 +234,24 @@ class Files:
                     graph.append(elf)
                     included.add(elf.name)
 
+    def zsh_modules(self, graph):
+        versions = set(re.findall(rb"\0/usr/lib/zsh/([0-9]{1,3}(?:\.[0-9]{1,3}){1,3})\0", graph[0].data))
+        if len(versions) != 1:
+            return None
+        base = Path("usr/lib/zsh", versions.pop().decode("ascii"), "zsh")
+        if base / ZSH_MODULES[0] not in self:
+            return None
+        initial = {elf.name for elf in graph[1:]}
+        start = len(graph)
+        for name in ZSH_MODULES:
+            path = base / name
+            if path in self:
+                module = self.images[path]
+                require(not module.interp and not module.soname and not module.runpath and
+                        set(module.needed) <= initial, "unsupported Zsh module dependencies")
+                graph.append(module)
+        return start
+
     def tracker_parser(self, graph):
         require(TRACKER_PARSER in self, "missing installed TinySPARQL parser")
         parser = self.images[TRACKER_PARSER]
@@ -352,6 +371,8 @@ class Files:
             elif desktop and graph[0].name == "nautilus" and any(elf.name == "libtinysparql-3.0.so.0" for elf in graph):
                 module_start = len(graph)
                 self.tracker_parser(graph)
+            elif desktop and graph[0].name == "zsh":
+                module_start = self.zsh_modules(graph)
             size = sum(mapped_size(obj.elf) for obj in target.objects)
             size += sum(mapped_size(elf) for elf in graph if elf.name not in target.ids)
             require(size <= MAX_PLAN, "combined ELF mapping limit reached")
@@ -420,6 +441,8 @@ class Files:
             if terminals and "foot" in available:
                 graphical.extend(("foot", *terminals))
             priority = (*graphical, *priority)
+        if desktop and "fish" in required:
+            priority = ("uname", "mkdir", *priority)
         order = {name: i for i, name in enumerate(dict.fromkeys(priority))}
         for name in sorted(set(available) - set(names),
                            key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):

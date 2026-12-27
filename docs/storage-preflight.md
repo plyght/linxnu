@@ -672,13 +672,17 @@ only to require that particular graphics demo. The `--pond` shortcut selects
 `--desktop --selected --pond-sidebar --metal-buffers`.
 
 Pond searches the prepared applications by their labels and command names.
-For a matching entry under `/usr/share/applications`, it also indexes words
-from the installed name, generic name, comment and keywords. For example,
-the Arch entry for nnn includes “Explorer”. Linxnu uses bounded reads of
-root-owned entries in root-owned directories and ignores their launch
-instructions. Missing entries retain the built-in labels. Hidden entries
-and malformed records stay out of the menu. Bash can still run the verified
-commands.
+It also indexes words from the installed name, generic name, comment and
+keywords. For example, the Arch entry for nnn includes “Explorer”.
+At launch, Pond checks up to 512 entries under the Linux account’s
+`~/.local/share/applications` as well as the system directory. It reads
+regular files through directories owned by that account or, for system
+entries, by root. It skips symlinks and files writable by other users.
+A personal entry replaces a system entry with the same desktop ID.
+A hidden replacement suppresses that entry. A short personal name can
+appear beside the verified command, such as `Aurora Console (fish)`.
+The executable still needs to be in the prepared set. Use `--require`
+at setup for a command that only has a personal launcher.
 
 Both `--setup` and `--pond` discover installed apps automatically. To
 skip discovery, add `--no-installed-apps` at both steps. Explicit
@@ -743,6 +747,21 @@ The loader checks the exact Arch ARM64 Vim 9.2.1571 executable before
 adapting its three regex timer functions to a monotonic host timer. It
 accepts Vim's specific `/usr/lib/perl5/5.44/core_perl/CORE` search path.
 Perl plugins and interactive use of other Vim builds remain unverified.
+
+For Fish and Zsh, include `--require foot --require fish --require zsh
+--require cat` at setup. Add `--terminal-app fish --terminal-app zsh`
+to the Pond launch. Both open in Foot with the mounted home and the
+Linux account’s permissions. The main command window still runs Bash.
+The session uses a valid static hostname from the installation when
+available. It leaves the Mac’s hostname alone.
+
+On a disposable Aurora installation, the Linux reference opened Fish
+4.10.0 and Zsh 5.9.3 from Pond. Zsh loaded its installed line editor.
+Fish starts with job control off in this terminal because threaded
+processes cannot use the full Linux fork and job control path. On a
+read-only mount it starts in private mode with a temporary cache.
+On a writable mount it uses the installed home for its history.
+Shell startup files and plugins may need more commands or services.
 
 Both launch options are repeatable. Pond lists up to 32 apps in total.
 Each name must identify a prepared executable under `/usr/bin`. The

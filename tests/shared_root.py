@@ -277,6 +277,8 @@ cd /tmp
 cat "$XDG_RUNTIME_DIR/note"
 python3.14 -I -B -S -c '
 import posix as os
+if os.stat("/etc/hostname").st_uid == 0:
+    assert os.uname().nodename == "demo-42.lab"
 assert os.getresuid() == (1100,) * 3
 assert os.getresgid() == (1101,) * 3
 assert os.getgroups() == []
@@ -394,6 +396,8 @@ def account(path, command, cwd, errors):
         if session_owner(root, "linxnu") != (1100, 1101):
             raise ValueError("Incorrect Linux account")
         for peer in root:
+            if path.name == "ext4.img" and call(peer, 160)[65:130].rstrip(b"\0") != b"demo-42.lab":
+                raise ValueError("Missing installed hostname")
             peer.settimeout(20)
             call(peer, 174, expected=1100)
             call(peer, 177, expected=1101)
@@ -432,7 +436,7 @@ def reject_account(path, command, cwd, name):
     raise ValueError("Unexpected Linux account accepted")
 
 
-def account_records(path, command, cwd):
+def account_records(path, command, cwd, default_node):
     for name in ("root", "missing", "", "a" * 33, "../root", "0", "linxnu:"):
         reject_account(path, command, cwd, name)
     if path.name != "ext4.img":
@@ -445,18 +449,28 @@ def account_records(path, command, cwd):
             start = image.find(original)
             if start < 0 or image.find(original, start + 1) >= 0:
                 raise ValueError("Expected exactly one generated account file")
+            hostname = b"demo-42.lab\n"
+            offset = image.find(hostname)
+            if offset < 0 or image.find(hostname, offset + 1) >= 0:
+                raise ValueError("Expected exactly one generated hostname file")
+
             def set_shell(shell):
                 suffix = b":/home/linxnu:/usr/bin/bash\n"
                 value = (b":/home/linxnu:" + shell + b"\n").rjust(len(suffix), b"x")
                 image[start:start + len(original)] = original.removesuffix(suffix) + value
                 image.flush()
 
-            for shell in (b"/usr/bin/fish", b"/bin/zsh", b"/usr/bin/sh", b"/bin/dash"):
+            for shell, node in ((b"/usr/bin/fish", b"Lab-Node.dev"), (b"/bin/zsh", b"demo-42.la?\n"),
+                                (b"/usr/bin/sh", b"demo-42..ab\n"), (b"/bin/dash", b"demo\x0042.lab\n")):
+                image[offset:offset + len(hostname)] = node
                 set_shell(shell)
                 with root_image(copy) as source, tempfile.TemporaryFile() as errors:
                     with shared_root(command, source, cwd, errors, user="linxnu") as root:
                         if session_owner(root, "linxnu") != (1100, 1101):
                             raise ValueError("Login shell changed the selected identity")
+                        expected = node.ljust(65, b"\0") if node == b"Lab-Node.dev" else default_node
+                        if any(call(peer, 160)[65:130] != expected for peer in root):
+                            raise ValueError("Unexpected Linux nodename")
             for shell in (b"/bin/false", b"/bin/nologin", b"/tmp/bash", b"/bin/sh -i", b"fish", b""):
                 set_shell(shell)
                 reject_account(copy, command, cwd, "linxnu")
@@ -466,6 +480,7 @@ def account_records(path, command, cwd):
                 image[start:start + len(original)] = original.replace(old, new)
                 image.flush()
                 reject_account(copy, command, cwd, "linxnu")
+    print("PASS static Linux hostname and fallback for templates, empty labels and embedded NUL")
     print("PASS regular login shells accepted and disabled, malformed, missing and ambiguous Linux accounts refused")
 
 
@@ -474,13 +489,14 @@ def test(path, command, poll=False):
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
             with root_image(path) as image, shared_root(command, image, cwd, errors) as root:
+                default_node = call(root.shell, 160)[65:130]
                 if poll:
                     fd = root.shell.fileno()
                     subprocess.run(["build/test-mixed-poll", str(fd)], pass_fds=(fd,),
                                    stdin=subprocess.DEVNULL, timeout=30, check=True)
                 exercise(root)
             account(path, command, cwd, errors)
-            account_records(path, command, cwd)
+            account_records(path, command, cwd, default_node)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)

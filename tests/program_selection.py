@@ -153,6 +153,20 @@ def python_commands(source, commands):
         rejected(lambda: Files(Inventory(changed)).select(5, request), "SHA-256 mismatch for " + Path(name).name)
 
 
+def zsh_commands(source, cat):
+    module = "/usr/lib/zsh/5.9.3/zsh/zle.so"
+    version = b"\0/usr/lib/zsh/5.9.3\0"
+    for value in (b"", b"\0/usr/lib/zsh/../../bin\0", version + b"\0/usr/lib/zsh/5.10\0", version):
+        reader = Inventory({**source, "/usr/bin/zsh": cat + value})
+        files = Files(reader)
+        bundle, _ = files.select(2, ("zsh",), desktop=True)
+        require((module in reader.requests) == (value == version) and bundle.programs[1][-1] == bundle.programs[1][0],
+                "unexpected Zsh module selection")
+    replaced = {**source, "/usr/bin/zsh": cat + version, module: cat}
+    rejected(lambda: Files(Inventory(replaced)).select(2, ("zsh",), desktop=True),
+             "unsupported Zsh module dependencies")
+
+
 def shared_failures(source, cat):
     cases = (("libz.so.9", "missing approved dependency libz.so.9"),
              ("libx.so.0", "reader status -8"), ("libq.so.5", "ET_DYN"))
@@ -185,6 +199,11 @@ def exercise():
     app = Path("usr/bin/cat")
     cat = load(ROOT / app, ELFS[app])
     rejected(lambda: Files(Inventory({})).tracker_parser([]), "missing installed TinySPARQL parser")
+    zsh_commands(source, cat.data)
+    shells = Files(Inventory({**source, "/usr/bin/fish": cat.data, "/usr/bin/uname": commands["usr/bin/uname"],
+                              "/usr/bin/env": commands["usr/bin/env"], "/usr/bin/mkdir": commands["usr/bin/mkdir"]}))
+    require(set(shells.select_desktop(4, ("fish",)).names) == {"bash", "fish", "uname", "mkdir"},
+            "Fish startup needs uname and mkdir")
     wrong_parser = Files(Inventory({"/" + str(TRACKER_PARSER): cat.data}))
     rejected(lambda: wrong_parser.tracker_parser([]), "SHA-256 mismatch for " + TRACKER_PARSER.name)
     relocation = bytearray(cat.data)

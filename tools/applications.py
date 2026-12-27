@@ -132,6 +132,11 @@ def menu_commands(names, *, writable=False, extra=(), x11=()):
         raise ValueError("X11 applications require verified graphical commands")
     if "xterm" in x11:
         entries["xterm"] = XTERM
+    if ("fish", True) in extra:
+        if not writable:
+            entries["fish"] = b"XDG_CACHE_HOME=$XDG_RUNTIME_DIR " + entries["fish"]
+        private = b"" if writable else b" --private"
+        entries["fish"] += b" -i" + private + b" -C 'status job-control none'"
     if any(not can_open(name, entries) for name in names):
         raise ValueError("Missing terminal or editor")
     editors = {name: command for name, command in EDITORS.items() if name in entries}
@@ -176,7 +181,7 @@ def desktop_fields(data):
     return fields
 
 
-def desktop_terms(data):
+def desktop_terms(data, *, personal=False):
     fields = desktop_fields(data)
     if fields is None:
         return None
@@ -185,7 +190,12 @@ def desktop_terms(data):
         text = fields.get(key, "")
         if "/" not in text and "\\" not in text:
             terms.update(dict.fromkeys(re.findall(r"[a-z0-9]+", text.lower())))
-    return " ".join(terms)[:320].rstrip()
+    search = " ".join(terms)[:320].rstrip()
+    label = fields["Name"].strip()
+    if (personal and re.fullmatch(r"[\w .,()+'-]{1,64}", label) and
+            len(label.encode("utf-16-le")) <= 128 and len(json.dumps(label)) <= 98):
+        return search, label
+    return search
 
 
 def desktop_limit(stem):
@@ -220,11 +230,15 @@ def desktop_launch(name, data):
     return command[1] if command and command[0] == name else None
 
 
-def desktop_matches(records, programs):
-    if len(records) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(stem) for stem in records):
-        raise ValueError("Invalid desktop inventory")
+def desktop_matches(records, programs, *, personal=None):
+    personal = personal or {}
+    for group in (records, personal):
+        if len(group) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(stem) for stem in group):
+            raise ValueError("Invalid desktop inventory")
+    records = records | personal
     programs = set(programs)
     matches = {}
+    preferred = set()
     for stem, data in records.items():
         command = desktop_command(data, stem=stem)
         if command is None:
@@ -232,8 +246,12 @@ def desktop_matches(records, programs):
         name, terminal = command
         if name not in programs or (stem != name and name in records):
             continue
-        matches[name] = (terminal, data) if name not in matches else None
-    return {name: matches[name] for name in sorted(matches) if matches[name] is not None}
+        metadata = desktop_terms(data, personal=stem in personal)
+        matches[name] = (terminal, metadata) if name not in matches else None
+        if stem in personal:
+            preferred.add(name)
+    order = sorted(matches, key=lambda name: (name not in preferred, name))
+    return {name: matches[name] for name in order if matches[name] is not None}
 
 
 def desktop_candidates(records, programs):
@@ -246,20 +264,20 @@ def desktop_names(channel, parent):
     while True:
         count, data = filesystem_request(channel, 61, parent, 32768, limit=32768)
         if count != len(data):
-            return {}
+            return None
         if not count:
             return names
         offset = 0
         while offset < count:
             seen += 1
             if seen > 4096 or count - offset < 20:
-                return {}
+                return None
             size, kind = struct.unpack_from("<HB", data, offset + 16)
             if size < 20 or size % 8 or offset + size > count:
-                return {}
+                return None
             name, nul, _ = data[offset + 19:offset + size].partition(b"\0")
             if not nul:
-                return {}
+                return None
             offset += size
             if not name.endswith(b".desktop") or not name.isascii():
                 continue
@@ -267,14 +285,11 @@ def desktop_names(channel, parent):
             if not APP_NAME.fullmatch(stem):
                 continue
             if stem in names or len(names) >= MAX_LAUNCHERS:
-                return {}
+                return None
             names[stem] = kind in (0, 8)
 
 
-def read_desktop_files(channel, entries, *, discover=False):
-    if len(entries) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(name) for name in entries):
-        raise ValueError("Unexpected desktop entry")
-
+def launcher_directory(channel, entries, owner, discover):
     device = None
 
     def inspect(fd):
@@ -285,32 +300,35 @@ def read_desktop_files(channel, entries, *, discover=False):
         mode, links, uid = struct.unpack_from("<III", info, 16)
         if device is None:
             device = info[:8]
-        if info[:8] != device or uid or mode & 0o6022 or (stat.S_ISREG(mode) and links != 1):
+        if info[:8] != device or uid != owner or mode & 0o6022 or (stat.S_ISREG(mode) and links != 1):
             return 0, 0
         return mode, struct.unpack_from("<Q", info, 48)[0]
 
     flags = 0o100000 | 0o4000
     parent = -100
     result = {}
+    start = (b".\0", b".local\0") if owner else (b"/usr\0",)
     with contextlib.ExitStack() as stack:
-        for component in (b"/usr\0", b"share\0", b"applications\0"):
+        for component in (*start, b"share\0", b"applications\0"):
             parent, _ = filesystem_request(channel, 56, parent, flags | 0o40000, body=component)
             if parent == -2:
-                return {} if discover else dict.fromkeys(entries, "")
-            if parent < 0:
                 return {}
+            if parent < 0:
+                return {} if owner else None
             stack.callback(filesystem_request, channel, 57, parent)
             if not stat.S_ISDIR(inspect(parent)[0]):
-                return {} if discover else dict.fromkeys(entries, "")
+                return {}
         names = desktop_names(channel, parent) if discover else dict.fromkeys(entries, True)
+        if names is None:
+            return None
         for name, regular in names.items():
-            if discover:
-                result[name] = b""
             if not regular:
+                result[name] = b""
                 continue
             fd, _ = filesystem_request(channel, 56, parent, flags, body=name.encode("ascii") + b".desktop\0")
             if fd == -2 and not discover:
-                result[name] = ""
+                continue
+            result[name] = b""
             if fd < 0:
                 continue
             try:
@@ -319,12 +337,37 @@ def read_desktop_files(channel, entries, *, discover=False):
                     continue
                 count, data = filesystem_request(channel, 67, fd, size, limit=size)
                 if count == len(data) == size:
-                    parsed = data if discover else desktop_terms(data)
-                    if parsed is not None:
-                        result[name] = parsed
+                    result[name] = data
             finally:
                 filesystem_request(channel, 57, fd)
-    return desktop_matches(result, entries) if discover else result
+    return result
+
+
+def read_desktop_files(channel, entries, *, discover=False):
+    if len(entries) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(name) for name in entries):
+        raise ValueError("Unexpected desktop entry")
+    records = launcher_directory(channel, entries, 0, discover)
+    if records is None:
+        return {}
+    personal = {}
+    uid, _ = filesystem_request(channel, 175)
+    if 1000 <= uid <= 60000:
+        status, user = filesystem_request(channel, 0x10001, uid, limit=33)
+        size, path = filesystem_request(channel, 17, 0, 128, limit=128)
+        if (not status and re.fullmatch(rb"[a-z_][a-z_0-9-]{0,31}\0", user) and
+                size == len(path) and path == b"/home/" + user):
+            personal = launcher_directory(channel, entries, uid, discover)
+            if personal is None:
+                return {}
+    if discover:
+        return desktop_matches(records, entries, personal=personal)
+    records.update(personal)
+    visible = {}
+    for name in entries:
+        terms = desktop_terms(records[name], personal=name in personal) if name in records else ""
+        if terms is not None:
+            visible[name] = terms
+    return visible
 
 
 def desktop_entries(channel, entries, *, extra=()):
@@ -348,7 +391,7 @@ def installed_apps(channel, files, verified, *, extra=(), x11_clients=()):
     additions = tuple((name, terminal) for name, (terminal, _) in records.items()
                       if ("foot" in names if terminal else helpers or name not in x11_clients))[:MAX_APPS - len(names)]
     extra = (*extra, *additions)
-    terms = {name: desktop_terms(records[name][1]) for name, _ in additions}
+    terms = {name: records[name][1] for name, _ in additions}
     return supported(files, verified, extra=extra), extra, terms
 
 
@@ -656,7 +699,12 @@ def menu(names, command, root, cwd, errors, bus, session, *, writable=False, ext
             for name in visible:
                 if not visible[name] and name in keywords:
                     visible[name] = keywords[name]
-        options = [[name, terms] if terms else name for name, terms in visible.items()]
+        options = []
+        for name, info in visible.items():
+            if isinstance(info, tuple):
+                options.append([name, *info])
+            else:
+                options.append([name, info] if info else name)
         parent.sendall(json.dumps(options, separators=(",", ":")).encode("ascii") + b"\n")
         commands = {name: entries[name] for name in visible}
         supported = document_handlers(commands, x11)

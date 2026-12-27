@@ -1,6 +1,7 @@
 import concurrent.futures
 import json
 import os
+import shlex
 import socket
 import sys
 import tempfile
@@ -136,6 +137,15 @@ def check_extra_apps():
             "Xterm did not start a private Bash session")
     require(menu_commands(("xterm",), extra=graphical)["xterm"] == b"exec /usr/bin/xterm",
             "An ordinary launch was redirected into Xwayland")
+    require(menu_commands(("fish",), extra=(("fish", False),))["fish"] == b"exec /usr/bin/fish",
+            "Fish outside Foot received interactive session options")
+    for writable in (False, True):
+        line = menu_commands(("foot", "fish"), writable=writable, extra=(("fish", True),))["fish"]
+        flags = [] if writable else ["--private"]
+        prefix = (b"" if writable else b"XDG_CACHE_HOME=$XDG_RUNTIME_DIR ") + TERMINAL
+        require(line.startswith(prefix) and shlex.split(line[len(prefix):].decode("ascii")) ==
+                ["/usr/bin/fish", "-i", *flags, "-C", "status job-control none"],
+                "Fish changed its job control command or history mode")
     extra = (("weston-smoke", False), ("lua", True))
     files = {"/usr/bin/foot", "/usr/bin/lua", "/usr/bin/weston-smoke", "/usr/bin/cat"}
     verified = dict.fromkeys(("foot", "lua", "weston-smoke", "bashbug"), True)

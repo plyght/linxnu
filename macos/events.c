@@ -312,14 +312,14 @@ int desktop_terminal_slave(const char *path, word flags) {
     return slave;
 }
 
-static long terminal_interrupt(struct survey *s) {
-    while (terminal.pending) {
-        int bit = __builtin_ctzl(terminal.pending);
+static long terminal_interrupt(struct survey *s, word blocked) {
+    while (terminal.pending & ~blocked) {
+        int bit = __builtin_ctzl(terminal.pending & ~blocked);
         terminal.pending &= ~(1ul << bit);
         word handler = session_terminal_handler(bit + 1);
         if (handler > 1) return thread_interrupt_masked(bit + 1, handler, 0);
     }
-    if (terminal.child <= 0 || terminal.life[0] < 0) return 0;
+    if (terminal.child <= 0 || terminal.life[0] < 0 || (blocked & (1ul << 16))) return 0;
     struct pollfd fd = {terminal.life[0], POLLIN, 0};
     if (poll(&fd, 1, 0) < 0) return failure(errno);
     if (!fd.revents) {
@@ -1054,7 +1054,7 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
         struct survey s = {.until = until};
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (r[4]) {
-            long status = terminal_interrupt(&s);
+            long status = terminal_interrupt(&s, 0);
             if (status) return status;
         }
 #endif
@@ -1096,7 +1096,10 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
     }
 }
 
-static long poll_ready(struct linux_pollfd *pollset, word count, uint64_t until) {
+static long poll_ready(struct linux_pollfd *pollset, word count, uint64_t until, word blocked) {
+#ifndef LINXNU_DESKTOP_COMMANDS
+    (void)blocked;
+#endif
     word tokens[LIMIT];
     long rc = 0;
     struct survey s = {0};
@@ -1156,7 +1159,7 @@ static long poll_ready(struct linux_pollfd *pollset, word count, uint64_t until)
         }
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (terminal.number) {
-            long status = terminal_interrupt(&s);
+            long status = terminal_interrupt(&s, blocked);
             if (status) return status;
         }
 #endif
@@ -1194,7 +1197,7 @@ static int poll_many(const word *r, thread_range valid, long *result) {
     uint64_t until;
     long rc = check_mask(valid, r[3], r[4]);
     if (!rc) rc = relative(valid, r[2], &until);
-    if (!rc) rc = poll_ready(pollset, r[1], until);
+    if (!rc) rc = poll_ready(pollset, r[1], until, 0);
     if (rc >= 0 && bytes) {
         if (!valid(r[0], bytes, 1)) rc = -14;
         else memcpy((void *)r[0], pollset, bytes);
@@ -1204,18 +1207,11 @@ static int poll_many(const word *r, thread_range valid, long *result) {
 }
 
 #ifdef LINXNU_DESKTOP_COMMANDS
-static long select_many(const word *r, thread_range valid) {
+static long select_sets(const word *r, thread_range valid, word blocked) {
     enum { BITS = 8 * sizeof(word), WORDS = (LIMIT + BITS - 1) / BITS };
     if (r[0] > LIMIT) return -22;
     word sets[3][WORDS] = {0};
     word bytes = ((r[0] + BITS - 1) / BITS) * sizeof(word);
-    word mask[2];
-    if (r[5]) {
-        if (!valid(r[5], sizeof mask, 0)) return -14;
-        memcpy(mask, (void *)r[5], sizeof mask);
-        long status = empty_mask(valid, mask[0], mask[1]);
-        if (status) return status;
-    }
     uint64_t until;
     long rc = relative(valid, r[4], &until);
     if (rc) return rc;
@@ -1238,7 +1234,7 @@ static long select_many(const word *r, thread_range valid) {
     memset(sets, 0, sizeof sets);
     long bits = 0;
     while (!bits) {
-        rc = poll_ready(pollset, count, until);
+        rc = poll_ready(pollset, count, until, blocked);
         if (rc < 0) return rc;
         if (!rc) break;
         for (word j = 0; j < count; ++j) {
@@ -1263,6 +1259,31 @@ static long select_many(const word *r, thread_range valid) {
         memcpy((void *)r[4], &left, sizeof left);
     }
     return bits;
+}
+
+static long select_many(const word *r, thread_range valid) {
+    word mask[2], blocked;
+    if (!r[5]) return select_sets(r, valid, 0);
+    if (!valid(r[5], sizeof mask, 0)) return -14;
+    memcpy(mask, (void *)r[5], sizeof mask);
+    if (!mask[0]) return select_sets(r, valid, 0);
+    if (mask[1] != sizeof blocked) return -22;
+    if (!valid(mask[0], sizeof blocked, 0)) return -14;
+    memcpy(&blocked, (void *)mask[0], sizeof blocked);
+    if (!blocked) return select_sets(r, valid, 0);
+    static const int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGALRM, SIGTERM, SIGWINCH};
+    sigset_t native, saved;
+    sigemptyset(&native);
+    for (size_t i = 0; i < sizeof signals / sizeof *signals; ++i) {
+        int number = signals[i];
+        if ((blocked & (1ul << (number - 1))) && session_terminal_handler(number) > 1)
+            sigaddset(&native, number);
+    }
+    int err = pthread_sigmask(SIG_BLOCK, &native, &saved);
+    if (err) return failure(err);
+    long result = select_sets(r, valid, blocked);
+    err = pthread_sigmask(SIG_SETMASK, &saved, NULL);
+    return err ? failure(err) : result;
 }
 #endif
 

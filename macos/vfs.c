@@ -47,6 +47,7 @@ static syscall_fn kernel;
 static struct {
     const char *name;
     char home[SESSION_HOME];
+    char nodename[65];
     long uid, gid;
 } account;
 
@@ -939,6 +940,10 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (!n || n > SESSION_IO) return -22;
         memset(p->bytes, 0, n);
         long rc = nr == 113 ? call(nr, x, path, 0, 0, 0) : call(nr, path, n, 0, 0, 0);
+#ifdef LINXNU_SESSION_USER
+        if (nr == 160 && !rc && account.nodename[0])
+            memcpy(p->bytes + sizeof account.nodename, account.nodename, sizeof account.nodename);
+#endif
 #ifdef LINXNU_SESSION_CONFIG
         if (nr == 17 && rc > 0 && s->graphical && !strncmp(name, "/run/", 5)) {
             if (session_font(name, "/run/fonts")) memcpy(p->bytes, "/usr/share", 10);
@@ -1511,6 +1516,43 @@ static int read_account(void) {
     return close_linux(fd) || status;
 }
 
+static int valid_nodename(const char *name, size_t length) {
+    size_t label = 0;
+    for (size_t i = 0; i < length; ++i) {
+        char c = name[i];
+        if (c == '.') {
+            if (!label || name[i - 1] == '-') return 0;
+            label = 0;
+        } else {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  (c == '-' && label)) || ++label > 63) return 0;
+        }
+    }
+    return label && name[length - 1] != '-';
+}
+
+static void read_nodename(void) {
+    const char *path = "/etc/hostname";
+    slot how[] = {010000000, 0, NO_XDEV | NO_SYMLINKS};
+    slot info[16] = {0}, current[16] = {0};
+    memset(account.nodename, 0, sizeof account.nodename);
+    long fd = call(OPENAT2, CWD, (long)path, (long)how, sizeof how, 0);
+    if (fd < 0) return;
+    long rc = call(80, fd, (long)info, 0, 0, 0);
+    size_t size = info[6];
+    if (close_linux(fd) || rc || (info[2] & 0170026) != 0100004 || (info[2] >> 32) != 1 ||
+        (unsigned)info[3] || !size || size > sizeof account.nodename) return;
+    how[0] = 04000;
+    fd = call(OPENAT2, CWD, (long)path, (long)how, sizeof how, 0);
+    if (fd < 0) return;
+    char name[sizeof account.nodename];
+    int ok = !call(80, fd, (long)current, 0, 0, 0) && !memcmp(info, current, 7 * sizeof(slot)) &&
+             call(67, fd, (long)name, size, 0, 0) == (long)size;
+    if (close_linux(fd) || !ok) return;
+    if (name[size - 1] == '\n') --size;
+    if (size < sizeof account.nodename && valid_nodename(name, size)) memcpy(account.nodename, name, size);
+}
+
 static long open_home(slot flags, int *split) {
     slot how[] = {DIRECTORY, 0, NO_XDEV | NO_SYMLINKS};
     long parent = call(OPENAT2, CWD, (long)"/home", (long)how, sizeof how, 0);
@@ -1698,6 +1740,7 @@ static int runtime_session(int (*child)(int), const int *channels) {
 #endif
     int enter = !status && channels && account.name;
     if (enter) status = enter_account();
+    if (enter && !status) read_nodename();
 #endif
 #ifdef LINXNU_SESSION_RW
     if (!status && verify_root()) status = -1;

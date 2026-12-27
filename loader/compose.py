@@ -29,6 +29,8 @@ UTILITIES = ("base32", "base64", "basename", "chgrp", "chmod", "chown", "comm", 
 PYDOC = Path("usr/bin/pydoc3.14")
 PYCONFIG = Path("usr/bin/python3.14-config")
 TRACKER_PARSER = Path("usr/lib/tinysparql-3.0/libtracker-parser-libicu.so")
+ZSH_MODULES = ("zle.so", "complete.so", "compctl.so", "complist.so", "computil.so",
+               "zutil.so", "parameter.so", "terminfo.so", "termcap.so", "zleparameter.so")
 PYDOC_MODULES = (
     "__future__.py", "_colorize.py", "_opcode_metadata.py", "_py_warnings.py", "_pyrepl/__init__.py",
     "_pyrepl/pager.py", "_sysconfigdata__linux_aarch64-linux-gnu.py", "_weakrefset.py",
@@ -181,6 +183,11 @@ def desktop_user(files):
                 "conflicting desktop test account")
         member.size = len(data) + len(record)
         files[path] = member, data + record
+    host = tarfile.TarInfo("etc/hostname")
+    hostname = b"demo-42.lab\n"
+    host.size = len(hostname)
+    require(Path(host.name) not in files, "conflicting desktop hostname")
+    files[Path(host.name)] = host, hostname
     for path in (Path("home"), Path("home/linxnu")):
         require(path not in files, "conflicting desktop home")
         member = tarfile.TarInfo(path.as_posix())
@@ -349,7 +356,9 @@ def program_record(graph, ids, *, module_start=None):
         require(not extensions and 2 <= module_start < len(graph), "invalid dynamic module boundary")
         module = graph[module_start].name
         require((app.name in egl_client.VULKAN_CLIENTS and module == egl_client.VULKAN_LOADER) or
-                (app.name == "nautilus" and module == TRACKER_PARSER.name), "unexpected dynamic module layout")
+                (app.name == "nautilus" and module == TRACKER_PARSER.name) or
+                (app.name == "zsh" and module == ZSH_MODULES[0] and
+                 all(item.name in ZSH_MODULES for item in graph[module_start:])), "unexpected dynamic module layout")
         initial = module_start
     code = app.sections[".text"]
     require(code[3] <= app.entry < code[3] + code[5], "entry outside .text")

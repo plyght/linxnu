@@ -1,9 +1,12 @@
+import contextlib
 import struct
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
-from applications import (MAX_DESKTOP, desktop_candidates, desktop_entries, desktop_launch, desktop_names,
-                          desktop_terms, installed_apps, menu_commands, x11_client)
+from applications import (MAX_DESKTOP, desktop_candidates, desktop_entries, desktop_launch, desktop_matches,
+                          desktop_names, desktop_terms, installed_apps, launcher_directory, menu_commands, x11_client)
 
 
 MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
@@ -19,7 +22,7 @@ def check_inventory():
     alias = entry + b"/usr/bin/fuzzel\nTryExec=fuzzel"
     aliases = {"org.example.Menu": alias}
     programs = ("fuzzel", "wmenu")
-    with patch("applications.read_desktop_files", return_value={"fuzzel": (False, alias), "wmenu": (True, direct)}):
+    with patch("applications.read_desktop_files", return_value={"fuzzel": (False, "menu"), "wmenu": (True, "menu")}):
         names, extra, terms = installed_apps(None, {"/usr/bin/" + name for name in programs}, dict.fromkeys(programs, True))
         require(names == ("fuzzel",) and extra == (("fuzzel", False),) and terms == {"fuzzel": "menu"},
                 "Missing alias search terms or terminal without Foot")
@@ -58,8 +61,68 @@ def check_inventory():
     print("PASS installed desktop IDs, direct entry precedence and bounded directory reads")
 
 
+def check_personal():
+    from home_browser import Mounted
+
+    default = b"[Desktop Entry]\nType=Application\nName=Default\nExec=fish\n"
+    custom = b"[Desktop Entry]\nType=Application\nName=My Shell\nKeywords=Command;Prompt;\nExec=fish\nTerminal=true\n"
+    system = {"fish": default, "alpha": default.replace(b"fish", b"alpha")}
+    alias = {"org.example.Shell": default}
+    require(desktop_matches(alias, ("fish",), personal={"org.example.Shell": custom}) ==
+            {"fish": (True, ("my shell command prompt", "My Shell"))}, "Missing personal alias label")
+    for label in ("<b>Rich</b>", "Z" * 65, "Z" * 63 + "𐐀", "雪" * 17, "Direction\u202e", "/home/other"):
+        data = custom.replace(b"My Shell", label.encode())
+        require(isinstance(desktop_terms(data, personal=True), str), "Unsafe or oversized menu label")
+    for data in (b"", b"bad", custom + b"Hidden=true\n", custom + b"NoDisplay=true\n",
+                 custom.replace(b"Exec=fish", b"Exec=fish --command"), custom.replace(b"Exec=fish", b"Exec=/tmp/fish")):
+        require(not desktop_matches(alias, ("fish",), personal={"org.example.Shell": data}) and
+                not desktop_matches(alias, ("fish",), personal={"fish": data}),
+                "A hidden or invalid personal launcher exposed a lower entry")
+    require(not desktop_matches(system, ("fish",), personal={"fish": custom.replace(b"fish", b"other")}),
+            "An unprepared personal executable took over a verified command")
+    with tempfile.TemporaryDirectory() as folder, contextlib.closing(Mounted(folder)) as home:
+        apps = Path(folder, ".local/share/applications")
+        apps.mkdir(parents=True)
+        file = apps / "fish.desktop"
+        file.write_bytes(custom)
+
+        def directory(channel, entries, owner, discover):
+            if not owner:
+                return dict(system)
+            return launcher_directory(channel, entries, owner, discover)
+
+        extra = (("fish", False),)
+        with patch("applications.launcher_directory", directory), patch("applications.filesystem_request", home.request):
+            require(desktop_entries(None, ("fish",), extra=extra) == {"fish": ("my shell command prompt", "My Shell")},
+                    "The personal launcher lost its search terms")
+            if hasattr(home.lib, "getdents64"):
+                verified = dict.fromkeys(("foot", "fish", "alpha", "lua"), True)
+                paths = {"/usr/bin/" + name for name in verified}
+                names, selected, terms = installed_apps(None, paths, verified, extra=(("lua", True),))
+                require(names == ("foot", "lua", "fish", "alpha") and
+                        selected == (("lua", True), ("fish", True), ("alpha", False)) and
+                        terms["fish"] == ("my shell command prompt", "My Shell"),
+                        "Lost terminal or personal launcher priority")
+                require(installed_apps(None, paths, verified, extra=extra)[1][0] == ("fish", False),
+                        "A personal launcher changed an explicit request")
+                require("fish" not in installed_apps(None, paths, verified | {"foot": False})[0],
+                        "A personal terminal app bypassed Foot verification")
+            for changed in (home.foreign, home.other):
+                changed.add(file.stat().st_ino)
+                require(not desktop_entries(None, ("fish",), extra=extra), "Untrusted personal desktop metadata")
+                changed.clear()
+            file.unlink()
+            file.symlink_to("missing.desktop")
+            require(not desktop_entries(None, ("fish",), extra=extra), "Followed personal launcher symlink")
+            file.unlink()
+            require(desktop_entries(None, ("fish",), extra=extra) == {"fish": "default"},
+                    "Missing personal launcher suppressed the system entry")
+    print("PASS account launcher priority, terminal selection, search and hidden desktop IDs")
+
+
 def check_metadata():
     check_inventory()
+    check_personal()
     check_gnome_launchers()
     check_more_launchers()
     entry = b"[Desktop Entry]\nType=Application\nName=nnn\n"

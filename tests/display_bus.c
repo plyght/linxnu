@@ -155,13 +155,17 @@ static void real_timer(void) {
         assert(session_call((word[9]){1, (word)setting, [8] = 103}) == -38);
         setting[3] = 10000;
         assert(!session_call((word[9]){0, (word)setting, (word)current, [8] = 103}));
-        int pending = 0;
-        for (int i = 0; i < 20 && !pending; ++i) {
-            poll(NULL, 0, 50);
-            assert(!session_terminal_pending(1ul << 13, 73));
-            pending = session_terminal_pending(0, 73);
-        }
-        assert(pending == 14 && !session_terminal_pending(0, 73));
+        word all = ~0ul, mask[] = {(word)&all, sizeof all}, delay[] = {0, 40000000};
+        sigset_t before, after;
+        assert(!pthread_sigmask(SIG_SETMASK, NULL, &before));
+        assert(!sigismember(&before, SIGALRM));
+        assert(!REQUEST(72, 0, 0, 0, 0, (word)delay, (word)mask));
+        assert(!delay[0] && !delay[1]);
+        assert(!session_terminal_pending(1ul << 13, 72));
+        assert(session_terminal_pending(0, 72) == 14 && !session_terminal_pending(0, 72));
+        assert(REQUEST(72, 1, 1, 0, 0, (word)delay, (word)mask) == -14);
+        assert(!pthread_sigmask(SIG_SETMASK, NULL, &after));
+        assert(!sigismember(&after, SIGALRM));
         assert(!session_call((word[9]){0, (word)current, [8] = 102}) && !current[2] && !current[3]);
         assert(!session_call((word[9]){14, (word)original, 0, 8, [8] = 134}));
         _exit(0);

@@ -8,8 +8,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -55,7 +57,18 @@ static int pipe_info(void) {
     return 0;
 }
 
+static int valid_usage(const struct rusage *u) {
+    return u->ru_utime.tv_sec >= 0 && (unsigned long)u->ru_utime.tv_usec < 1000000 &&
+           u->ru_stime.tv_sec >= 0 && (unsigned long)u->ru_stime.tv_usec < 1000000 &&
+           u->ru_maxrss >= 0 && u->ru_minflt >= 0 && u->ru_nivcsw >= 0;
+}
+
 static int child_notifications(void) {
+    struct rusage self, previous;
+    if (getrusage(RUSAGE_SELF, &self) || !valid_usage(&self) ||
+        getrusage(RUSAGE_CHILDREN, &previous) || !valid_usage(&previous) ||
+        syscall(SYS_getrusage, RUSAGE_SELF, NULL) != -1 || errno != EFAULT ||
+        syscall(SYS_getrusage, 42, &self) != -1 || errno != EINVAL) return 37;
     sigset_t mask;
     sigemptyset(&mask);
     sigaddset(&mask, SIGTERM);
@@ -74,9 +87,15 @@ static int child_notifications(void) {
         }
         if (delivered != i + 1 || sender != child || result != code) return 34;
         if (sigprocmask(SIG_SETMASK, NULL, &mask) || !mask_matches(&mask, 0)) return 35;
-        int status;
-        if (waitpid(child, &status, WNOHANG | WUNTRACED | WCONTINUED) != child ||
+        struct rusage usage, total;
+        memset(&usage, -1, sizeof usage);
+        int status, options = WNOHANG | WUNTRACED | WCONTINUED;
+        if ((i ? wait4(child, &status, options, &usage) : waitpid(child, &status, options)) != child ||
             !WIFEXITED(status) || WEXITSTATUS(status) != code || delivered != i + 1) return 36;
+        if ((i && !valid_usage(&usage)) || getrusage(RUSAGE_CHILDREN, &total) || !valid_usage(&total) ||
+            timercmp(&total.ru_utime, &previous.ru_utime, <) ||
+            timercmp(&total.ru_stime, &previous.ru_stime, <)) return 38;
+        previous = total;
     }
     puts("PASS two SIGCHLD notifications, masks, identity and exit status");
     return 0;

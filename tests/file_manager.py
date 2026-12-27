@@ -10,6 +10,7 @@ from pathlib import Path
 
 from desktop_commands import WIDTH, require, send_input, type_line
 from desktop_session import SIZE
+from app_menu import click
 from applications import Application, discovered_menu, fork_connection, menu, menu_commands
 from editor_session import INITIAL, control, document, run
 from file_export import exports, file_channel
@@ -48,17 +49,28 @@ def label(frames):
     return None
 
 
-def wait_label(app, frames, previous=None, selected=False):
+def edges(ink):
+    columns = [x for x in range(80) if any(ink[x::80])]
+    return columns[0], columns[-1]
+
+
+def wait_label(app, frames, previous=None, *, selected=None, match=None):
     deadline = time.monotonic() + 30
+    original = edges(previous) if previous is not None else None
+    last = "no readable label"
     while running(app) and time.monotonic() < deadline:
         state = label(frames)
         if state is not None:
             ink, active = state
-            changed = previous is None or sum(a != b for a, b in zip(ink, previous)) > 100
-            if changed and (active or not selected):
-                return ink
+            left, right = edges(ink)
+            changed = original is None or (left < original[0] and right > original[1] and
+                                           sum(a != b for a, b in zip(ink, previous)) > 100)
+            same = match is None or sum(a != b for a, b in zip(ink, match)) <= 100
+            last = f"columns {left}..{right}, selected={active}, renamed={changed}, matches={same}"
+            if changed and same and (selected is None or active == selected):
+                return ink, active
         time.sleep(0.04)
-    raise AssertionError("PCManFM did not display the expected file name and selection")
+    raise AssertionError(f"PCManFM expected selected={selected}, original columns {original}, last frame had {last}")
 
 
 def enter_target(session):
@@ -144,7 +156,7 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         require(document(peer) == INITIAL and document(peer, REVISED) is None, "Unexpected home contents")
         original = inode(peer, b"notes.txt")
         browser = focused("linxnu", 1)
-        initial = wait_label(app, frames)
+        initial, _ = wait_label(app, frames)
         drag_file(root, session, peer)
         send_input(session.seat, ((3, 218, 152), (1, 272, 1), (1, 272, 0), (1, 60, 1), (1, 60, 0)))
         focused("Rename File", 2)
@@ -156,9 +168,12 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         require(document(peer) is None and inode(peer, REVISED) == original, "Rename changed file identity")
         require(focused("linxnu", 1) == browser, "Original file manager window closed")
         print("PASS second Linux process saw the same inode under the new name in the open desktop", flush=True)
-        wait_label(app, frames, initial)
-        send_input(session.seat, ((3, 218, 152), (1, 272, 1), (1, 272, 0)))
-        wait_label(app, frames, initial, selected=True)
+        revised, selected = wait_label(app, frames, initial)
+        if selected:
+            click(session, 320, 240)
+            wait_label(app, frames, initial, selected=False, match=revised)
+        click(session, 218, 152)
+        wait_label(app, frames, initial, selected=True, match=revised)
         send_input(session.seat, ((1, 28, 1), (1, 28, 0)))
         editor = focused("revised.txt", 2, "l3afpad")
         control(session.seat, "a")

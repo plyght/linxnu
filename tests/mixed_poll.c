@@ -220,6 +220,10 @@ static void mixed_select(const int low[2], int counter) {
     assert(REQUEST(72, n, 0, 0, 0, (word)zero, (word)mask) == -22);
     mask[1] = sizeof(word);
     assert(!REQUEST(72, n, 0, 0, 0, (word)zero, (word)mask));
+    word all = ~0ul;
+    mask[0] = (word)&all;
+    assert(REQUEST(72, n, 0, 0, 0, (word)zero, (word)mask) == 0 && all == ~0ul);
+    mask[0] = (word)zero;
     int pipefd[2];
     assert(!REQUEST(59, (word)pipefd, 0) && pipefd[0] < 64 && !REQUEST(57, pipefd[1]));
     word urgent = 1ul << pipefd[0];

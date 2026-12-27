@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -858,13 +859,39 @@ int session_child_change(slot mask, int wait, struct session_child_change *out) 
 }
 #endif
 
+typedef int64_t linux_usage[18];
+
+static void store_usage(slot dst, const struct rusage *u) {
+    int64_t peak = u->ru_maxrss;
+#ifdef __APPLE__
+    peak /= 1024;
+#endif
+    linux_usage fields = {
+        u->ru_utime.tv_sec, u->ru_utime.tv_usec, u->ru_stime.tv_sec, u->ru_stime.tv_usec,
+        peak, u->ru_ixrss, u->ru_idrss, u->ru_isrss, u->ru_minflt, u->ru_majflt, u->ru_nswap,
+        u->ru_inblock, u->ru_oublock, u->ru_msgsnd, u->ru_msgrcv, u->ru_nsignals, u->ru_nvcsw, u->ru_nivcsw
+    };
+    memcpy((void *)dst, fields, sizeof fields);
+}
+
+static long resource_usage(int who, slot dst) {
+    if (who != 0 && who != -1) return -22;
+    if (!valid(dst, sizeof(linux_usage), 1)) return -14;
+    struct rusage usage = {0};
+    if (getrusage(who ? RUSAGE_CHILDREN : RUSAGE_SELF, &usage)) return error_code();
+    store_usage(dst, &usage);
+    return 0;
+}
+
 static long wait_for_child(const slot *r) {
-    if (r[3] || (r[2] & ~11ul)) return -22;
+    if (r[2] & ~11ul) return -22;
     if (r[1] && !valid(r[1], sizeof(int), 1)) return -14;
+    if (r[3] && !valid(r[3], sizeof(linux_usage), 1)) return -14;
     int status = 0;
     int options = (r[2] & 1 ? WNOHANG : 0) | (r[2] & 2 ? WUNTRACED : 0);
     if (r[2] & 8) options |= WCONTINUED;
-    pid_t pid = waitpid((int)r[0], &status, options);
+    struct rusage usage = {0};
+    pid_t pid = r[3] ? wait4((int)r[0], &status, options, &usage) : waitpid((int)r[0], &status, options);
     if (pid < 0) return error_code();
 #ifdef LINXNU_DESKTOP_COMMANDS
     if (pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) {
@@ -882,6 +909,7 @@ static long wait_for_child(const slot *r) {
                     WIFSIGNALED(status) ? WTERMSIG(status) : (WSTOPSIG(status) << 8) | 127;
         memcpy((void *)r[1], &value, sizeof value);
     }
+    if (pid > 0 && r[3]) store_usage(r[3], &usage);
     return pid;
 }
 
@@ -1406,6 +1434,7 @@ long session_call(const slot *r) {
     case 133: return suspend_for_child(r);
     case 134: return child_signal(r);
     case 135: return mask_signals(r);
+    case 165: return resource_usage((int)x, y);
     case 166: return rpc(nr, x, 0, 0, 0);
     case 158: return rpc(nr, x, 0, 0, 0);
     case 144: case 146: {

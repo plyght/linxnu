@@ -134,6 +134,11 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
             subprocess.run(["mke2fs", "-F", "-q", "-t", "ext4", "-j", "-b", str(unit),
                             "-E", "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0",
                             "-d", root, image, str(image_size // unit)], check=True)
+            hostname = files.get(Path("etc/hostname"))
+            if hostname and hostname[0].isfile():
+                subprocess.run(["debugfs", "-w", "-f", "-", image],
+                               input=b"set_inode_field /etc/hostname uid 0\nset_inode_field /etc/hostname gid 0\n",
+                               check=True)
             subprocess.run(["e2fsck", "-fn", image], check=True)
         else:
             split = kind in ("btrfs-split", "btrfs-at")
