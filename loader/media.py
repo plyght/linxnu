@@ -284,6 +284,8 @@ def setup_desktop(uid, args):
     profile, libraries, commands, shell = installation(source, args.setup, args.require,
                                                       discover=args.installed_apps, gtk_gl=args.gtk_gl)
     print(f"Matched {profile}. Released the partition before building {len(commands.names)} commands.", flush=True)
+    if commands.bundle.gtk_gl:
+        print("Selected OpenGL ES for verified GTK 4 apps.", flush=True)
     if args.installed_apps:
         selected = sum(name in commands.names and (not terminal or "foot" in commands.names)
                        for name, terminal in commands.launchers.items())
@@ -752,7 +754,11 @@ def main():
     parser.add_argument("--x11-app", metavar="NAME", action="append", default=[],
                         help="Prepare an X11 program and its helpers with --setup or add it to Apps with --pond. "
                              "Repeat for more programs.")
-    parser.add_argument("--gtk-gl", action="store_true", help="Prepare compatible GTK 4 apps for OpenGL ES at setup")
+    gtk = parser.add_mutually_exclusive_group()
+    gtk.add_argument("--gtk-gl", action="store_const", const=True,
+                     help="Require a compatible GTK 4 app at setup. OpenGL ES is automatic for verified builds.")
+    gtk.add_argument("--gtk-cpu", dest="gtk_gl", action="store_const", const=False,
+                     help="Keep GTK 4 apps on software rendering at setup")
     parser.add_argument("--installed-apps", action="store_true",
                         help="Prioritize installed launchers during setup or list the verified programs in Pond.")
     parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
@@ -777,8 +783,8 @@ def main():
         parser.error("--drag-out requires --pond")
     if args.timing and not args.pond:
         parser.error("--timing requires --pond")
-    if args.gtk_gl and args.setup is None:
-        parser.error("--gtk-gl requires --setup")
+    if args.gtk_gl is not None and args.setup is None:
+        parser.error("--gtk-gl and --gtk-cpu require --setup")
     if args.installed_apps and not args.pond and args.setup is None:
         parser.error("--installed-apps requires --pond or --setup")
     if (args.app or args.terminal_app) and not args.pond:

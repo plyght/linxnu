@@ -213,6 +213,55 @@ def check_graphics_profiles():
     print(f"PASS identified all {len(profiles)} pinned desktop profiles from their graphics fingerprints")
 
 
+def check_gtk_selection():
+    import hashlib
+    from types import SimpleNamespace
+    import gtk_egl
+    from installed import Bundle
+    from media import main, select_commands
+
+    for flags, mode in (((), None), (("--gtk-gl",), True), (("--gtk-cpu",), False)):
+        argv = ["media.py", "--setup", "--user", "linxnu", *flags]
+        with patch.object(sys, "argv", argv), patch("media.os.umask"), contextlib.redirect_stderr(io.StringIO()), \
+                patch("media.setup_reader", side_effect=DesktopMismatch("stop")) as setup:
+            require(main() == 1 and setup.call_args.args[0].gtk_gl is mode, "Wrong setup GTK selection")
+
+    files = Files(None)
+    files.names = ("bash", "app")
+    names = (*files.names, "libc.so.6", *gtk_egl.BUILDS)
+    objects = [SimpleNamespace(elf=SimpleNamespace(name=name, data=name.encode(), needed=()), refs={})
+               for name in names]
+    pins = {name: hashlib.sha256(name.encode()).hexdigest() for name in gtk_egl.BUILDS}
+
+    def select(**options):
+        bundle = Bundle(True)
+        bundle.objects = objects
+        bundle.programs = [[2, 0, 0, 0, 0, 2], [len(names) - 1, 0, 0, 0, *range(1, len(names))]]
+        with patch.object(files, "select", return_value=(bundle, {})):
+            return select_commands(files, 2, (), **options)
+
+    def rejected(mode, flag):
+        try:
+            select(gtk_gl=mode)
+        except DesktopMismatch as error:
+            require(flag in str(error), "Missing GTK recovery option")
+        else:
+            raise AssertionError("Accepted an incompatible GTK request")
+
+    with patch.dict(gtk_egl.BUILDS, pins), patch("egl_client.bootstrap"), patch("gtk_egl.prepare") as prepare:
+        require(not select().egl and not select(gtk_gl=False).egl and not prepare.called, "Unexpected GTK adapter")
+        for mode in (None, True):
+            selected = select(gtk_gl=mode)
+            require(selected.egl and selected.bundle.gtk_gl, "Skipped verified GTK app")
+        require(prepare.call_count == 2, "Skipped GTK preflight")
+        prepare.side_effect = ValueError("invalid graphics dispatch")
+        rejected(None, "--gtk-cpu")
+        objects[-1].elf.data += b"x"
+        require(not select(gtk_gl=None).egl, "Accepted unverified GTK library")
+        rejected(True, "--gtk-gl")
+    print("PASS automatic GTK 4 selection, explicit renderer choices and graphics preparation failures")
+
+
 def check_shell_records():
     from desktop_inputs import read_pond
 
@@ -279,6 +328,7 @@ def offline():
             raise AssertionError("Accepted a failed probe or an unconfirmed claim release")
     print("PASS read-only header check accepts only known filesystems after confirmed release")
     check_graphics_profiles()
+    check_gtk_selection()
     check_shell_records()
     check_handoff()
     check_library_cache()

@@ -406,13 +406,16 @@ class Files:
     def select_desktop(self, limit, required=(), *, linux=False, profile=None, discover=False, gtk_gl=False):
         launchers = self.launchers() if discover else {}
         bundle, excluded = self.select(limit, required, linux, desktop=True, profile=profile, launchers=launchers)
-        if gtk_gl:
+        if gtk_gl is not False:
             try:
-                check_programs(bundle.objects, bundle.programs, gtk_gl=True)
+                bundle.gtk_gl = check_programs(bundle.objects, bundle.programs, gtk_gl=gtk_gl)
             except ValueError as error:
+                if gtk_gl is None:
+                    raise LauncherError("Could not prepare OpenGL ES for this combination of apps. "
+                                        "Repeat setup with --gtk-cpu to keep GTK on software rendering.") from error
                 raise LauncherError("--gtk-gl needs a supported GTK 4 Wayland app and compatible graphics libraries. "
                                     "Select a matching app or repeat setup without --gtk-gl.") from error
-            bundle.gtk_gl = bundle.egl = True
+            bundle.egl |= bundle.gtk_gl
         return DesktopSelection(self, bundle, excluded, launchers)
 
     def report(self, count, excluded=None):

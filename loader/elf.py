@@ -32,8 +32,9 @@ PYTHON_EXTENSIONS = tuple(Path("usr/lib/python3.14/lib-dynload", f"{name}.cpytho
 
 
 def library_runpath(name, directory):
-    return directory in ("/usr/lib", "/usr/lib/libproxy") or (
-        name == "libtinysparql-3.0.so.0" and directory == "/usr/lib/tinysparql-3.0")
+    return (directory in ("/usr/lib", "/usr/lib/libproxy") or
+            name == "libtinysparql-3.0.so.0" and directory == "/usr/lib/tinysparql-3.0" or
+            name == "vim" and directory == "/usr/lib/perl5/5.44/core_perl/CORE")
 
 
 def qt_runpath(name, directory):

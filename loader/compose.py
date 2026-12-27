@@ -218,6 +218,20 @@ def root_files(profile, source, offline=False):
     return files
 
 
+def link_library(files, path, target):
+    require(target not in files and path.parent == target.parent, "conflicting desktop library")
+    original, data = files[path]
+    require(original.isfile() and data, "missing desktop library")
+    link = tarfile.TarInfo(path.as_posix())
+    link.type = tarfile.SYMTYPE
+    link.linkname = target.name
+    member = tarfile.TarInfo(target.as_posix())
+    member.mode = original.mode
+    member.size = len(data)
+    files[path] = link, None
+    files[target] = member, data
+
+
 def split_libraries(files):
     import assets
     from desktop_packages import ALIASES
@@ -225,17 +239,7 @@ def split_libraries(files):
     result = files.copy()
     plugins = {path: member for path, member in library_links().items() if path in files}
     for path, target in (ALIASES | plugins).items():
-        require(target not in result and path.parent == target.parent, "conflicting desktop library")
-        original, data = files[path]
-        require(original.isfile() and data, "missing desktop library")
-        link = tarfile.TarInfo(path.as_posix())
-        link.type = tarfile.SYMTYPE
-        link.linkname = target.name
-        member = tarfile.TarInfo(target.as_posix())
-        member.mode = original.mode
-        member.size = len(data)
-        result[path] = link, None
-        result[target] = member, data
+        link_library(result, path, target)
     for path in files:
         if path.is_relative_to(assets.XKB_LINK):
             target = assets.XKB_TARGET / path.relative_to(assets.XKB_LINK)

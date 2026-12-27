@@ -489,6 +489,22 @@ Its Bash 5.3.20 and cat ran against the mounted root. The whole filesystem
 digest stayed unchanged. The offline data check passed and the kernel
 and four modules matched the 7.4.0-aurora22 pins.
 
+A disposable installation from that build kept the original files and
+added missing desktop packages and a test account. Its minimal settings
+cache lacked the desktop schemas. Nautilus exited at startup until the
+test ran the installed `glib-compile-schemas` under Aurora. Linxnu leaves
+the installed settings cache alone.
+
+Aurora's Bash created `notes.txt` on the Btrfs home. The Linux reference
+build picked up 24 commands, the installed Pond components and the
+account's Niri settings. In Pond, Nautilus opened the file with the
+account's chosen GNOME Text Editor. A second process read the changed
+line while both windows were open. The same line survived a read-only
+remount. Aurora's kernel then booted separately and its Bash read the
+edit with the expected owner and permissions. That read-only boot left
+the digest of all 4,822,401,024 bytes unchanged. The offline Btrfs check
+including data checksums passed.
+
 On Linux, build the test init with `make build/aurora-boot-init` and
 use `python3 -B tests/aurora_boot.py --fd N` with an inherited read-only
 descriptor from the disposable installer test. It accepts only the
@@ -497,6 +513,14 @@ first boot, `--write-fixture` requires the disposable read/write descriptor,
 the initial two lines and no existing boot note. The test has no path
 argument for a disk or image. Add `--kernel 7.4.0-aurora22` for the newer
 image. Both choices pin the kernel and all four modules by size and SHA-256.
+
+For the GNOME check, use `--gnome` on both boots. With `--write-fixture`,
+the installed Bash creates `notes.txt` in the disposable account. The
+test refuses to replace an existing entry. After a desktop edit changes
+the line from `Afternoon notes` to `notes from pond`, the read-only boot
+checks the exact bytes, owner, group, link count and mode 0644. The
+Linux test boot uses QEMU with a test init. Mac sessions run without
+QEMU.
 
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262` from an existing
 installation, prepare `build/root.s` on macOS, run `make mac-media-inspect`,
@@ -647,6 +671,13 @@ python3 -B loader/media.py --setup --user USER --authorize-read --require foot -
 python3 -B loader/media.py --pond --user USER --authorize-read --terminal-app lua
 ```
 
+The mounted Aurora test also prepared `vim`, `foot` and `cat`. Discovery
+found Vim as a terminal app. The installed Vim 9.2 read the GNOME edit
+in Ex mode and wrote a temporary file that cat read back on the same
+read-only session. The loader accepts Vim's specific
+`/usr/lib/perl5/5.44/core_perl/CORE` search path. Perl plugins and a
+full interactive Vim session remain unverified.
+
 Both launch options are repeatable. Pond lists up to 32 apps in total.
 Each name must identify a prepared executable under `/usr/bin`. The
 launcher checks the executable and libraries on the mount, and checks
@@ -686,11 +717,19 @@ the editor, saves, verifies the contents while both windows are open,
 then checks contents, permissions and ownership after a read-only remount.
 Setup and launch leave the user's file associations intact.
 
-For GTK 4 rendering through OpenGL ES, add `--gtk-gl` to setup only.
-Setup checks the exact builds of GTK, libepoxy, libwayland-egl and
-libwayland-client. It stops if no selected app qualifies. The
-[adapter](../loader/gtk_egl.py) routes the supported libepoxy calls
-to the Wayland EGL bridge. It requests GLES in the selected app
+Aurora's TinySPARQL parser loads `libstemmer.so.0` through a versioned
+library link. The runtime accepts this path when the target stays on
+the same filesystem, passes the source protection check and matches
+the bytes verified during setup. The GTK test installation keeps the
+link to `libstemmer.so.0.0.0`. The apps also need their compiled GSettings
+schemas. The launcher does not install packages or rebuild system caches.
+
+Setup selects OpenGL ES for qualifying GTK 4 apps by default. It checks
+the exact builds of GTK, libepoxy, libwayland-egl and libwayland-client.
+Use `--gtk-gl` at setup to require at least one matching app, or
+`--gtk-cpu` to keep GTK on software rendering. Neither option is needed
+at launch. The [adapter](../loader/gtk_egl.py) routes the supported
+libepoxy calls to the Wayland EGL bridge. It requests GLES in the selected app
 processes without writing settings to the Linux home. The Mac path
 uses ANGLE and Metal. The Linux reference uses Mesa llvmpipe.
 The test checks frame releases, transfers and the application renderers.
@@ -699,8 +738,7 @@ These checks cannot establish the refresh rate on a physical display.
 GTK [uses transparent texture borders](https://github.com/GNOME/gtk/blob/4.24.2/gsk/gpu/gskgldevice.c#L143-L194).
 If the [Metal backend](https://github.com/google/angle/blob/c053bf85793bbb83016b1196d04e5df3594b9bcc/src/libANGLE/renderer/metal/DisplayMtl.mm#L963)
 lacks that sampler mode, the bridge repeats the outermost pixel.
-Images with transparent edges can look different. Setup without
-`--gtk-gl` keeps the default GTK rendering path.
+Images with transparent edges can look different.
 
 Nautilus created its SQLite tag database on the writable test home.
 After a clean close, the test checks four tables and the starred-file
@@ -957,8 +995,10 @@ writable-by-others files and unsupported syntax.
 Niri gets a private, temporary configuration with up to 32 named
 workspaces, column widths, gaps, borders, focus rings, supported
 animations, workspace switching and up to 128 window management shortcuts.
-Option acts as Mod. Control+F11, Control+Shift+Space, Option+E and
-Option+Return stay reserved. The importer skips startup commands, custom
+Option acts as Mod. Control+F11, Control+Shift+Space, Option+B, Option+E
+and Option+Return stay reserved. While the Bash panel or Files has focus,
+Option+B toggles the width of the sidebar unless the screen is already
+too small for the full width. The importer skips startup commands, custom
 shaders and launch bindings. It leaves the installed files unchanged.
 The bundled layout applies when no supported settings are available.
 

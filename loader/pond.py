@@ -406,7 +406,7 @@ def library_member(path):
 def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/PondDesktop.qml"] = regular(Path(__file__).with_name("PondDesktop.qml"),
-                                                         17169, "ba6e806ec42171cfb936132d0d3d7106eab52cdbd977122284afb6982e6fc28c")
+                                                         18510, "d42e4f2047228c704fde10bf8a00c91003a375e7d0895acbcc9fca9f4b70abed")
     files["etc/xdg/quickshell/HomeFiles.qml"] = regular(Path(__file__).with_name("HomeFiles.qml"),
                                                          27963, "78ad4270f99eb2f8b370b4e00719577ebfc9ae0fb7a6ee8ddf6a4392951572a3")
     files["etc/xdg/quickshell/Appearance.qml"] = regular(Path(__file__).with_name("Appearance.qml"),

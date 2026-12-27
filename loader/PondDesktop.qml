@@ -163,8 +163,17 @@ ShellRoot {
     PanelWindow {
         id: sidebar
         property string popup: ""
-        readonly property bool compact: screen && (screen.width < 660 || screen.height < 300)
-        readonly property int cardWidth: compact ? Theme.sidebarCardCollapsedWidth : Theme.sidebarCardExpandedWidth
+        property bool collapsed: false
+        readonly property bool constrained: !!screen && (screen.width < 660 || screen.height < 300)
+        readonly property bool compact: constrained || collapsed
+        property real collapseProgress: compact ? 1 : 0
+        Behavior on collapseProgress {
+            enabled: !sidebar.constrained
+            Motion {}
+        }
+        readonly property bool expanded: !compact && collapseProgress === 0
+        readonly property real cardWidth: Theme.lerp(Theme.sidebarCardExpandedWidth, Theme.sidebarCardCollapsedWidth,
+                                                     Theme.collapseWidth(collapseProgress))
         readonly property bool launcherReady: launcher.item?.ready ?? false
         readonly property real notificationCardCenterY: stack.y + alerts.y + alerts.height / 2
         color: "transparent"
@@ -174,10 +183,19 @@ ShellRoot {
         WlrLayershell.namespace: "pond-sidebar"
         WlrLayershell.keyboardFocus: map.dragSession.active ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         WlrLayershell.exclusionMode: ExclusionMode.Normal
-        exclusiveZone: Theme.sidebarOuterMargin + cardWidth
+        exclusiveZone: Theme.sidebarOuterMargin +
+                       (compact ? Theme.sidebarCardCollapsedWidth : Theme.sidebarCardExpandedWidth)
         mask: Region { item: stack }
 
         readonly property bool shortcutsReady: popup === "" && !map.dragSession.active && !documents.item?.leaving
+
+        Shortcut {
+            sequence: "Alt+B"
+            context: Qt.ApplicationShortcut
+            autoRepeat: false
+            enabled: sidebar.shortcutsReady && !sidebar.constrained
+            onActivated: sidebar.collapsed = !sidebar.collapsed
+        }
 
         Shortcut {
             sequence: "Alt+E"
@@ -217,6 +235,20 @@ ShellRoot {
                 })
         }
 
+        Repeater {
+            model: [clock, map, actions, options, windows, alerts, access, appearance]
+            delegate: Rectangle {
+                required property Rectangle modelData
+                visible: Theme.translucent && modelData.visible
+                x: stack.x + modelData.x
+                y: stack.y + modelData.y
+                width: modelData.width
+                height: modelData.height
+                radius: modelData.radius
+                color: Theme.sidebarBackground
+            }
+        }
+
         Column {
             id: stack
             x: Theme.sidebarOuterMargin
@@ -228,7 +260,7 @@ ShellRoot {
                 id: clock
                 visible: sidebar.height >= 286
                 width: sidebar.cardWidth
-                collapseProgress: sidebar.compact ? 1 : 0
+                collapseProgress: sidebar.collapseProgress
                 hour24: !format.checked
                 onClicked: {
                     if (!calendar.active) {
@@ -243,7 +275,7 @@ ShellRoot {
                 id: map
                 visible: events.ready && events.connected
                 screen: sidebar.screen
-                collapseProgress: sidebar.compact ? 1 : 0
+                collapseProgress: sidebar.collapseProgress
                 launcherReady: sidebar.launcherReady
                 maximumHeight: Math.max(48, sidebar.height - stack.y * 2 -
                     (clock.visible ? clock.height + stack.spacing : 0) -
@@ -281,7 +313,7 @@ ShellRoot {
                 id: options
                 width: sidebar.cardWidth
                 height: 40
-                visible: !sidebar.compact
+                visible: sidebar.expanded
                 Text {
                     x: Theme.sidebarRowHorizontalPadding
                     anchors.verticalCenter: parent.verticalCenter
@@ -341,7 +373,7 @@ ShellRoot {
                     color: Theme.sidebarForeground
                     font.family: Theme.fontFamily
                     font.pixelSize: 13
-                    text: (sidebar.compact ? "" : "Notifications  ") + alerts.count
+                    text: (sidebar.expanded ? "Notifications  " : "") + alerts.count
                 }
                 MouseArea {
                     id: alertsPointer
@@ -355,7 +387,7 @@ ShellRoot {
                 id: access
                 width: sidebar.cardWidth
                 height: 36
-                visible: !sidebar.compact && preferences.ready && preferences.homeMode !== ""
+                visible: sidebar.expanded && preferences.ready && preferences.homeMode !== ""
                 Accessible.role: Accessible.Button
                 Accessible.name: "Home files, " + (preferences.homeMode === "rw" ? "read/write" : "read-only")
                 Accessible.onPressAction: openHome()
@@ -391,7 +423,7 @@ ShellRoot {
                 id: appearance
                 width: sidebar.cardWidth
                 height: 40
-                visible: !sidebar.compact && sidebar.height >= 490 &&
+                visible: sidebar.expanded && sidebar.height >= 490 &&
                     Quickshell.env("QSG_RHI_BACKEND") === "opengl"
                 enabled: !preferences.pending && (!preferences.connected || preferences.ready)
                 Accessible.role: Accessible.Button

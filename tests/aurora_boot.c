@@ -61,13 +61,13 @@ static void filesystem(int writable) {
     home_mounted = 1;
 }
 
-static void document(const char *path, const char *expected) {
+static void document(const char *path, const char *expected, mode_t mode) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     struct stat st;
     char data[128];
     size_t n = strlen(expected);
     need(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 1100 && st.st_gid == 1101 &&
-         st.st_nlink == 1 && (st.st_mode & 07777) == 0600 && st.st_size == (off_t)n && n <= sizeof data &&
+         st.st_nlink == 1 && (st.st_mode & 07777) == mode && st.st_size == (off_t)n && n <= sizeof data &&
          read(fd, data, n) == (ssize_t)n && !memcmp(data, expected, n) && !close(fd), "home file data or ownership");
 }
 
@@ -78,6 +78,15 @@ static _Noreturn void shell(const char *mode) {
     execle("/usr/bin/bash", "bash", "--noprofile", "--norc", "-eu", "-c",
            "test \"$UID\" = 1100; test \"$PWD\" = /home/linxnu\n"
            "test \"$(cat installed-note)\" = 'existing home document'\n"
+           "if [ \"$1\" = gnome-write ]; then\n"
+           "  umask 022\n"
+           "  set -o noclobber\n"
+           "  echo 'Afternoon notes' > notes.txt\n"
+           "  exit 0\n"
+           "elif [ \"$1\" = gnome-read ]; then\n"
+           "  test \"$(cat notes.txt)\" = 'notes from pond'\n"
+           "  exit 0\n"
+           "fi\n"
            "test \"$(cat .config/pond-interface/datetime.json)\" = '{\"timeFormat\":\"24\"}'\n"
            "if [ \"$1\" = write ]; then\n"
            "  test \"$(cat shift-note.txt)\" = 'edited in mg\ncreated in bash'\n"
@@ -93,26 +102,35 @@ static _Noreturn void shell(const char *mode) {
 
 int main(int argc, char **argv) {
     struct utsname kernel;
-    if (getpid() != 1 || argc != 2 || (strcmp(argv[1], "read") && strcmp(argv[1], "write")) ||
+    if (getpid() != 1 || argc != 2) return 1;
+    int gnome = !strncmp(argv[1], "gnome-", 6);
+    const char *mode = argv[1] + (gnome ? 6 : 0);
+    if ((strcmp(mode, "read") && strcmp(mode, "write")) ||
         uname(&kernel) || (strcmp(kernel.release, "7.3.0-1-100-ARCH") && strcmp(kernel.release, "7.4.0-aurora22")) ||
         sysconf(_SC_PAGESIZE) != 16384) return 1;
     setbuf(stdout, NULL);
-    int writable = !strcmp(argv[1], "write");
+    int writable = !strcmp(mode, "write");
     filesystem(writable);
     const char *note = "/root/home/linxnu/shift-note.txt", *other = "/root/home/linxnu/boot-note.txt";
+    const char *editor = "/root/home/linxnu/notes.txt";
     if (writable) {
         struct stat st;
-        need(lstat(other, &st) && errno == ENOENT, "existing boot note");
-        document(note, "edited in mg\ncreated in bash\n");
+        need(lstat(gnome ? editor : other, &st) && errno == ENOENT, "existing boot note");
+        if (!gnome) document(note, "edited in mg\ncreated in bash\n", 0600);
     }
     pid_t pid = fork();
     need(pid >= 0, "fork");
     if (!pid) shell(argv[1]);
     int status;
     need(waitpid(pid, &status, 0) == pid && status == 0, "installed Bash");
+    if (gnome) {
+        document(editor, writable ? "Afternoon notes\n" : "notes from pond\n", 0644);
+        puts(writable ? "PASS Aurora Bash created the GNOME document" : "PASS Aurora Bash read the GNOME edit");
+        finish(1);
+    }
     document(note, writable ? "edited in mg\ncreated in bash\nupdated during Aurora boot\n" :
-             "edited in mg\ncreated in bash\nupdated during Aurora boot\nback in linxnu\n");
-    document(other, "created during Aurora boot\n");
+             "edited in mg\ncreated in bash\nupdated during Aurora boot\nback in linxnu\n", 0600);
+    document(other, "created during Aurora boot\n", 0600);
     puts(writable ? "PASS Aurora Bash edited the desktop document" : "PASS Aurora Bash read the returned document");
     finish(1);
 }

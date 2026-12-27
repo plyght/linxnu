@@ -103,8 +103,8 @@ def check_programs(objects, records, *, gtk_gl=False):
             obj.labels = {}
             obj.adapt = []
         scratch.append(obj)
-    require(any(obj.elf.name == "libc.so.6" for obj in objects), "missing EGL C runtime")
-    programs(scratch, records, gtk_gl=gtk_gl)
+    mask, _ = programs(scratch, records, gtk_gl=gtk_gl)
+    return 3 in mask
 
 
 def vulkan_imports(graph, initial):
@@ -136,7 +136,7 @@ def programs(objects, records, *, gtk_gl=False):
             vulkan.update(vulkan_imports(graph, record[-1]))
             mask.append(2)
             continue
-        if gtk_gl and not active and gtk_egl.eligible(obj.elf for obj in graph):
+        if gtk_gl is not False and not active and gtk_egl.eligible(obj.elf for obj in graph):
             mask.append(3)
             continue
         mask.append(int(active))
@@ -146,13 +146,14 @@ def programs(objects, records, *, gtk_gl=False):
     if not any(mask):
         return mask, []
     images = {obj.elf.name: obj for obj in objects}
+    require("libc.so.6" in images, "missing EGL C runtime")
     bootstrap(images)
     slots = bind(images, clients, ("libEGL.so.1", "libGLESv2.so.2")) if clients else []
     if vulkan:
         export(images["libc.so.6"], {"__cxa_atexit": "guest_cxa_atexit"})
         export(images[WAYLAND_CLIENT], {"wl_display_dispatch_queue_timeout": "wl_dispatch_timeout"})
         dispatch(images, (VULKAN_LOADER,), vulkan, slots)
-    if gtk_gl:
+    if 3 in mask:
         gtk_egl.prepare(images, slots)
     return mask, slots
 

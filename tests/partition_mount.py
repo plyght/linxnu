@@ -144,6 +144,8 @@ def offline():
                  ("--desktop", "--read-write", "--user", USER, "--drag-in"),
                  ("--setup", "--user", USER, "--drag-in"), ("--pond", "--user", USER, "--gtk-gl"),
                  ("--inspect", "--gtk-gl"), ("--prepare-commands", "2", "--gtk-gl"),
+                 ("--pond", "--user", USER, "--gtk-cpu"), ("--inspect", "--gtk-cpu"),
+                 ("--setup", "--user", USER, "--gtk-gl", "--gtk-cpu"),
                  ("--inspect", "--clipboard"), ("--check-desktop", "--clipboard"),
                  ("--setup", "--user", USER, "--clipboard"),
                  ("--check-desktop", "--terminal"), ("--pond", "--user", USER, "--terminal", "--foot"),

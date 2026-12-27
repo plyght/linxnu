@@ -62,7 +62,7 @@ def user():
         "cfg/keybinds.kdl": b'binds {\n Super+Control+3 { focus-workspace 3; }\n'
                             b'Ctrl+Alt+3 { focus-workspace "Inbox"; }\n Mod+Alt+F { maximize-column; }\n'
                             b'/- Mod+Q { close-window; }\n Ctrl+F11 { close-window; }\n'
-                            b'Mod+Shift+Escape { show-hotkey-overlay; }\n}',
+                            b'Alt+B { close-window; }\n Mod+Shift+Escape { show-hotkey-overlay; }\n}',
     })
     check(result.count(b'\nworkspace ') == 1 and b'workspace "Inbox"' in result, "Workspace list changed")
     check(result.count(b'Mod+Ctrl+3 ') == 1 and b'focus-workspace "Inbox"' in result, "Wrong shortcut priority")

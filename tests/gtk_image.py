@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from catalog import PACKAGES
-from compose import TRACKER_PARSER, include_elf, root_files
+from compose import TRACKER_PARSER, include_elf, link_library, root_files
 from elf import Elf, require
 from fetch import CACHE, KEYRING, LIMIT, checked, download, members, verify
 from roots import BASE, BYTES, describe, make_image, materialize
@@ -82,6 +82,8 @@ def verified_files(files, directories):
                     elf = Elf(name, data)
                     require(path.parent == Path("usr/bin") or elf.soname == name, "incorrect GTK library name")
                     include_elf(files, path, data)
+                    if name == "libstemmer.so.0":
+                        link_library(files, path, Path(source))
                 else:
                     data_file(files, path, data)
 

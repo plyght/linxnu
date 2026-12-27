@@ -86,6 +86,41 @@ def ready(frame):
             len(set(memoryview(sky).cast("I"))) > 32 and frame.count(bytes.fromhex("241810ff")) > 240000)
 
 
+def toggle_sidebar(session, stream, initial, original):
+    def geometry(frame):
+        row = region(frame, 0, 520, WIDTH, 1)
+        fill = bytes.fromhex("241810ff")
+        return row.find(fill * 64) // 4, row.count(fill)
+
+    def check_focus():
+        window, = session.request("Windows")["Windows"]
+        require(window["id"] == original["id"] and window["is_focused"] and
+                window["workspace_id"] == original["workspace_id"], "Toggling Pond lost the active Bash window")
+
+    edge, width = geometry(initial)
+    require(edge >= 166, "Missing Bash alongside the expanded sidebar")
+
+    def collapsed(frame):
+        left, size = geometry(frame)
+        if left < 58 or max(region(frame, 15, 94, 38, 20)[::4]) < 200:
+            return False
+        if 2 * edge + width == WIDTH + 166:
+            return 2 * left + size == WIDTH + 58
+        return left == edge - 108
+
+    toggle = ((1, 56, 1), (1, KEYS["b"], 1), (1, KEYS["b"], 0), (1, 56, 0))
+    send_input(session.seat, toggle)
+    wait_for(session, stream, BASE, collapsed,
+             "Pond did not show the compact clock and return space to Bash")
+    check_focus()
+    send_input(session.seat, toggle)
+    wait_for(session, stream, BASE,
+             lambda f: geometry(f) == (edge, width) and ready(f) and prompt(f) is not None,
+             "Pond did not restore the expanded sidebar and Bash prompt")
+    check_focus()
+    print("PASS Pond Alt+B returned 108 pixels to Niri and restored the same Bash workspace", flush=True)
+
+
 def choose_north(session, stream):
     click(session, 80, 440)
     wait_for(session, stream, [*BASE, APPEARANCE],
@@ -164,6 +199,7 @@ def shortcuts(session, stream, panel, shell, original):
     close(terminal)
     chord(29, 42, 57)
     wait_for(session, stream, [*BASE, MENU], menu_ready, "Shortcut did not open app search")
+    chord(56, KEYS["b"])
     chord(1)
     wait_for(session, stream, BASE, ready, "Escape did not release the Apps keyboard grab")
     print("PASS Pond shortcuts opened Foot and Apps and restored Bash", flush=True)
@@ -184,6 +220,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, caller
                                "Pond clock, date, workspace, sky or command prompt missing")
             empty = prompt(initial)
             print("PASS Pond daylight wallpaper, clock and live workspace map alongside Bash", flush=True)
+            toggle_sidebar(session, stream, initial, original)
             click(session, 80, 36)
             today = bytes.fromhex("f7a6cbff")
             wait_for(session, stream, [*BASE, CALENDAR], lambda f: region(f, 176, 86, 264, 226).count(today) >= 300,

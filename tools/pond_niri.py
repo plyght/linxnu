@@ -190,7 +190,7 @@ def binding(chord, options, items):
     if not key:
         return None
     chord = "+".join([*(mod for mod in ("Mod", "Ctrl", "Shift") if mod in mods), key])
-    if chord in ("Ctrl+F11", "Ctrl+Shift+Space", "Mod+E", "Mod+Return"):
+    if chord in ("Ctrl+F11", "Ctrl+Shift+Space", "Mod+B", "Mod+E", "Mod+Return"):
         return None
     properties = {}
     for option in options:

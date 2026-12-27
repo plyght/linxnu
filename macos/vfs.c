@@ -642,7 +642,8 @@ static long measured_source(const struct source *source, const char *name, struc
     if (!hashes) return -8;
     slot how[] = {NONBLOCK | NOFOLLOW, 0, NO_XDEV | NO_MAGICLINKS};
     if (!command && name == source->path && (!strcmp(name, "/usr/lib/libvulkan.so.1") ||
-        !strcmp(name, "/usr/lib/libwayland-client.so.0") || !strcmp(name, "/usr/lib/libffi.so.8"))) {
+        !strcmp(name, "/usr/lib/libwayland-client.so.0") || !strcmp(name, "/usr/lib/libffi.so.8") ||
+        !strcmp(name, "/usr/lib/libstemmer.so.0"))) {
         how[0] = NONBLOCK;
     } else if (!command || !strcmp(name, source->path)) how[2] |= NO_SYMLINKS;
     long fd = call(OPENAT2, CWD, (long)name, (long)how, sizeof how, 0);

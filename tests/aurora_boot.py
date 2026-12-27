@@ -88,7 +88,7 @@ def initramfs(directory, init, kernel=MODULES.name):
     return archive
 
 
-def boot(fd, init, writable=False, *, kernel=MODULES.name):
+def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False):
     info = init.lstat()
     require(stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= 4 << 20, "Build the ARM64 test init first")
     executable = init.read_bytes()
@@ -98,7 +98,7 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name):
         restore(disk, directory, kernel)
         image = directory / "initrd"
         image.write_bytes(initramfs(directory, executable, kernel))
-        mode = "write" if writable else "read"
+        mode = ("gnome-" if gnome else "") + ("write" if writable else "read")
         drive = f"if=none,id=one,file=/proc/self/fd/{disk},format=raw,readonly=" + ("off" if writable else "on")
         command = [
             "qemu-system-aarch64", "-nodefaults", "-machine", "virt,gic-version=3", "-cpu", "max",
@@ -111,12 +111,15 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name):
         result = subprocess.run(command, pass_fds=(disk,), stdin=subprocess.DEVNULL, timeout=150,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines = result.stdout.splitlines()
-    marker = (b"PASS Aurora Bash edited the desktop document" if writable else
-              b"PASS Aurora Bash read the returned document")
+    if gnome:
+        marker = b"PASS Aurora Bash created the GNOME document" if writable else b"PASS Aurora Bash read the GNOME edit"
+    else:
+        marker = (b"PASS Aurora Bash edited the desktop document" if writable else
+                  b"PASS Aurora Bash read the returned document")
     require(not result.returncode and lines.count(marker) == 1 and lines.count(b"PASS Aurora unmounted home and root") == 1
             and not any(line.startswith(b"FAIL ") or b"Kernel panic" in line for line in lines),
             "Aurora did not verify the installed documents and close cleanly")
-    print(marker.decode() + " and verified the clock, ownership and clean unmount")
+    print(marker.decode() + " and verified ownership, permissions and clean unmount")
 
 
 if __name__ == "__main__":
@@ -126,8 +129,9 @@ if __name__ == "__main__":
     parser.add_argument("--kernel", choices=tuple(KERNELS), default=MODULES.name)
     parser.add_argument("--init", type=Path, default=Path("build/aurora-boot-init"))
     parser.add_argument("--write-fixture", action="store_true", help="First pass only, edit the test documents")
+    parser.add_argument("--gnome", action="store_true", help="Check the GNOME Text Editor document")
     args = parser.parse_args()
     try:
-        boot(args.fd, args.init, args.write_fixture, kernel=args.kernel)
+        boot(args.fd, args.init, args.write_fixture, kernel=args.kernel, gnome=args.gnome)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

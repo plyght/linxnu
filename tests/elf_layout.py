@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
-from elf import Elf, require
+from elf import Elf, library_runpath, require
 
 
 def check(filename, library):
@@ -71,6 +71,10 @@ def zero_tls(filename, source, data):
 
 
 if __name__ == "__main__":
+    core = "/usr/lib/perl5/5.44/core_perl/CORE"
+    require(library_runpath("vim", core) and not library_runpath("bash", core) and
+            not any(library_runpath("vim", path) for path in (core.lower(), core + "/", core + "/..", core[1:])),
+            "unexpected Perl library search path")
     check("events-guest.elf", False)
     check("libevents.so.1", True)
     print("PASS separate code, read-only data, library mapping and malformed ELF segment checks")
