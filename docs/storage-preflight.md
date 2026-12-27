@@ -317,7 +317,10 @@ in any required program. It never installs packages on Linux.
 Setup selects up to 64 commands by default. Use `--setup 24` to limit
 selection to 24. Repeat `--require NAME` to require particular commands. Setup retrieves
 the signed Arch support package before inspection for explicitly requested
-Python commands. An uncached optional Python entry can be skipped. If
+Python commands. If a required script needs that package and it is missing,
+setup releases the partition before fetching it. Setup then checks the
+installation again read-only. macOS may ask for authorization again.
+An uncached optional Python entry can be skipped. If
 the GitHub download is unavailable, add `--archives DIR` to setup with
 `darwin-assembly.zip`, `root-data.zip`, `program-data.zip` and
 `desktop-index.zip` from the same successful run. It still verifies the
@@ -1064,7 +1067,9 @@ animations, workspace switching and up to 128 window management shortcuts.
 Option acts as Mod. Control+F11, Control+Shift+Space, Option+B, Option+E
 and Option+Return stay reserved. While the Bash panel or Files has focus,
 Option+B toggles the width of the sidebar unless the screen is already
-too small for the full width. The importer skips startup commands, custom
+too small for the full width. Option+E launches Nautilus when listed in
+Apps and opens Files otherwise. The Files button always opens Files.
+The importer skips startup commands, custom
 shaders and launch bindings. It leaves the installed files unchanged.
 The bundled layout applies when no supported settings are available.
 

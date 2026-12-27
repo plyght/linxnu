@@ -201,16 +201,19 @@ ShellRoot {
             sequence: "Alt+E"
             context: Qt.ApplicationShortcut
             autoRepeat: false
-            enabled: sidebar.shortcutsReady && !!documents.item
-            onActivated: access.openHome()
+            enabled: sidebar.shortcutsReady && (!!documents.item || !!launcher.item?.canQuickLaunch("nautilus"))
+            onActivated: {
+                if (!launcher.item?.quickLaunch("nautilus"))
+                    access.openHome()
+            }
         }
 
         Shortcut {
             sequence: "Alt+Return"
             context: Qt.ApplicationShortcut
             autoRepeat: false
-            enabled: sidebar.shortcutsReady && !!launcher.item?.hasTerminal
-            onActivated: launcher.item.launchTerminal()
+            enabled: sidebar.shortcutsReady && !!launcher.item?.canQuickLaunch("foot")
+            onActivated: launcher.item.quickLaunch("foot")
         }
 
         Shortcut {

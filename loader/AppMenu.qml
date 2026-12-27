@@ -104,13 +104,16 @@ Item {
         commands = names
     }
 
-    readonly property bool hasTerminal: ready && commands.includes("foot")
+    function canQuickLaunch(name) {
+        return ready && !menu.visible && commands.includes(name)
+    }
 
-    function launchTerminal() {
-        if (!hasTerminal || menu.visible)
-            return
-        link.write("foot\n")
+    function quickLaunch(name) {
+        if (!canQuickLaunch(name))
+            return false
+        link.write(name + "\n")
         link.flush()
+        return true
     }
 
     function launch(index) {
