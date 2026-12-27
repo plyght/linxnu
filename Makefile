@@ -537,6 +537,22 @@ arm-large: arm-root
 THREADS_HOST = -pthread threads/host.c threads/runtime.c threads/entry.S macos/address.c
 .PHONY: thread-fixture arm-threads mac-threads native-timers
 GUEST_CC = $(CC) $(A64FLAGS) -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -ffixed-x18 -fstack-protector-strong -fPIE -pie -static-libgcc -pthread -Wl,-z,now,-z,relro,--build-id=none
+.PHONY: spawn-fixture arm-spawn-check mac-spawn-check
+spawn-fixture: arch-packages
+	mkdir -p build/arch-roots
+	$(GUEST_CC) threads/spawn_guest.c -o build/arch-roots/spawn-guest.elf
+	python3 -B tests/spawn.py --create
+arm-spawn-check: arch-packages arm-inspect
+	python3 -B tests/spawn.py --materialize
+	python3 -B loader/installed.py --linux --prepare --runner "$(ARM_RUN)" --reader build/ref-inspect build/arch-roots/spawn.img bash cat spawn-guest > build/ref-spawn.log
+	$(ARM_CC) $(SELECTED_FLAGS) build/ref-installed.s build/ref-root.o $$(tail -1 build/ref-spawn.log) -o build/ref-spawn
+	python3 -B tests/spawn.py $(ARM_RUN) build/ref-spawn
+mac-spawn-check: arch-packages mac-inspect
+	python3 -B tests/spawn.py --materialize
+	python3 -B loader/installed.py --prepare build/arch-roots/spawn.img bash cat spawn-guest
+	$(MAC_CC) $(SELECTED_FLAGS) build/installed.s build/root.s -o build/spawn
+	python3 -B tests/spawn.py build/spawn
+
 thread-fixture: arch-packages
 	$(GUEST_CC) threads/guest.c -o build/thread-guest.elf
 	python3 -B threads/emit.py --prepare

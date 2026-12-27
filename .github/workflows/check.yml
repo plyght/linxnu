@@ -38,7 +38,7 @@ jobs:
       - name: Prepare ARM64 binaries and verified filesystem recipes
         run: |
           . tools/fixtures.sh
-          make distro-index glibc-index canvas cpu-image wayland arch-index arch-images thread-fixture module-index egl-index
+          make distro-index glibc-index canvas cpu-image wayland arch-index arch-images thread-fixture spawn-fixture module-index egl-index
       - uses: actions/upload-artifact@v6
         with:
           name: program-data
@@ -47,6 +47,7 @@ jobs:
             build/glibc-index.json
             build/arch-index.json
             build/arch-roots/*.json
+            build/arch-roots/spawn-guest.elf
             build/thread-fixture/*.s
             build/events-fixture/*.s
             build/module-index.json
@@ -347,12 +348,12 @@ jobs:
           make mac-large
       - name: Launch Arch Bash and four other programs from one read-only root
         if: runner.os == 'macOS'
-        run: make mac-arch-root
+        run: make mac-arch-root mac-spawn-check
       - name: Repeat the root tests on ARM Linux
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          make -o build/root.s arm-large arm-arch-root ARM_RUN= CC=gcc
+          make -o build/root.s arm-large arm-arch-root arm-spawn-check ARM_RUN= CC=gcc
   darwin-smoke:
     needs: [el1, ash, storage]
     runs-on: macos-15

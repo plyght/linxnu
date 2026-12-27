@@ -193,6 +193,12 @@ static void close_pair(int *pair) {
 static int peer_uid, peer_gid;
 static char runtime_dir[40] = "/tmp";
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+unsigned desktop_user_id(void) {
+    return (unsigned)peer_uid;
+}
+#endif
+
 const char *desktop_runtime_relative(const char *path) {
     size_t n = strlen(runtime_dir);
     return !strncmp(path, runtime_dir, n) && (!path[n] || path[n] == '/') ? path + n : NULL;

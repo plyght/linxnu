@@ -37,19 +37,14 @@ static word page_end(word bytes) {
     return (bytes + PAGE - 1) & ~(word)(PAGE - 1);
 }
 
-struct frame {
-    word x[18], saved[12], nzcv, fpcr, fpsr, sp;
-    _Alignas(16) unsigned char vectors[512];
-};
-
-_Static_assert(offsetof(struct frame, sp) == 264 && sizeof(struct frame) == 784, "guest ABI");
-
 struct delivery {
     struct frame saved;
-    word tls, shadow, number;
+    word tls, shadow, number, extended;
 };
 
-_Static_assert(sizeof(struct delivery) == 816 && offsetof(struct delivery, number) == 800, "signal delivery ABI");
+_Static_assert(sizeof(struct delivery) == 816 && offsetof(struct delivery, number) == 800 &&
+               offsetof(struct delivery, extended) == 808 &&
+               sizeof(struct delivery) + offsetof(struct linux_child_info, context.mask) == 984, "signal delivery ABI");
 
 struct thread {
     word tls, shadow, host_sp;
@@ -59,10 +54,14 @@ struct thread {
     int finished;
     int interrupt;
     word handler;
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+    struct session_child_change child;
+#endif
 };
 
 _Static_assert(offsetof(struct thread, shadow) == 8 && offsetof(struct thread, host_sp) == 16,
                "thread ABI");
+_Static_assert(offsetof(struct thread, sigmask) == 40, "signal mask ABI");
 
 struct waiter {
     word address;
@@ -335,6 +334,10 @@ static long futex(const word *r) {
         counts.races++;
         return -11;
     }
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+    if (!active && !r[3] && (r[1] & 128) && session_child_change(self->sigmask, 1, &self->child))
+        return thread_interrupt_handler(17, session_terminal_handler(17));
+#endif
     struct waiter w = {.address = addr, .bits = bits};
     if (pthread_cond_init(&w.cond, NULL)) return -12;
     counts.waits++;
@@ -670,14 +673,53 @@ static int reap(void) {
     return 0;
 }
 
+#if defined(BUNDLE) && defined(SESSION) && defined(LINXNU_DESKTOP_COMMANDS)
+static long spawn_call(struct frame *frame, word *args) {
+    enum { CLONE_ARGS = 56, SPAWN_ARGS = 144, CLONE3_USED = 68, SPAWN_ERROR = 72, END = SPAWN_ARGS + 80 };
+    _Static_assert(CLONE_ARGS + sizeof(struct clone_args) == SPAWN_ARGS, "glibc spawn frame");
+    word sp = frame->sp, top = args[1];
+    if ((sp | top) & 15 || sp > ULONG_MAX - END || frame->x[12] != sp + SPAWN_ARGS ||
+        !valid(sp, END, 0) || !valid(sp, END, 1)) return -38;
+    word caller;
+    memcpy(&caller, (const void *)sp, sizeof caller);
+    if (!session_glibc_spawn(caller, frame->x[10])) return -38;
+    struct clone_args a;
+    memcpy(&a, (const void *)(sp + CLONE_ARGS), sizeof a);
+    if (a.flags != 0x100004100ul || a.signal != 17 || a.pidfd || a.ctid || a.ptid || a.tls ||
+        a.set_tid || a.set_tid_size || a.cgroup || args[2] || args[3] || args[4] ||
+        a.stack % PAGE || a.size < PAGE || a.size > STACK_LIMIT || a.stack >= top ||
+        top - a.stack != a.size || (a.stack < sp + END && top > sp) || !memory_valid(a.stack, a.size, 1))
+        return -38;
+    int used, error;
+    memcpy(&used, (const void *)(sp + SPAWN_ARGS + CLONE3_USED), sizeof used);
+    memcpy(&error, (const void *)(sp + SPAWN_ARGS + SPAWN_ERROR), sizeof error);
+    if (used || error) return -38;
+    args[1] = 0;
+    long rc = session_spawn(args, sp + SPAWN_ARGS + SPAWN_ERROR);
+    if (!rc) {
+        frame->sp = top - 16;
+        memcpy((void *)frame->sp, (const void *)sp, 16);
+    }
+    return rc;
+}
+#endif
+
 static long process_call(struct frame *frame) {
     word args[9];
     memcpy(args, frame->x, sizeof args);
+    long rc;
     if (args[8] == 220 && args[1]) {
-        if (args[0] != 0x4111 || args[1] != frame->sp + 16) return -38;
-        args[1] = 0;
-    }
-    long rc = forward_call(args);
+        if (args[0] != 0x4111) return -38;
+        if (frame->sp <= ULONG_MAX - 16 && args[1] == frame->sp + 16) {
+            args[1] = 0;
+            rc = forward_call(args);
+        }
+#if defined(BUNDLE) && defined(SESSION) && defined(LINXNU_DESKTOP_COMMANDS)
+        else rc = spawn_call(frame, args);
+#else
+        else return -38;
+#endif
+    } else rc = forward_call(args);
     if (args[8] == 220 && !rc) {
         self->tid = (word)getpid();
         self->pthread = pthread_self();
@@ -701,27 +743,53 @@ long thread_service(struct frame *frame) {
         return sched_yield() ? -5 : 0;
     }
     long rc = exiting ? group_status : syscall_locked(r, frame);
+    size_t bytes = sizeof(struct delivery);
 #if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
     if (!exiting && !self->interrupt && r[8] != 133) {
         int number = session_terminal_pending(self->sigmask, r[8]);
         if (number) thread_interrupt_handler(number, session_terminal_handler(number));
+    }
+    if (!exiting && r[8] != 93 && (!self->interrupt || self->interrupt == 17) && session_child_details()) {
+        int suspended = r[8] == 133 && rc > 1;
+        if (self->child.pid || ((r[8] != 133 || suspended) &&
+            session_child_change(suspended ? 0 : self->sigmask, 0, &self->child))) {
+            if (!self->interrupt && !suspended) thread_interrupt_handler(17, session_terminal_handler(17));
+            bytes += sizeof(struct linux_child_info);
+        } else if (suspended || self->interrupt == 17) {
+            self->interrupt = 0;
+            self->handler = 0;
+            rc = -4;
+        }
     }
 #endif
     if (exiting) {
         r[8] = 93;
         rc = group_status;
     } else if ((r[8] == 133 && rc > 1) || self->interrupt) {
-        word copy = frame->sp - sizeof(struct delivery);
-        if (frame->sp < sizeof(struct delivery) || !valid(copy, sizeof(struct delivery), 1)) rc = -14;
+        word copy = frame->sp - bytes;
+        if (frame->sp < bytes || (copy & 15) || !valid(copy, bytes, 1)) rc = -14;
         else {
             struct delivery *delivery = (void *)copy;
-            *delivery = (struct delivery){*frame, self->tls, self->shadow, self->interrupt ? (word)self->interrupt : 17};
+            *delivery = (struct delivery){*frame, self->tls, self->shadow, self->interrupt ? (word)self->interrupt : 17,
+                                          bytes > sizeof *delivery};
             delivery->saved.x[0] = self->interrupt ? (word)rc : (word)-4;
+            r[1] = copy;
             if (self->interrupt) {
                 r[8] = 133;
                 rc = (long)self->handler;
             }
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+            if (delivery->extended) {
+                const struct session_child_change *c = &self->child;
+                if (!linux_child_prepare((void *)(delivery + 1), c->pid, desktop_user_id(), c->code,
+                                         c->status, self->sigmask, &delivery->saved, self->shadow)) rc = -22;
+                else self->sigmask |= c->block & ~((1ul << 8) | (1ul << 18));
+            }
+#endif
         }
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+        self->child = (struct session_child_change){0};
+#endif
         self->interrupt = 0;
         self->handler = 0;
     }

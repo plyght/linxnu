@@ -42,6 +42,7 @@ struct handle {
 static int channel;
 static pid_t terminal_session;
 static int suspended_parent = -1;
+static slot suspended_error;
 static range_fn valid;
 static struct packet packet;
 static struct launch next;
@@ -50,6 +51,9 @@ static struct action { slot fn, flags, restorer, mask; } child_action;
 static slot signal_mask;
 #ifdef LINXNU_DESKTOP_COMMANDS
 static struct action terminal_actions[SIGWINCH + 1];
+static struct session_child_change reaped;
+static pid_t announced;
+static int watching;
 static int terminal_client;
 static atomic_uint terminal_pending;
 enum { RESIZE_BIT = 1u << (SIGWINCH - 1) };
@@ -494,6 +498,27 @@ int session_resume(int input, int output, range_fn check, int *requests, int *br
 }
 #endif
 
+static void release_parent(int error) {
+    if (suspended_parent < 0) return;
+    if (suspended_error) {
+        ssize_t n;
+        do n = write(suspended_parent, &error, sizeof error); while (n < 0 && errno == EINTR);
+        suspended_error = 0;
+    }
+    close(suspended_parent);
+    suspended_parent = -1;
+}
+
+#ifdef LINXNU_DESKTOP_COMMANDS
+void session_spawn_exit(long status) {
+    if (!suspended_error) return;
+    int error = 0;
+    if (status == 127 && valid(suspended_error, sizeof error, 0))
+        memcpy(&error, (const void *)suspended_error, sizeof error);
+    release_parent(error > 0 && error <= 4095 ? error : 5);
+}
+#endif
+
 static long execute(const slot *r) {
     int len = capture_string(r[0], (char *)packet.bytes, SESSION_PATH);
     if (len < 0) return len;
@@ -537,6 +562,8 @@ static long execute(const slot *r) {
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};
 #ifdef LINXNU_DESKTOP_COMMANDS
+    reaped = (struct session_child_change){0};
+    announced = 0;
     for (int i = 1; i <= SIGWINCH; ++i) {
         if (terminal_native(i) && terminal_actions[i].fn == 1) continue;
         if (terminal_native(i) && terminal_actions[i].fn > 1 && !terminal_disposition(i, 0)) _exit(125);
@@ -544,14 +571,12 @@ static long execute(const slot *r) {
     }
     terminal_client = terminal_session && next.program != 0;
 #endif
-    if (suspended_parent >= 0) {
-        close(suspended_parent);
-        suspended_parent = -1;
-    }
+    release_parent(0);
     return LONG_MIN;
 }
 
-static long clone_process(const slot *r) {
+static long clone_process(const slot *r, slot spawn_error) {
+    if (suspended_error) return -11;
 #ifdef LINXNU_VIM
     if (lx_vim_timer_active()) return -11;
 #endif
@@ -581,6 +606,11 @@ static long clone_process(const slot *r) {
     }
     pid_t pid = fork();
 #ifdef LINXNU_DESKTOP_COMMANDS
+    if (pid > 0) watching = 1;
+    if (!pid) {
+        reaped = (struct session_child_change){0};
+        announced = watching = 0;
+    }
     if (pid >= 0) desktop_terminal_fork(pid);
 #endif
     if (!pid) {
@@ -593,6 +623,7 @@ static long clone_process(const slot *r) {
         if (suspended_parent >= 0) close(suspended_parent);
         if (barrier[0] >= 0) close(barrier[0]);
         suspended_parent = barrier[1];
+        suspended_error = spawn_error;
         close(channel);
         channel = pair[1];
         if (child_tid) {
@@ -605,22 +636,88 @@ static long clone_process(const slot *r) {
     close(pair[1]);
     if (barrier[1] >= 0) {
         close(barrier[1]);
-        unsigned char byte;
+        int error = 0;
         ssize_t n;
-        do n = read(barrier[0], &byte, 1); while (n < 0 && errno == EINTR);
+        do n = read(barrier[0], &error, sizeof error); while (n < 0 && errno == EINTR);
         close(barrier[0]);
+        if (pid > 0 && spawn_error && (n != sizeof error || error)) {
+            pid_t reaped_pid;
+            do reaped_pid = waitpid(pid, NULL, 0); while (reaped_pid < 0 && errno == EINTR);
+            return n == sizeof error && error > 0 && error <= 4095 && reaped_pid == pid ? -error : -5;
+        }
     }
     return result;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+long session_spawn(const slot *r, slot error) {
+    if (r[0] != 0x4111 || r[1] || !error || (error & 3) || !valid(error, sizeof(int), 1)) return -22;
+    return clone_process(r, error);
+}
+
+int session_child_details(void) {
+    return child_action.fn > 1 && (child_action.flags & 4);
+}
+
+static int linux_child_signal(int number) {
+#ifdef __APPLE__
+    switch (number) {
+    case SIGBUS: return 7;
+    case SIGUSR1: return 10;
+    case SIGUSR2: return 12;
+    case SIGCHLD: return 17;
+    case SIGCONT: return 18;
+    case SIGSTOP: return 19;
+    case SIGTSTP: return 20;
+    case SIGURG: return 23;
+    case SIGIO: return 29;
+    case SIGSYS: return 31;
+    }
+#endif
+    return number;
+}
+
+int session_child_change(slot mask, int wait, struct session_child_change *out) {
+    if (!session_child_details() || (mask & (1ul << 16))) return 0;
+    if (reaped.pid) {
+        *out = reaped;
+        reaped = (struct session_child_change){0};
+    } else {
+        if (!watching) return 0;
+        siginfo_t event = {0};
+        int rc = waitid(P_ALL, 0, &event, WEXITED | WNOWAIT | (wait ? 0 : WNOHANG));
+        if (rc && errno == ECHILD) watching = 0;
+        if (rc || event.si_pid <= 0 || event.si_pid == announced) return 0;
+        int code = event.si_code == CLD_EXITED ? 1 : event.si_code == CLD_KILLED ? 2 :
+                   event.si_code == CLD_DUMPED ? 3 : 0;
+        if (!code) return 0;
+        announced = event.si_pid;
+        int value = code == 1 ? event.si_status : linux_child_signal(event.si_status);
+        *out = (struct session_child_change){event.si_pid, code, value, 0};
+    }
+    out->block = child_action.mask | (1ul << 16);
+    return 1;
+}
+#endif
+
 static long wait_for_child(const slot *r) {
-    if (r[3] || (r[2] & ~(terminal_session ? 11ul : 3ul))) return -22;
+    if (r[3] || (r[2] & ~11ul)) return -22;
     if (r[1] && !valid(r[1], sizeof(int), 1)) return -14;
     int status = 0;
     int options = (r[2] & 1 ? WNOHANG : 0) | (r[2] & 2 ? WUNTRACED : 0);
     if (r[2] & 8) options |= WCONTINUED;
     pid_t pid = waitpid((int)r[0], &status, options);
     if (pid < 0) return error_code();
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) {
+        if (pid == announced) announced = 0;
+        else if (session_child_details() && !reaped.pid) {
+            int code = WIFEXITED(status) ? 1 : WCOREDUMP(status) ? 3 : 2;
+            int value = code == 1 ? WEXITSTATUS(status) : linux_child_signal(WTERMSIG(status));
+            reaped = (struct session_child_change){pid, code, value, 0};
+        }
+    }
+#endif
     if (pid > 0 && r[1]) {
         int value = WIFCONTINUED(status) ? 0xffff :
                     WIFEXITED(status) ? WEXITSTATUS(status) << 8 :
@@ -654,12 +751,18 @@ static long child_signal(const slot *r) {
     if (r[1]) {
         if (!valid(r[1], sizeof updated, 0)) return -14;
         memcpy(&updated, (const void *)r[1], sizeof updated);
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (updated.flags & 4 && (r[0] != 17 || (updated.flags & ~0x14000005ul))) return -38;
+#else
         if (updated.flags & 4) return -38;
+#endif
         if (updated.fn > 1 && (updated.fn < (slot)app_begin || updated.fn >= (slot)app_end ||
                               updated.fn % 4)) return -22;
     }
     if (r[2] && !valid(r[2], sizeof child_action, 1)) return -14;
 #ifdef LINXNU_DESKTOP_COMMANDS
+    if (r[1] && r[0] == 17 && (!(updated.flags & 4) || updated.fn <= 1))
+        reaped = (struct session_child_change){0};
     if (r[1] && terminal_native(r[0]) && !terminal_disposition((int)r[0], updated.fn))
         return error_code();
 #endif
@@ -1146,7 +1249,7 @@ long session_call(const slot *r) {
         return 0;
     }
     case 174: case 175: case 176: case 177: return rpc(nr, 0, 0, 0, 0);
-    case 220: return clone_process(r);
+    case 220: return clone_process(r, 0);
     case 221: return execute(r);
     case 260: return wait_for_child(r);
     case 279: {

@@ -95,12 +95,24 @@ _ash_service:
     cmp x0,#1
     b.le Lreturn
     mov x9,x0
-    ldr x10,[sp,#264]
-    sub x10,x10,#816
+    ldr x10,[sp,#8]
     mov sp,x10
     ldr x0,[sp,#800]
+    ldr x1,[sp,#808]
+    mov x2,xzr
+    cbz x1,Lhandler
+    add x1,sp,#816
+    add x2,x1,#128
+Lhandler:
     blr x9
     bl _thread_resolve
+    ldr x9,[sp,#808]
+    cbz x9,LrestoreThread
+    ldr x10,[sp,#984]
+    bic x10,x10,#0x100
+    bic x10,x10,#0x40000
+    str x10,[x0,#40]
+LrestoreThread:
     ldr x9,[sp,#784]
     ldr x10,[sp,#792]
     stp x9,x10,[x0]

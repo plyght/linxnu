@@ -10,6 +10,8 @@ check-vim: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -pthread -DLINXNU_VIM tests/vim_timeout.c macos/vim.c -o build/test-vim-timeout
 	./build/test-vim-timeout
 check-loader-calls: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/child_info.c -o build/test-child-info
+	./build/test-child-info
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/loader_calls.c -o build/test-loader-calls
 	./build/test-loader-calls
 .PHONY: check-pacing

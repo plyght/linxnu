@@ -120,6 +120,30 @@ static int glibc_init(int argc, char **argv) {
 }
 
 #ifdef BUNDLE
+#if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
+extern void digest(const unsigned char *, size_t, unsigned char *) __asm__("_linxnu_root_digest");
+
+int session_glibc_spawn(word caller, word callback) {
+    static const unsigned char expected[SESSION_HASH] = {
+        0xd1, 0x4b, 0x18, 0x40, 0x57, 0x6d, 0xaa, 0xb5, 0xbd, 0xad, 0xe8, 0x93, 0x22, 0x00, 0x72, 0x2f,
+        0xca, 0x99, 0x6c, 0x30, 0xc7, 0x72, 0x4d, 0x5e, 0xcc, 0x15, 0x63, 0x17, 0x16, 0x77, 0xe7, 0xd7
+    };
+    for (word i = 2; i < glibc_initial; ++i) {
+        const struct mapped_image *m = &images[i];
+        if (!(m->state & SEALED) || caller != m->text + 0xdab74 || callback != m->text + 0xdaba0) continue;
+        const struct source *s = &bundle_files[active->objects[i]];
+        word bytes = (word)bundle_hash_end - (word)bundle_hashes;
+        word length = session_hash_bytes(s->size);
+        if (s->size != 1853736 || m->spec->size != s->size || strcmp(m->spec->name, "libc.so.6") ||
+            s->offset % SESSION_HASH || s->offset > bytes || length > bytes - s->offset) return 0;
+        unsigned char sum[SESSION_HASH];
+        digest(bundle_hashes + s->offset, length, sum);
+        return !memcmp(sum, expected, sizeof sum);
+    }
+    return 0;
+}
+#endif
+
 static int program_data(unsigned char *initial[MAX_IMAGES], int restore) {
     for (word i = 0; i < active_count; ++i) {
         const struct mapped_image *image = &images[i];
@@ -145,7 +169,8 @@ static int active_range(word p, word n, int write_access) {
     for (word i = 0; i < active_count; ++i) {
         const struct mapped_image *m = &images[i];
         if ((m->state & HAVE_RX) && !write_access && inside(p, n, m->text, m->spec->code_size)) return 1;
-        if ((m->state & HAVE_RW) && inside(p, n, m->data, m->mem_end - m->data)) return 1;
+        word end = i == 1 ? page_end(m->mem_end) : m->mem_end;
+        if ((m->state & HAVE_RW) && inside(p, n, m->data, end - m->data)) return 1;
     }
     return 0;
 }

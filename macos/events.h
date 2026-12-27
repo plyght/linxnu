@@ -29,6 +29,16 @@ int desktop_terminal_master(unsigned long);
 int desktop_terminal_active(void);
 unsigned long session_terminal_handler(int);
 int session_terminal_pending(unsigned long, unsigned long);
+struct session_child_change {
+    int pid, code, status;
+    unsigned long block;
+};
+int session_child_change(unsigned long, int, struct session_child_change *);
+int session_child_details(void);
+int session_glibc_spawn(unsigned long, unsigned long);
+long session_spawn(const unsigned long *, unsigned long);
+void session_spawn_exit(long);
+unsigned desktop_user_id(void);
 void desktop_terminal_fork(int);
 #ifdef LINXNU_CLIENT_EGL
 void desktop_terminal_exec(int *, int);
