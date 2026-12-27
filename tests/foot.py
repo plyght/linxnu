@@ -75,9 +75,10 @@ def clipboard(session, peer, shell):
         keys = (29, 42, KEYS["v"])
         send_input(session.seat, [(1, k, 1) for k in keys] + [(1, k, 0) for k in reversed(keys)])
         deadline = time.monotonic() + 20
-        while selection.read() != b"linux86":
-            require(time.monotonic() < deadline and shell.poll() is None, "Foot text transfer failed")
+        while selection.source is not None:
+            require(time.monotonic() < deadline and shell.poll() is None, "Foot did not replace the test selection")
             time.sleep(0.05)
+        require(selection.read() == b"linux86", "Wrong selection returned by Foot")
     print("PASS Foot pasted a Wayland selection into Bash and returned a new selection", flush=True)
 
 
