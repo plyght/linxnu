@@ -75,12 +75,12 @@ def metal_report(log, eager, timing, summary=None):
         require(hidden > 0, "Missing hidden-window test")
         require(b"AppKit requested a Linux redraw after restoring the window" in log,
                 "Missing redraw request when the hidden window returned")
-        starts, pauses, visibility = fields(
-            rb"^AppKit display link starts (\d+), idle pauses (\d+), visibility pauses (\d+)$")
-        require(pauses > 0 and starts - pauses - visibility in (0, 1),
-                "The display link failed to idle or restarted during active delivery")
-        print(f"PASS AppKit used {starts} display link starts and {pauses} idle pauses for {completed} frames",
-              flush=True)
+    starts, pauses, visibility = fields(
+        rb"^AppKit display link starts (\d+), idle pauses (\d+), visibility pauses (\d+)$")
+    require(starts >= 2 and pauses > 0 and starts - pauses - visibility in (0, 1),
+            "The display link failed to idle and resume or restarted during active delivery")
+    print(f"PASS AppKit used {starts} display link starts and {pauses} idle pauses for {completed} frames",
+          flush=True)
     submitted, shown, dropped, pending, idle, timeouts = fields(
         rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks (\d+), no drawable (\d+)$")
     rows = re.findall(rb"^Metal drawable (\d+) (?:presented ([1-9]\d*) us|(dropped|unreported))$", log, re.MULTILINE)
@@ -91,6 +91,7 @@ def metal_report(log, eager, timing, summary=None):
                                           sum(row[2] == b"unreported" for row in rows)),
             "Drawable counts disagree with presentation timestamps")
     if timing:
+        require(idle >= 2 * pauses, "Missing idle callbacks before a display link pause")
         pacing_report(log, submitted, shown, idle, timeouts, bypassed)
     else:
         require(b"Pacing display links" not in log, "Unexpected display link sampling")
@@ -184,14 +185,18 @@ def observer(session):
         require(len(names) == 1, "Expected one Wayland output")
         display.sendall(struct.pack("<IHHII12sII", 2, 0, 36, names[0], 10, b"wl_output", 2, 4))
 
-        def mode(callback):
+        def mode(callback, *, expected_scale=None):
             display.sendall(struct.pack("<IHHI", 1, 0, 12, callback))
-            current = None
+            current = scale = None
             for obj, op, data in events(stream, callback):
                 if (obj, op) == (4, 1):
                     flags, w, h, rate = struct.unpack("<Iiii", data)
                     if flags & 1:
                         current = (w, h, rate)
+                elif (obj, op) == (4, 3):
+                    scale, = struct.unpack("<i", data)
+            if expected_scale is not None:
+                require(scale == expected_scale, f"Expected wl_output scale {expected_scale}, received {scale}")
             return current
 
         yield mode

@@ -510,8 +510,8 @@ static int present(void *context, const struct lx_frame *frame) {
                         _delivery.eager,_delivery.linked,_cancelledTick);
     fprintf(stderr,"Metal hidden frames %llu, cancelled before submission %llu, suspended link waits %llu\n",
             _delivery.hidden,_delivery.cancelled,_delivery.bypassed);
-    if (_check && !_pacing) fprintf(stderr,"AppKit display link starts %u, idle pauses %u, visibility pauses %u\n",
-                                     _linkStarts,_linkPauses,_visibilityPauses);
+    if (_check) fprintf(stderr,"AppKit display link starts %u, idle pauses %u, visibility pauses %u\n",
+                        _linkStarts,_linkPauses,_visibilityPauses);
     [_view disconnect];
     if (_exportSocket >= 0) { close(_exportSocket); _exportSocket = -1; }
     if (_dropSocket >= 0) { close(_dropSocket); _dropSocket = -1; }
@@ -636,7 +636,7 @@ static int present(void *context, const struct lx_frame *frame) {
         if (_check && _didHide && requested)
             fputs("AppKit requested a Linux redraw after restoring the window\n",stderr);
         if (!_check && !_closing && [_window isKeyWindow]) [_view focus];
-        if (!_closing && (_pending.image || _pacing)) [self armLink];
+        if (!_closing && _pending.image) [self armLink];
     }
 }
 - (int)submit:(const struct lx_frame *)image {
@@ -740,7 +740,7 @@ static int present(void *context, const struct lx_frame *frame) {
     }
     if (!_pending.image) {
         if (_pacing) [_metrics idle];
-        else if (++_idleTicks == LINK_IDLE_TICKS) {
+        if (++_idleTicks == LINK_IDLE_TICKS) {
             ++_linkPauses;
             link.paused = YES;
         }

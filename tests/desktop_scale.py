@@ -11,6 +11,7 @@ from launch import desktop_clients, output_scale
 from private_bus import session_bus
 from session import desktop, root_image, shared_root
 from volumes import digest
+from window import observer
 
 
 def rendered(stream, scale, lines):
@@ -34,22 +35,29 @@ def rendered(stream, scale, lines):
 
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
     with shared_root(bash, image, cwd, errors) as root, session_bus(daemon, cwd, errors) as bus, desktop(
-            compositor, cwd, None, frames, errors, root=root) as (session, niri):
+            [*compositor, "--refresh-hz", "120"], cwd, None, frames, errors, root=root) as (session, niri), \
+            observer(session) as read_mode:
         stream = captures(frames, niri)
         output_scale(session, b"2")
         dismiss(session, stream, next(stream))
         with desktop_clients(session, root, bus, cwd, errors, bash, panel) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
+            advertised = None
             for i, (scale, line) in enumerate(((2, "n=20; echo 42"), (1, "n=$((n+3)); echo 43"), (2, "exit $n"))):
                 output = output_scale(session, str(scale).encode())
                 info = output["logical"]
                 require(info["scale"] == scale and info["width"] * scale == WIDTH and
                         info["height"] * scale == HEIGHT, "Wrong logical desktop size")
                 rendered(stream, scale, i)
+                mode = output["modes"][output["current_mode"]]
+                advertised = read_mode(i + 5, expected_scale=scale) or advertised
+                require(advertised == (mode["width"], mode["height"], mode["refresh_rate"]) == (WIDTH, HEIGHT, 120000),
+                        f"Unexpected Niri or Wayland mode at {scale}x: {mode}, {advertised}")
                 current = focused(session, qs, shell, "org.quickshell", 1)
                 require(current["id"] == original["id"], "Backing scale changed the active window")
                 type_line(session.seat, line)
-                print(f"PASS {WIDTH}x{HEIGHT} desktop at {scale}x, Bash focused in the same window", flush=True)
+                print(f"PASS {WIDTH}x{HEIGHT} desktop at {scale}x, Niri and wl_output at 120000 mHz, "
+                      "Bash focused in the same window", flush=True)
             require(shell.wait(timeout=35) == 23, "Bash lost state across scale changes")
             require(niri.poll() is None and qs.poll() is None, "Desktop exited early")
 
