@@ -112,7 +112,8 @@ def layout(data):
     if not re.fullmatch(rb"/dev/nvme[0-9]+n[0-9]+p[0-9]+", device) or kind not in (b"ext4", b"btrfs"):
         return False, unknown
     if b"/home" in volumes:
-        if base == b"/root" and kind == b"btrfs" and volumes[b"/home"] == (b"/home", kind, device):
+        sibling = {b"/root": b"/home", b"/@": b"/@home"}.get(base)
+        if sibling and kind == b"btrfs" and volumes[b"/home"] == (sibling, kind, device):
             return True, "Linux reports Btrfs root and home subvolumes on one NVMe partition."
         return False, "The separate home mount needs review before partition access."
     return True, f"Linux reports {kind.decode()} on an NVMe partition without a separate home mount."

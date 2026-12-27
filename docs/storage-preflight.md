@@ -610,8 +610,19 @@ before write access. The writable path rejects swap entries in fstab,
 unrecognized mount layouts, read-only Btrfs subvolumes and pending balance
 or device replacement. Boot and EFI partitions stay unopened. A supported
 split Aurora installation uses the existing `root` and `home` subvolume IDs
-on that same device and Zstd level 1. Unsupported encryption, separate
-home devices and other storage stacks require more work.
+on that same device and Zstd level 1. The Arch pair `@` and `@home` is
+also supported. Both `fstab` entries must have the same filesystem UUID
+and either both include `compress=zstd:1` or both omit compression for
+the Arch pair. The reader accepts one leading slash in the subvolume
+path and either option order. It refuses mixed names, duplicate options
+and a nonempty directory below the home mount. A separate device for
+home and encrypted volumes remain unsupported.
+
+The [Linux test](../tests/partition_mount.py) changes an existing file
+and creates a second file in the mounted home. After unmount,
+`btrfs restore` independently reads those files and a third, unchanged
+document from the expected subvolume of a disposable test filesystem.
+The test also mounts it again read-only to check contents and ownership.
 
 After preflight the service unmounts, switches the Linux block device to
 read/write and mounts the same filesystem. It checks the user, home inode

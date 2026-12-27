@@ -178,6 +178,7 @@ static int maintenance_pending(long fd) {
 
 static word home_id;
 static int home_mounted;
+static int home_compressed;
 static char device_uuid[42];
 
 static int same(const char *a, const char *b) {
@@ -231,9 +232,27 @@ static int unrelated_target(const char *target) {
 }
 #endif
 
-static int home_layout(char *data, word size, const char *device, const char *root_options) {
+enum root_layout { EXT4_ROOT, BTRFS_TOP, BTRFS_AURORA, BTRFS_ARCH, BTRFS_OTHER };
+
+static int consume(const char **options, const char *value) {
+    const char *cursor = *options;
+    while (*value) if (*cursor++ != *value++) return 0;
+    *options = cursor;
+    return 1;
+}
+
+static int subvolume_options(const char *options, const char *name) {
+    int compressed = consume(&options, "compress=zstd:1,");
+    if (!consume(&options, "subvol=")) return -1;
+    if (*options == '/') ++options;
+    if (!consume(&options, name)) return -1;
+    if (!*options) return compressed;
+    return !compressed && same(options, ",compress=zstd:1") ? 1 : -1;
+}
+
+static int home_layout(char *data, word size, const char *device, enum root_layout layout) {
     unsigned roots = 0, homes = 0;
-    int valid = 1;
+    int valid = 1, compressed = -1;
     for (word i = 0; i < size; ++i)
         if (!data[i]) return -1;
     data[size] = 0;
@@ -264,21 +283,31 @@ static int home_layout(char *data, word size, const char *device, const char *ro
         }
         if (home) ++homes;
         else ++roots;
-        if (!root_options) {
+        if (layout == EXT4_ROOT) {
             if (home || count != 6 || !same(field[0], device) || !same(field[2], "ext4") ||
                 !(same(field[3], "defaults") || same(field[3], "rw") || same(field[3], "rw,relatime")) ||
                 !same(field[4], "0") || !(same(field[5], "0") || same(field[5], "1"))) return -1;
             continue;
         }
         if (count != 6 || !same(field[0], device) || !same(field[2], "btrfs") ||
-            !same(field[3], home ? "subvol=home,compress=zstd:1" : root_options) ||
-            !same(field[4], "0") || !same(field[5], "0")) valid = 0;
+            !same(field[4], "0") || !same(field[5], "0")) {
+            valid = 0;
+            continue;
+        }
+        int mode = -1;
+        if (layout == BTRFS_AURORA) mode = subvolume_options(field[3], home ? "home" : "root");
+        else if (layout == BTRFS_ARCH) mode = subvolume_options(field[3], home ? "@home" : "@");
+        else if (layout == BTRFS_TOP && !home && same(field[3], "defaults")) mode = 0;
+        if (mode < 0 || (layout == BTRFS_AURORA && !mode) || (compressed >= 0 && mode != compressed)) valid = 0;
+        compressed = mode;
     }
 #ifdef LINXNU_PERSISTENCE
-    if (!valid || roots > 1) return -1;
+    if (!valid || roots > 1 || (!homes && layout == BTRFS_ARCH && compressed == 1)) return -1;
 #endif
     if (!homes) return 0;
-    return valid && roots == 1 && homes == 1 ? 1 : -1;
+    if (!valid || roots != 1 || homes != 1) return -1;
+    home_compressed = compressed;
+    return 1;
 }
 
 static word direct_child(long top, const char *name) {
@@ -314,14 +343,21 @@ static int find_home(long top, struct root root) {
 #ifndef LINXNU_PERSISTENCE
     if (!root.id) return 0;
 #endif
-    int named = root.id >= 256 && direct_child(top, "root") == root.id;
-    word sibling = named ? direct_child(top, "home") : 0;
-    const char *options = "subvol=root,compress=zstd:1";
+    enum root_layout layout = BTRFS_OTHER;
+    word sibling = 0;
+    if (!root.id) layout = EXT4_ROOT;
+    else if (root.id == TOP_LEVEL) layout = BTRFS_TOP;
+    else if (direct_child(top, "root") == root.id) {
+        if (direct_child(top, "@home")) return -1;
+        layout = BTRFS_AURORA;
+        sibling = direct_child(top, "home");
+    } else if (direct_child(top, "@") == root.id) {
+        if (direct_child(top, "home")) return -1;
+        layout = BTRFS_ARCH;
+        sibling = direct_child(top, "@home");
+    }
 #ifdef LINXNU_PERSISTENCE
     if (root.id && (!tree_id(root.fd, root.id, 1) || maintenance_pending(top))) return -1;
-    if (!root.id) options = 0;
-    else if (root.id == TOP_LEVEL) options = "defaults";
-    else if (!named) options = direct_child(top, "@") == root.id ? "subvol=@" : "";
 #endif
     word how[] = {NONBLOCK, 0, NO_XDEV | BENEATH | NO_SYMLINKS};
     long fd = call(OPENAT2, root.fd, (long)"etc/fstab", (long)how, sizeof how, 0);
@@ -333,8 +369,8 @@ static int find_home(long top, struct root root) {
     word size = valid ? little(stat + 40, 8) : sizeof data;
     valid = size < sizeof data && read_file(fd, data, size, 0);
     if (close_file(fd) || !valid || device_name(top, !!root.id, device_uuid)) return -1;
-    int layout = home_layout(data, size, device_uuid, options);
-    if (layout < 0 || !!sibling != layout || (sibling && sibling == root.id)) return -1;
+    int split = home_layout(data, size, device_uuid, layout);
+    if (split < 0 || !!sibling != split || (sibling && sibling == root.id)) return -1;
     home_id = sibling;
     return 0;
 }
@@ -412,7 +448,7 @@ static long mount_id(word id, int writable, const char *path) {
 #ifdef LINXNU_PERSISTENCE
     if (writable) {
         if (!id) options = "errors=remount-ro,nodiscard";
-        else if (home_id) options = "nodiscard,skip_balance,compress=zstd:1,subvolid=";
+        else if (home_id && home_compressed) options = "nodiscard,skip_balance,compress=zstd:1,subvolid=";
         else options = "nodiscard,skip_balance,subvolid=";
         flags &= ~READ_ONLY;
     }
@@ -484,6 +520,7 @@ int mount_linux_root(enum volume_format format) {
     verified = 0;
 #endif
     home_id = 0;
+    home_compressed = 0;
     if (home_mounted || mount_id(top, 0, "/sample")) return -1;
     int status = discover(top, &selected);
     if (status || top != selected) {

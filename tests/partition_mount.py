@@ -415,6 +415,19 @@ def lose_worker(image, work, errors, uid, directory, **options):
     raise Rejected("A new writer could reuse an interrupted mount")
 
 
+def verify_home(kind, fd):
+    name = "@home" if kind == "btrfs-at" else "home"
+    pattern = "^/(|" + name + "(|/linxnu(|/(original|new-note|installed-note))))$"
+    with tempfile.TemporaryDirectory() as folder:
+        subprocess.run(["btrfs", "restore", "--path-regex", pattern, f"/proc/self/fd/{fd}", folder],
+                       pass_fds=(fd,), check=True, timeout=60)
+        home = Path(folder, name, USER)
+        expected = {**FILES, b"installed-note": b"existing home document\n"}
+        require({os.fsencode(f.name): f.read_bytes() for f in home.iterdir()} == expected,
+                f"Independent read of {name} did not find the edited and original files")
+    print(f"PASS btrfs restore verified the existing document and both Bash edits in {name}", flush=True)
+
+
 def linux(kind, prefix, source):
     def binary(name, write=False):
         wrapper = ["/usr/bin/env", "LINXNU_DURABILITY=write"] if write else []
@@ -452,6 +465,8 @@ def linux(kind, prefix, source):
             require(before != after, "Linux did not update the selected filesystem")
             kind_name = kind.split("-")[0]
             check_filesystem(kind_name, image.fileno())
+            if kind in ("btrfs-split", "btrfs-at"):
+                verify_home(kind, image.fileno())
             if kind == "btrfs-split":
                 synced = lose_worker(image, work, errors, uid, record.path.parent, foot=True, service=command,
                                      compositor=binary("root-winit"), panel=binary("root-qs"))
@@ -679,7 +694,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--offline"]:
         offline()
     elif sys.argv[1:2] == ["--linux"] and sys.platform == "linux":
-        for kind in ("ext4", "btrfs-16", "btrfs-split"):
+        for kind in ("ext4", "btrfs-16", "btrfs-split", "btrfs-at"):
             linux(kind, sys.argv[2:], BUILD / "desktop-roots" / (kind + ".img"))
     elif sys.argv[1:] in (["--access"], ["--devices"], ["--prepare-device"], ["--selected-device"]):
         try:

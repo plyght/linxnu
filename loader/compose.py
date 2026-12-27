@@ -251,14 +251,14 @@ def roots(create, profile="", source=None):
     folder = Path("build", profile + "-roots") if profile else FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     files = root_files(profile, source)
-    variants = ("ext4", "btrfs-16", "btrfs-split") if profile == "desktop" else ("ext4", "btrfs-16")
+    variants = ("ext4", "btrfs-16", "btrfs-split", "btrfs-at") if profile == "desktop" else ("ext4", "btrfs-16")
     for kind in variants:
         size = BYTES
         if profile == "desktop":
             size *= 2 if kind == "ext4" else 4
         image = folder / (kind + ".img")
         allow_inline = bool(profile) and kind.startswith("btrfs")
-        contents = split_libraries(files) if kind == "btrfs-split" else files
+        contents = split_libraries(files) if kind in ("btrfs-split", "btrfs-at") else files
         if create:
             make_image(kind, contents, image, "@", size)
             describe(image, contents, allow_inline, size)

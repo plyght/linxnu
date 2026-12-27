@@ -16,9 +16,14 @@ class LayoutTests(unittest.TestCase):
     def test_mounts(self):
         root = b"1 2 0:40 /root / rw shared:1 - btrfs /dev/nvme0n1p4 rw\n"
         home = b"3 1 0:41 /home /home rw - btrfs /dev/nvme0n1p4 rw\n"
+        arch = root.replace(b"/root", b"/@")
+        sibling = home.replace(b"/home", b"/@home", 1)
         self.assertTrue(layout(root + home)[0])
+        self.assertTrue(layout(arch + sibling)[0])
         self.assertTrue(layout(b"1 2 0:1 / / rw - ext4 /dev/nvme0n1p4 rw\n")[0])
         for data in (home, root[:-1], root + root, root + home.replace(b"p4", b"p5"),
+                     root + sibling, arch + home, arch + sibling.replace(b"p4", b"p5"), arch + sibling + home,
+                     arch + sibling.replace(b"/@home", b"/@"), arch + sibling.replace(b"/@home", b"/@/home"),
                      root + home.replace(b"/home", b"/usr"), root.replace(b"btrfs", b"other"),
                      root.replace(b"nvme0n1p4", b"mapper/private"), root.replace(b"nvme0n1p4", b"dm-0")):
             matched, message = layout(data)

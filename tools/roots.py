@@ -96,22 +96,26 @@ def install_image(source, destination):
         os.close(fd)
 
 
-def split_home(root, files):
-    populate(root / "root", files)
-    (root / "home").mkdir()
-    (root / "home").chmod(0o755)
-    (root / "root/home/linxnu").rename(root / "home/linxnu")
-    (root / "home/linxnu/installed-note").write_bytes(b"existing home document\n")
-    (root / "home/linxnu/installed-note").chmod(0o644)
+def split_home(root, files, *, arch=False):
+    system, home = ("@", "@home") if arch else ("root", "home")
+    populate(root / system, files)
+    (root / home).mkdir()
+    (root / home).chmod(0o755)
+    (root / system / "home/linxnu").rename(root / home / "linxnu")
+    (root / home / "linxnu/installed-note").write_bytes(b"existing home document\n")
+    (root / home / "linxnu/installed-note").chmod(0o644)
     filesystem = str(uuid.uuid4())
     efi = uuid.uuid4().hex[:8].upper()
-    (root / "root/etc/fstab").write_text(
-        f"UUID={filesystem} / btrfs subvol=root,compress=zstd:1 0 0\n"
-        f"UUID={filesystem} /home btrfs subvol=home,compress=zstd:1 0 0\n"
+    root_options = "subvol=/@" if arch else "subvol=root,compress=zstd:1"
+    home_options = "subvol=@home" if arch else "subvol=home,compress=zstd:1"
+    table = root / system / "etc/fstab"
+    table.write_text(
+        f"UUID={filesystem} / btrfs {root_options} 0 0\n"
+        f"UUID={filesystem} /home btrfs {home_options} 0 0\n"
         f"UUID={uuid.uuid4()} /boot ext4 defaults 0 2\n"
         f"UUID={efi[:4]}-{efi[4:]} /boot/efi vfat umask=0077 0 2\n")
-    (root / "root/etc/fstab").chmod(0o644)
-    return ["-U", filesystem, "--subvol", "rw:root", "--subvol", "rw:home"]
+    table.chmod(0o644)
+    return ["-U", filesystem, "--subvol", "rw:" + system, "--subvol", "rw:" + home]
 
 
 def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
@@ -127,9 +131,9 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
                             "-d", root, image, str(image_size // unit)], check=True)
             subprocess.run(["e2fsck", "-fn", image], check=True)
         else:
-            split = kind == "btrfs-split"
+            split = kind in ("btrfs-split", "btrfs-at")
             if split:
-                options = split_home(root, files)
+                options = split_home(root, files, arch=kind == "btrfs-at")
                 installed_uuid = options[1]
                 options[1] = str(uuid.uuid4())
             else:

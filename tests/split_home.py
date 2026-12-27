@@ -12,15 +12,36 @@ from durability import digest
 
 
 def prepare(root, files, variant):
-    options = split_home(root, files)
-    table = root / "root/etc/fstab"
+    arch = variant == "arch" or variant.startswith("arch-")
+    options = split_home(root, files, arch=arch)
+    table = root / ("@" if arch else "root") / "etc/fstab"
     text = table.read_text()
     system, home, _, _ = text.splitlines(True)
-    if variant == "compressed":
+    if variant == "arch-compressed":
+        table.write_text(text.replace("subvol=/@", "compress=zstd:1,subvol=@")
+                         .replace("subvol=@home", "subvol=/@home,compress=zstd:1"))
+        options.extend(("--compress", "zstd:1"))
+    elif variant == "arch-wrong-home":
+        table.write_text(text.replace("subvol=@home", "subvol=home"))
+    elif variant == "arch-mismatch":
+        table.write_text(text.replace("subvol=@home", "subvol=@home,compress=zstd:1"))
+    elif variant == "arch-duplicate-option":
+        table.write_text(text.replace("subvol=@home", "subvol=@home,subvol=@home"))
+    elif variant == "arch-double-slash":
+        table.write_text(text.replace("subvol=@home", "subvol=//@home"))
+    elif variant == "arch-ambiguous":
+        (root / "home").mkdir()
+        options.extend(("--subvol", "rw:home"))
+    elif variant == "reordered":
+        table.write_text(text.replace("subvol=root,compress=zstd:1", "compress=zstd:1,subvol=/root")
+                         .replace("subvol=home", "subvol=/home"))
+    elif variant == "no-compression":
+        table.write_text(text.replace(",compress=zstd:1", ""))
+    elif variant == "compressed":
         options.extend(("--compress", "zstd:1"))
     elif variant == "block-group-tree":
         options.extend(("--compress", "zstd:1", "-O", "block-group-tree"))
-    elif variant == "foreign":
+    elif variant in ("foreign", "arch-foreign"):
         other = text.splitlines()[2].split()[0]
         table.write_text(system + other + home[home.index(" "):])
     elif variant == "shared":
@@ -65,7 +86,7 @@ def prepare(root, files, variant):
         table.write_text(text + "\0")
     elif variant == "ordinary":
         options = options[:-2]
-    elif variant not in ("original", "first-boot", "stale-uuid"):
+    elif variant not in ("original", "first-boot", "stale-uuid", "arch"):
         raise ValueError(variant)
     return options
 
@@ -117,11 +138,15 @@ if __name__ == "__main__":
         member.type = tarfile.DIRTYPE
         member.mode = 0o755
         files[path] = member, None
-    for case in ("original", "compressed", "block-group-tree", "comment", "removable", "first-boot"):
+    accepted = ("original", "compressed", "block-group-tree", "comment", "removable", "first-boot",
+                "reordered", "arch", "arch-compressed")
+    refused = ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
+               "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary",
+               "nested", "alias", "escaped", "stale-uuid", "no-compression", "arch-wrong-home", "arch-mismatch",
+               "arch-duplicate-option", "arch-double-slash", "arch-ambiguous", "arch-foreign")
+    for case in accepted:
         verify(sys.argv[1:], files, case, True)
-    for case in ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
-                 "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary",
-                 "nested", "alias", "escaped", "stale-uuid"):
+    for case in refused:
         verify(sys.argv[1:], files, case, False)
     print("PASS Aurora first-boot UUID accepted and stale fstab UUID refused")
-    print("PASS 6 verified Btrfs layouts and 19 unsafe or unsupported layouts refused, all images unchanged")
+    print(f"PASS {len(accepted)} verified Btrfs layouts and {len(refused)} refusals, all images unchanged")
