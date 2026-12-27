@@ -81,6 +81,7 @@ static int assets(void) {
         entries(calendar, "Card.qml") || entries(calendar, "Window.qml") || entries(calendar, "Dates.js") ||
         entries(dir, "Motion.qml") || entries(dir, "Notifications.qml") || entries(dir, "AppMenu.qml") ||
         entries(dir, "WindowPicker.qml") || entries(dir, "ScrollWheel.qml") || entries(dir, "ClockSwitch.qml") ||
+        entries(dir, "HomeFiles.qml") ||
         entries(dir, "WorkspaceMap.qml") || entries(dir, "Displays.qml") ||
         entries("/etc/xdg/quickshell/minimap", "Map.qml") || entries("/etc/xdg/quickshell/minimap", "DragSession.qml") ||
         entries("/etc/xdg/quickshell/minimap", "WindowIcon.qml") || entries("/etc/xdg/quickshell/minimap", "PlusButton.qml") ||
@@ -104,6 +105,7 @@ static int assets(void) {
         request(56, -100, name("/etc/xdg/quickshell/wallpaper/daylight/sky.frag.qsb"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/WindowPicker.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/ClockSwitch.qml"), 01001, 0, 0) != -13 ||
+        request(56, -100, name("/etc/xdg/quickshell/HomeFiles.qml"), 01001, 0, 0) != -13 ||
         request(56, -100, name("/etc/xdg/quickshell/Toggle.qml"), 01001, 0, 0) != -13) return __LINE__;
 #ifdef LINXNU_QT_EGL
     if (entries("/usr/lib/qt6/qml/QtQuick/Controls", "libqtquickcontrols2plugin.so") ||

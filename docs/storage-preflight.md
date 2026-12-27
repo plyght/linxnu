@@ -642,7 +642,11 @@ player. It has no microphone path, volume control, resampling service,
 PulseAudio server or PipeWire session.
 
 The audio checks use silence. The Linux reference checks the PCM bytes
-and final drain. The Mac check sends the same data to AVAudioEngine’s
+and final drain. It also ran the signed `alsa-utils-aurora` 1.2.16-1
+[Aurora package](https://github.com/aurora-silicon/alarm-aurora/releases/tag/testing-20261226.3)
+from a disposable ext4 home with the Aurora 262 library profile. That
+`aplay` sent 4,096 silent frames and 256 padding frames and closed cleanly.
+The Mac check sends the same data to AVAudioEngine’s
 offline renderer. Neither test can confirm speaker output or latency
 on a physical Mac. The optional `make arm-audio-check` and
 `make mac-audio-check` targets use `INSTALLED_IMAGE` and `POND_SOURCE`
@@ -767,6 +771,27 @@ write it. Opening it again reads the existing Linux file. Read-only
 sessions use `/tmp/note` for scratch work. To include Nano and its
 terminal during setup, use `--require nano --require foot`. Add
 `--require nnn` to browse existing documents in **Files (nnn)**.
+
+The **Files** button in Pond’s sidebar opens the current Linux home
+without installing another app. Click a folder or open a UTF-8 text
+document up to 64 KiB. The list skips hidden files, links to other
+paths and other users’ files. It stays on the home filesystem. It
+shows 24 entries per page and supports up to 4,096 entries per folder
+and 32 levels of folders.
+
+On a writable home, Ctrl+N starts a new document and Ctrl+Shift+N
+creates a folder. Type the name and press Enter. Ctrl+S writes the
+document through Linux on the mounted partition. New files use mode
+`0600` and new folders use `0700`. Rename refuses to replace an existing
+entry. The editor only replaces regular files owned by the current
+user and primary group with one link, mode `0600`, `0640` or `0644`,
+plain LF text and no detected extra attributes. It checks for
+competing changes, writes and syncs a temporary file in the same
+directory, then swaps the names and syncs the directory. Other apps
+with the old file open must reopen it to see the new contents.
+After an interrupted write, preserve any hidden `.linxnu-*` file
+until you have checked both versions. Unsaved typing exists only in
+the editor. Closing the entire desktop can discard it.
 
 With `--pond-sidebar`, the sidebar reads the signed-in user's
 [theme](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/shell/Theme.qml)

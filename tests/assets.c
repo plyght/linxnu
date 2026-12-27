@@ -17,7 +17,7 @@ extern const unsigned char platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char shell[] __asm__("_lx_qt_shell");
 extern const unsigned char shell_end[] __asm__("_lx_qt_shell_end");
 #ifdef LINXNU_POND
-enum { POND_DIRS = 41, POND_FILES = 97 };
+enum { POND_DIRS = 41, POND_FILES = 98 };
 extern const unsigned char qt_core[] __asm__("_lx_qt_core");
 extern const unsigned char qt_core_end[] __asm__("_lx_qt_core_end");
 #endif

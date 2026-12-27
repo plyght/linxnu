@@ -12,6 +12,8 @@ If you do not have the Linux Root PARTUUID handy, add `--choose` to read-only se
 
 Add `--terminal` to the Pond launch for interactive Bash in the panel. It works even when the Linux installation lacks Foot. If your source bundle includes `linux-inputs.zip`, add `--kit linux-inputs.zip` to setup. The launcher verifies the six Linux build inputs locally before asking for the partition. This removes the GitHub Actions login and seven-day download limit. Setup still needs Internet access for other dependencies.
 
+Click **Files** in Pond’s sidebar to browse the signed-in Linux user’s home and open small text documents. On a writable mount, Ctrl+N starts a document. Type a filename, press Enter, write some text and press Ctrl+S. Another Linux program can read the change immediately. The sidebar includes its own editor and works without a separate Linux file manager.
+
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
 
 To copy one document to Finder, launch Pond with `--drag-out --window`. Drag a file in PCManFM onto the arrow in the upper right. Hold the button until the Mac shows the filename, then drop it into Finder. The [file transfer](docs/storage-preflight.md#clipboard) is optional and leaves the original on Linux.

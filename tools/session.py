@@ -426,12 +426,12 @@ class Desktop:
     def application(self, command, shell=False, channels=None, *, bus=None):
         if bus is not None and not shell:
             raise ValueError("Expected a Quickshell session bus client")
-        if channels and (not shell or set(channels) - {"niri", "shell", "terminal", "apps", "preferences"} or
+        if channels and (not shell or set(channels) - {"niri", "shell", "terminal", "apps", "preferences", "files"} or
                          {"shell", "terminal"} <= set(channels)):
             raise ValueError("Expected private Quickshell channels")
-        if channels and "preferences" in channels and (
+        if channels and {"preferences", "files"}.intersection(channels) and (
                 self.root is None or "--pond-sidebar" not in command or "niri" not in channels):
-            raise ValueError("Pond preferences require a mounted sidebar")
+            raise ValueError("Pond home access requires a mounted sidebar")
         display, allocator = self.wayland()
         with display, allocator, contextlib.ExitStack() as stack:
             allocator.setblocking(True)

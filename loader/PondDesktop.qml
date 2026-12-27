@@ -117,6 +117,12 @@ ShellRoot {
     }
 
     Loader {
+        id: documents
+        active: !!Quickshell.env("LINXNU_FILES")
+        source: "HomeFiles.qml"
+    }
+
+    Loader {
         id: notifications
         active: !!Quickshell.env("DBUS_SESSION_BUS_ADDRESS")
         source: "Notifications.qml"
@@ -323,12 +329,28 @@ ShellRoot {
                 width: sidebar.cardWidth
                 height: 36
                 visible: !sidebar.compact && preferences.ready && preferences.homeMode !== ""
+                Accessible.role: Accessible.Button
+                Accessible.name: "Home files, " + (preferences.homeMode === "rw" ? "read/write" : "read-only")
+                Accessible.onPressAction: openHome()
+                function openHome() {
+                    if (!documents.item || map.dragSession.active)
+                        return
+                    sidebar.popup = ""
+                    documents.item.show()
+                }
                 Text {
                     anchors.centerIn: parent
                     color: Theme.sidebarForeground
                     font.family: Theme.fontFamily
                     font.pixelSize: 12
-                    text: preferences.homeMode === "rw" ? "Home · Read/write" : "Home · Read-only"
+                    text: (documents.item ? "Files" : "Home") +
+                          (preferences.homeMode === "rw" ? " · Read/write" : " · Read-only")
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !!documents.item
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: access.openHome()
                 }
             }
 

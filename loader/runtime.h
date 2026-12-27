@@ -187,6 +187,7 @@ static word *glibc_stack(unsigned char *top) {
         "LINXNU_POND=1", "QML_IMPORT_PATH=/usr/lib/qt6/qml",
 #if defined(LINXNU_QT_ROOT) && defined(LINXNU_QT_EGL)
         qt_streams[STREAM_PREFERENCES] >= 0 ? "LINXNU_PREFERENCES=/tmp/linxnu-preferences" : NULL,
+        qt_streams[STREAM_FILES] >= 0 ? "LINXNU_FILES=/tmp/linxnu-files" : NULL,
 #endif
 #endif
         "QT_PLUGIN_PATH=/usr/lib/qt6/plugins",

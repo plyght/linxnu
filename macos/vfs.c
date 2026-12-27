@@ -894,6 +894,7 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     if (fd < 0) return -9;
     struct proc_snapshot *data = s->snapshots[x];
     switch (nr) {
+    case 13: return p->size || y || z ? -22 : call(nr, fd, 0, 0, 0, 0);
     case 23: {
         long token = remember(s, single(23, fd));
         if (token >= 0) {

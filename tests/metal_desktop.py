@@ -16,8 +16,8 @@ def records(log, pattern):
     return [tuple(map(int, fields)) for fields in re.findall(pattern, log)]
 
 
-def check(log, metal, *, wallpaper=False):
-    qt_windows = 3 if wallpaper else 2
+def check(log, metal, *, wallpaper=False, files=False):
+    qt_windows = 2 + int(wallpaper) + int(files)
     renderer = b"ANGLE Metal Renderer" if metal else b"softpipe"
     displays = re.findall(rb"Wayland GLES renderer (.+)", log)
     qt = re.findall(rb"qt.rhi.general: OpenGL VENDOR: .*? RENDERER: (.+?) VERSION: OpenGL ES 3\.", log)

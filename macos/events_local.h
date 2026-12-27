@@ -155,7 +155,7 @@ static long command_peer(struct object *o, const char *path, int service) {
 #endif
 
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
-static int streams[STREAM_COUNT] = {-1, -1, -1, -1, -1, -1};
+static int streams[STREAM_COUNT] = {-1, -1, -1, -1, -1, -1, -1};
 static int daemon_pid;
 
 int desktop_import(enum desktop_stream stream, int fd) {
@@ -912,6 +912,7 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-apps")) return imported_peer(o, STREAM_APPS, name.path);
 #if defined(LINXNU_POND) && defined(LINXNU_QT_ROOT) && defined(LINXNU_QT_EGL)
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-preferences")) return imported_peer(o, STREAM_PREFERENCES, name.path);
+    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-files")) return imported_peer(o, STREAM_FILES, name.path);
 #endif
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-shell")) return imported_peer(o, STREAM_SHELL, name.path);
 #endif

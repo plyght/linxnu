@@ -19,6 +19,7 @@ from app_menu import click
 from applications import fork_connection
 from desktop_commands import type_line
 from durability import check_filesystem, digest
+from editor_session import control
 from foot import focused
 from launcher import check_log, check_timing, close_window, wait_window
 from launch import metal_buffers, mounted_workstation, running
@@ -27,8 +28,8 @@ from pond_settings import NOFOLLOW, Preferences, Unavailable
 from pond_sidebar import BASE
 from pty_bridge import terminal_stream
 from shared_root import CWD, HEADER, REPLY, call, read
-from session import (client_env, command_stream, media_handles, root_handles, root_service, selection_bytes,
-                     session_owner, shared_root)
+from session import (client_env, command_stream, filesystem_request, media_handles, root_handles, root_service,
+                     selection_bytes, session_owner, shared_root)
 from volumes import digest as disk_digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
@@ -43,6 +44,8 @@ BUILD = Path("build").resolve()
 USER = "linxnu"
 HOME = b"/home/linxnu"
 DOCUMENT = HOME + b"/original\0"
+POND_DOCUMENT = HOME + b"/pond.txt\0"
+POND_TEXT = b"written in pond\n"
 CLOCK = HOME + b"/.config/pond-interface/datetime.json\0"
 THEME = HOME + b"/.config/pond-interface/theme.json\0"
 COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original && echo ordinary > new-note'
@@ -715,6 +718,24 @@ def edit_in_pond(state, original, observer):
     while not clock_value(observer, b"12"):
         require(time.monotonic() < deadline and running(*state), "Pond switch did not change the Linux setting")
     print("PASS a live Linux process read the new clock format after a Pond click", flush=True)
+    call(observer, 79, CWD, 0x100, body=POND_DOCUMENT, expected=-2)
+    click(session, int(80 * scale), int(396 * scale))
+    window = focused(session, panel, shell, "org.quickshell", 2)
+    require(window["title"] == "Files", "Pond did not open the Linux home")
+    time.sleep(0.5)
+    control(session.seat, "n")
+    type_line(session.seat, "pond.txt", interval=0.04)
+    type_line(session.seat, POND_TEXT.decode().rstrip(), interval=0.04)
+    control(session.seat, "s")
+    deadline = time.monotonic() + 15
+    while True:
+        status, _ = filesystem_request(observer, 79, CWD, 0x100, body=POND_DOCUMENT, limit=128)
+        if status == 0:
+            break
+        require(status == -2 and time.monotonic() < deadline and running(*state), "Pond document did not appear")
+        time.sleep(0.05)
+    require(setting_value(observer, POND_DOCUMENT, POND_TEXT), "Wrong document from Pond")
+    print("PASS a live Linux process read the new document from Pond Files", flush=True)
     close_window(state)
     print("PASS AppKit requested shutdown with Bash and Pond still open", flush=True)
 
@@ -803,6 +824,9 @@ def device(kind, *, selected=False):
                 if selected:
                     require(clock_value(root.shell, b"12"), "Pond setting did not survive reattachment")
                     require(theme_value(root.shell, b"daylight"), "Pond theme did not survive reattachment")
+                    require(setting_value(root.shell, POND_DOCUMENT, POND_TEXT),
+                            "Pond document did not survive reattachment")
+                    print("PASS reattached Linux home contains Pond's document with its owner and mode", flush=True)
                     terminal_readback([BUILD / "fixture-shell-desktop"], root, work, log)
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
         require(after == disk_digest(image) and not os.listdir(work) and first == disk_digest(source),
@@ -813,7 +837,7 @@ def device(kind, *, selected=False):
         if selected:
             print("PASS reattached Linux home contains the clock setting selected in Pond", flush=True)
             check_timing(desktop_log)
-            check_transfers(desktop_log, True, wallpaper=True)
+            check_transfers(desktop_log, True, wallpaper=True, files=True)
 
 
 if __name__ == "__main__":

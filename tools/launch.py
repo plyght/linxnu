@@ -13,6 +13,7 @@ from pathlib import Path
 
 from applications import FOOT, available, discovered_menu, menu
 from file_export import export_channel, exports
+from home_files import home_files
 from pond_settings import preferences
 from pcm_output import Playback
 from private_bus import session_bus
@@ -162,6 +163,7 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
         raise ValueError("Choose one terminal")
     connection = functools.partial(terminal_stream, panel=True) if terminal else command_stream
     with preferences(root, sidebar="--pond-sidebar" in panel, writable=writable) as settings, \
+            home_files(root, sidebar="--pond-sidebar" in panel, writable=writable) as files, \
             menu(applications, bash, root, cwd, errors, bus, session,
                  writable=writable, extra=extra, keywords=keywords, x11=x11) as apps, \
             connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \
@@ -171,6 +173,8 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
             channels["apps"] = apps
         if settings is not None:
             channels["preferences"] = settings
+        if files is not None:
+            channels["files"] = files
         if not foot:
             channels["terminal" if terminal else "shell"] = client
         with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
@@ -179,6 +183,8 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
                 apps.close()
             if settings is not None:
                 settings.close()
+            if files is not None:
+                files.close()
             if foot:
                 client.sendall(FOOT + b"\nexit $?\n")
                 client.shutdown(socket.SHUT_WR)
