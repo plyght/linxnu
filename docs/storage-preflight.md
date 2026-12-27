@@ -164,13 +164,13 @@ place of the first command below.
 python3 -B loader/media.py --setup --kit linux-inputs.zip --user NAME --authorize-read
 ```
 
-This kit contains six build inputs from [run 52067698253](https://github.com/plyght/linxnu/actions/runs/52067698253).
+This kit contains six build inputs from [run 52071959549](https://github.com/plyght/linxnu/actions/runs/52071959549).
 They are the three Linux assembly files, the Arch and Aurora indexes
 and the keyboard map. The Mac components compile from the current source.
 The kit works without GitHub CLI authentication or an unexpired Actions
 run. Internet access is still needed for ANGLE, Pond and missing packages.
-The ZIP is 8,463,126 bytes and its SHA-256 is
-`76c94e9a212b48ef0a57588f4dbd4c61c8152e6b6c2b6a7d4aca643332bdbf3e`.
+The ZIP is 8,464,692 bytes and its SHA-256 is
+`7f5c25bb9d8ca3609f1cd5a57cd3808ce97f2d7b878c173e88023d040a3f4ca9`.
 
 For a fresh Git checkout without a kit, sign into the GitHub CLI for
 setup. Both setup methods use the same launch command.
@@ -499,9 +499,19 @@ instructions. Missing entries retain the built-in labels. Hidden entries
 and malformed records stay out of the menu. Bash can still run the verified
 commands.
 
-With `--pond --installed-apps`, the launcher looks for a same-name
-`.desktop` file for each additional prepared, verified program. Its
-`Exec` field must name the executable directly by basename or full
+With `--setup --installed-apps`, the read-only inspector looks at
+up to 512 system launchers under `/usr/share/applications`. It reads
+at most 16 KiB per file. Bash and any `--require` choices come first,
+followed by eligible graphical commands, Foot and terminal apps when
+available. Remaining slots go to the usual utilities. Discovery does
+not change the program limits or the explicit selection of Vulkan clients.
+
+With `--pond --installed-apps`, Pond reads the entries from the live mount
+and matches them against the prepared and verified programs. The file
+name can differ from the executable. A same-name entry takes priority
+even when it marks a program hidden. Without one, two launchers pointing
+to the same command are ambiguous and both are skipped.
+The `Exec` field must name the executable directly by basename or full
 `/usr/bin` path. A single optional file or URL field code is allowed
 and omitted when opening the program. Linxnu always constructs the
 command from the verified basename. It never runs the entry as shell

@@ -26,7 +26,7 @@ from access import AUTHOPEN, received
 from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
 from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
-from installed import Files, mounted, reader
+from installed import Files, ReaderError, launcher_records, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, check_desktop_programs,
                    desktop_root, inspection_report, inspection_status, installation, library_target, prepare_libraries,
                    report_lines, unprivileged)
@@ -172,6 +172,16 @@ def offline():
     else:
         raise AssertionError("Missing encrypted partition diagnostic")
     print("PASS inspection reports a LUKS signature without printing disk details")
+    record = b"\x03\x01\x00appX"
+    require(launcher_records(record) == {"app": b"X"} and launcher_records(b"") == {},
+            "Lost an installed launcher record")
+    for data in (record[:1], record[:4], record[:-1], record * 2, b"\0\0\0", b"\1\0\0\xff",
+                 b"\3\0\0a/b", b"\1\1\x40a" + bytes(16385)):
+        try:
+            launcher_records(data)
+        except ReaderError:
+            continue
+        raise AssertionError("Invalid launcher inventory was accepted")
     for report in ({"bash": True}, {"bash": True, "cat": False}):
         try:
             report_lines(report, required=("cat",))
@@ -214,7 +224,11 @@ def offline():
     result = subprocess.run([*command[:-1], "--desktop", "--installed-apps"], stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=10)
     require(result.returncode == 2 and b"--installed-apps requires --pond" in result.stderr,
-            "Installed programs listed outside Pond")
+            "Installed programs listed outside Pond setup or launch")
+    result = subprocess.run([*command[:-1], "--setup", "--installed-apps"], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=10)
+    require(result.returncode == 2 and b"require --user NAME" in result.stderr,
+            "Automatic selection skipped the account requirement")
     for options in (("--inspect",), ("--setup", "--user", "linxnu"), ("--desktop",), ("--check-desktop",),
                     ("--prepare-commands", "24"), ("--aurora-libs",)):
         result = subprocess.run([*command[:-1], *options, "--network"], stdin=subprocess.DEVNULL,
@@ -240,8 +254,37 @@ def offline():
     print("PASS Metal preflight stops before partition input when transfers are unavailable")
 
 
+def installed_launchers(command):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "launch.img")
+        shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)
+        desktop = "/usr/share/applications"
+        edits = ["mkdir " + desktop]
+        for directory in ("/usr", "/usr/share", desktop):
+            edits.extend((f"set_inode_field {directory} uid 0", f"set_inode_field {directory} mode 040755"))
+        for stem, entry in (("org.weston.Client", "/usr/bin/weston-simple-shm %F"),
+                            ("mg", "mg\nTerminal=true"), ("nnn", "nnn\nHidden=true"),
+                            ("org.files.Manager", "nnn"), ("ls", "ls -l"), ("env", "env")):
+            file = Path(folder, stem)
+            file.write_text(f"[Desktop Entry]\nType=Application\nName={stem}\nExec={entry}\n")
+            dest = f"{desktop}/{stem}.desktop"
+            owner = 1100 if stem == "env" else 0
+            edits.extend((f"write {stem} {dest}", f"set_inode_field {dest} uid {owner}",
+                          f"set_inode_field {dest} mode 0100644"))
+        subprocess.run(["debugfs", "-w", "-f", "-", path.name], input=("\n".join(edits) + "\n").encode(),
+                       cwd=folder, capture_output=True, check=True, timeout=30)
+        before = digest(path)
+        with root_image(path) as image, mounted(command, image) as files:
+            prepared = files.select_desktop(5, ("cat",), linux=True, profile=PROFILE, discover=True)
+            require(prepared.launchers == {"weston-simple-shm": False, "mg": True} and set(prepared.names) ==
+                    {"bash", "cat", "weston-simple-shm", "foot", "mg"}, "Unexpected automatic command selection")
+        require(files.released and digest(path) == before, "Launcher discovery changed the mounted root")
+    print("PASS selected an installed Wayland app and terminal editor alongside required commands read-only")
+
+
 def images(command):
     require(command, "Missing inspection command")
+    installed_launchers(command)
     for kind in VOLUMES:
         path = BUILD / "desktop-roots" / (kind + ".img")
         with root_image(path) as image:

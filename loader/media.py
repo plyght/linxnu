@@ -14,7 +14,7 @@ from pathlib import Path
 from desktop_packages import (BASE_CACHE, BASE_INPUTS, BASE_LIBS, PROGRAMS, base_libraries, cache_libraries,
                               desktop_packages, matching_profile, regular)
 from elf import MAX_IMAGES, NAME, require
-from installed import MissingPythonPackage, ReaderError, reader
+from installed import LauncherError, MissingPythonPackage, ReaderError, reader
 from access import interactive, open_partition, unprivileged
 from applications import available, extra_commands, visible_entries
 from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
@@ -164,10 +164,10 @@ def write_commands(commands, stem="media-selected"):
             "Run make mac-media-selected, then use --check-desktop --selected before launch."]
 
 
-def select_commands(files, limit, required, *, profile=None, linux=False):
+def select_commands(files, limit, required, *, profile=None, linux=False, discover=False):
     try:
-        return files.select_desktop(limit, required, profile=profile, linux=linux)
-    except MissingPythonPackage as error:
+        return files.select_desktop(limit, required, profile=profile, linux=linux, discover=discover)
+    except (MissingPythonPackage, LauncherError) as error:
         raise DesktopMismatch(str(error)) from error
     except ValueError as error:
         raise DesktopMismatch("Could not prepare the requested Linux commands. "
@@ -229,7 +229,7 @@ def check_desktop_programs(files, profile):
                               + ", ".join(mismatches) + ". Leave Linux unchanged.")
 
 
-def installation(source, limit, required, *, linux=False):
+def installation(source, limit, required, *, linux=False, discover=False):
     from desktop import AURORA_INDEX, INDEXES, INDEX_PATH
 
     with source as files:
@@ -254,7 +254,7 @@ def installation(source, limit, required, *, linux=False):
                 libraries = base_libraries(files, inputs=BASE_LIBS)
             except ValueError as error:
                 raise DesktopMismatch("The installed systemd libraries do not match the Aurora 262 build.") from error
-        commands = select_commands(files, limit, required, profile=profile, linux=linux)
+        commands = select_commands(files, limit, required, profile=profile, linux=linux, discover=discover)
     require(files.released, "Incomplete partition release")
     return profile, libraries, commands
 
@@ -263,8 +263,13 @@ def setup_desktop(uid, args):
     from desktop import AURORA_INDEX, INDEX_PATH
 
     profile, libraries, commands = installation(inspection(uid, authorize=args.authorize_read),
-                                                args.setup, args.require)
+                                                args.setup, args.require, discover=args.installed_apps)
     print(f"Matched {profile}. Released the partition before building {len(commands.names)} commands.", flush=True)
+    if args.installed_apps:
+        selected = sum(name in commands.names and (not terminal or "foot" in commands.names)
+                       for name, terminal in commands.launchers.items())
+        print(f"Selected {selected} of {len(commands.launchers)} eligible launchers. "
+              "Use --pond --installed-apps to check them again at launch.", flush=True)
     if libraries is not None:
         cache_libraries(libraries, inputs=BASE_LIBS)
     if profile == "aurora" and not os.path.lexists(INDEX_PATH):
@@ -632,7 +637,7 @@ def main():
     parser.add_argument("--app", metavar="NAME", action="append", default=[],
                         help="Add a prepared executable to Pond's Apps menu. Repeat for more programs.")
     parser.add_argument("--installed-apps", action="store_true",
-                        help="List prepared programs with matching desktop entries in Pond's Apps menu.")
+                        help="Prioritize installed launchers during setup or list the verified programs in Pond.")
     parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
                         help="Add a prepared executable to Pond's Apps menu and open it in Foot.")
     parser.add_argument("--qt-egl", action="store_true")
@@ -643,8 +648,8 @@ def main():
     args = parser.parse_args()
     if args.network and not args.pond:
         parser.error("--network requires --pond")
-    if args.installed_apps and not args.pond:
-        parser.error("--installed-apps requires --pond")
+    if args.installed_apps and not args.pond and args.setup is None:
+        parser.error("--installed-apps requires --pond or --setup")
     args.extra = tuple((name, terminal) for terminal, names in ((False, args.app), (True, args.terminal_app))
                        for name in names)
     if args.extra:

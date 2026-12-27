@@ -14,6 +14,7 @@ from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, ma
 from fetch import checked
 from plan import annotations
 from session import launch, root_handles, root_image
+from applications import MAX_DESKTOP, MAX_LAUNCHERS, desktop_candidates
 
 MAX_REQUESTS = 4095
 
@@ -24,6 +25,31 @@ class ReaderError(ValueError):
 
 class MissingPythonPackage(ValueError):
     pass
+
+
+class LauncherError(ValueError):
+    pass
+
+
+def launcher_records(data):
+    records = {}
+    pos = 0
+    while pos < len(data):
+        if len(data) - pos < 3 or len(records) >= MAX_LAUNCHERS:
+            raise ReaderError("Invalid desktop inventory")
+        length, size = struct.unpack_from("<BH", data, pos)
+        pos += 3
+        name = data[pos:pos + length]
+        pos += length
+        if (not name.isascii() or not NAME.fullmatch(name.decode("ascii")) or size > MAX_DESKTOP or
+                pos + size > len(data)):
+            raise ReaderError("Invalid desktop record")
+        stem = name.decode("ascii")
+        if stem in records:
+            raise ReaderError("Duplicate desktop identifier")
+        records[stem] = data[pos:pos + size]
+        pos += size
+    return records
 
 
 def cached_python(*, scripts=False, extensions=False):
@@ -76,6 +102,16 @@ class Files:
                     all(NAME.fullmatch(name) for name in items), "invalid executable directory")
             self.names = tuple(sorted(items))
         return self.names
+
+    def launchers(self):
+        programs = self.inventory()
+        size = self.request(b"/usr/share/applications")
+        if size == -13:
+            raise LauncherError("Cannot safely list installed launchers within the size limits. "
+                                "Retry without --installed-apps and select programs with --require.")
+        if not 0 <= size <= MAX_LAUNCHERS * (3 + 63 + MAX_DESKTOP):
+            raise ReaderError("Invalid desktop inventory size")
+        return desktop_candidates(launcher_records(receive(self.sock, size)), programs)
 
     def discovered(self):
         names = self.inventory()
@@ -223,7 +259,7 @@ class Files:
         self.scripts = scripts
         return graphs
 
-    def select(self, limit, required=(), linux=False, *, desktop=False, profile=None):
+    def select(self, limit, required=(), linux=False, *, desktop=False, profile=None, launchers=None):
         require(1 <= limit <= MAX_IMAGES, "invalid command limit")
         require(not self.images, "selection needs a fresh image reader")
         require(len(set(required)) == len(required), "duplicate required command")
@@ -254,6 +290,12 @@ class Files:
         priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS, "cat", "ls", "stat", "mkdir", "cp", "mv",
                     "sync", "sed", "grep", "mg", "nnn", "nano", "head", "tail", "rm", "rmdir", "df", "du", "uname",
                     "date", "ln", "chmod", "cksum", "whoami", "python3.14") if desktop else ("env",)
+        if launchers:
+            graphical = [name for name, terminal in launchers.items() if not terminal]
+            terminals = [name for name, terminal in launchers.items() if terminal]
+            if terminals and "foot" in available:
+                graphical.extend(("foot", *terminals))
+            priority = tuple(dict.fromkeys((*graphical, *priority)))
         order = {name: i for i, name in enumerate(priority)}
         for name in sorted(set(available) - set(names),
                            key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):
@@ -283,8 +325,10 @@ class Files:
                 excluded[name] = str(error)
         return bundle, excluded
 
-    def select_desktop(self, limit, required=(), *, linux=False, profile=None):
-        return DesktopSelection(self, *self.select(limit, required, linux, desktop=True, profile=profile))
+    def select_desktop(self, limit, required=(), *, linux=False, profile=None, discover=False):
+        launchers = self.launchers() if discover else {}
+        bundle, excluded = self.select(limit, required, linux, desktop=True, profile=profile, launchers=launchers)
+        return DesktopSelection(self, bundle, excluded, launchers)
 
     def report(self, count, excluded=None):
         if excluded is not None:
@@ -330,10 +374,11 @@ def reader(command, handles, evidence=None, *, report=None):
 
 
 class DesktopSelection:
-    def __init__(self, files, bundle, excluded):
+    def __init__(self, files, bundle, excluded, launchers):
         self.files = files
         self.bundle = bundle
         self.excluded = excluded
+        self.launchers = launchers
         self.names = tuple(name for name in files.names if name not in excluded)
         self.egl = bundle.egl
 

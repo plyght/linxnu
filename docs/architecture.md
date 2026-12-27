@@ -12,6 +12,8 @@ No public interface found on stock macOS supplies all the operations below. A cu
 
 The [M5 Pro board is T6050](https://github.com/aurora-silicon/hardware-validation/blob/main/Chips.md). Apple's [XNU 12377.121.6 board header](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/pexpert/pexpert/arm64/board_config.h) includes this target. This is evidence of board-specific source, with no guarantee of a bootable kernel collection for an arbitrary macOS build. Apple's [build notes](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/README.md) reference an internal SDK. A hosted macOS runner cannot validate proprietary drivers, the production kernel collection, boot policy or physical M5 peripherals. Apple also documents [installation and restart requirements for kexts](https://developer.apple.com/documentation/apple-silicon/installing-a-custom-kernel-extension).
 
+[Aurora’s M5 validation table](https://github.com/aurora-silicon/hardware-validation/blob/518f23953256f49dbd14c65d4628dee75e404062/Series/M5.md) records successful panel refresh, GL/Vulkan and internal NVMe tests on both 14-inch M5 Pro variants with earlier kernel builds. The table links each result to its test evidence. Those runs booted Linux directly. We still need separate measurements of AppKit frame presentation and macOS permission to claim the internal partition while XNU is running.
+
 | Candidate | Deciding constraint |
 | --- | --- |
 | Launch an unmodified Aurora kernel | The [arm64 boot contract](https://docs.kernel.org/arch/arm64/booting.html) assumes control over initialization, mappings and CPUs. A live Mac cannot give a second kernel independent ownership of the same devices. |

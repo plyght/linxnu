@@ -20,6 +20,7 @@ FOOT = FOOT_ENV + b"foot" + FOOT_OPTIONS + INTERACTIVE
 TERMINAL = FOOT_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
 MAX_DESKTOP = 16384
+MAX_LAUNCHERS = 512
 MAX_APPS = 32
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 COMMANDS = {
@@ -144,31 +145,94 @@ def desktop_terms(data):
     return " ".join(terms)[:320].rstrip()
 
 
-def desktop_launch(name, data):
+def desktop_command(data):
     fields = desktop_fields(data)
-    if (fields is None or not APP_NAME.fullmatch(name) or fields.get("DBusActivatable", "false") != "false"
+    if (fields is None or fields.get("DBusActivatable", "false") != "false"
             or any(key in fields for key in ("OnlyShowIn", "NotShowIn", "Path"))):
         return None
-    executable = (name, "/usr/bin/" + name)
     parts = fields.get("Exec", "").split()
+    if not parts:
+        return None
+    name = parts[0].removeprefix("/usr/bin/")
     terminal = fields.get("Terminal", "false")
-    if (not parts or parts[0] not in executable or fields.get("TryExec", name) not in executable or
+    if (not APP_NAME.fullmatch(name) or fields.get("TryExec", name) not in (name, "/usr/bin/" + name) or
             terminal not in ("true", "false") or (len(parts) > 1 and
             (len(parts) != 2 or parts[1] not in ("%f", "%F", "%u", "%U")))):
         return None
-    return terminal == "true"
+    return name, terminal == "true"
+
+
+def desktop_launch(name, data):
+    command = desktop_command(data)
+    return command[1] if command and command[0] == name else None
+
+
+def desktop_matches(records, programs):
+    if len(records) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(stem) for stem in records):
+        raise ValueError("Invalid desktop inventory")
+    programs = set(programs)
+    matches = {}
+    for stem, data in records.items():
+        command = desktop_command(data)
+        if command is None:
+            continue
+        name, terminal = command
+        if name not in programs or (stem != name and name in records):
+            continue
+        matches[name] = (terminal, data) if name not in matches else None
+    return {name: matches[name] for name in sorted(matches) if matches[name] is not None}
+
+
+def desktop_candidates(records, programs):
+    return {name: entry[0] for name, entry in desktop_matches(records, programs).items()}
+
+
+def desktop_names(channel, parent):
+    names = {}
+    seen = 0
+    while True:
+        count, data = filesystem_request(channel, 61, parent, 32768, limit=32768)
+        if count != len(data):
+            return {}
+        if not count:
+            return names
+        offset = 0
+        while offset < count:
+            seen += 1
+            if seen > 4096 or count - offset < 20:
+                return {}
+            size, kind = struct.unpack_from("<HB", data, offset + 16)
+            if size < 20 or size % 8 or offset + size > count:
+                return {}
+            name, nul, _ = data[offset + 19:offset + size].partition(b"\0")
+            if not nul:
+                return {}
+            offset += size
+            if not name.endswith(b".desktop") or not name.isascii():
+                continue
+            stem = name[:-8].decode("ascii")
+            if not APP_NAME.fullmatch(stem):
+                continue
+            if stem in names or len(names) >= MAX_LAUNCHERS:
+                return {}
+            names[stem] = kind in (0, 8)
 
 
 def read_desktop_files(channel, entries, *, discover=False):
-    if len(entries) > 512 or any(not APP_NAME.fullmatch(name) for name in entries):
+    if len(entries) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(name) for name in entries):
         raise ValueError("Unexpected desktop entry")
 
+    device = None
+
     def inspect(fd):
+        nonlocal device
         status, info = filesystem_request(channel, 80, fd, limit=128)
         if status or len(info) != 128:
             return 0, 0
         mode, links, uid = struct.unpack_from("<III", info, 16)
-        if uid or mode & 0o022 or (stat.S_ISREG(mode) and links != 1):
+        if device is None:
+            device = info[:8]
+        if info[:8] != device or uid or mode & 0o6022 or (stat.S_ISREG(mode) and links != 1):
             return 0, 0
         return mode, struct.unpack_from("<Q", info, 48)[0]
 
@@ -185,7 +249,12 @@ def read_desktop_files(channel, entries, *, discover=False):
             stack.callback(filesystem_request, channel, 57, parent)
             if not stat.S_ISDIR(inspect(parent)[0]):
                 return {} if discover else dict.fromkeys(entries, "")
-        for name in entries:
+        names = desktop_names(channel, parent) if discover else dict.fromkeys(entries, True)
+        for name, regular in names.items():
+            if discover:
+                result[name] = b""
+            if not regular:
+                continue
             fd, _ = filesystem_request(channel, 56, parent, flags, body=name.encode("ascii") + b".desktop\0")
             if fd == -2 and not discover:
                 result[name] = ""
@@ -197,12 +266,12 @@ def read_desktop_files(channel, entries, *, discover=False):
                     continue
                 count, data = filesystem_request(channel, 67, fd, size, limit=size)
                 if count == len(data) == size:
-                    parsed = desktop_launch(name, data) if discover else desktop_terms(data)
+                    parsed = data if discover else desktop_terms(data)
                     if parsed is not None:
                         result[name] = parsed
             finally:
                 filesystem_request(channel, 57, fd)
-    return result
+    return desktop_matches(result, entries) if discover else result
 
 
 def desktop_entries(channel, entries, *, extra=()):
@@ -213,18 +282,19 @@ def desktop_entries(channel, entries, *, extra=()):
 
 
 def installed_apps(channel, files, verified, *, extra=()):
-    if not verified or len(verified) > 512:
+    if not verified or len(verified) > MAX_LAUNCHERS:
         raise ValueError("Installed apps require a verified desktop.")
     names = supported(files, verified, extra=extra)
-    candidates = sorted(name for name, ok in verified.items() if ok and name not in COMMANDS and
+    candidates = sorted(name for name, ok in verified.items() if ok and name != "bash" and name not in COMMANDS and
                         name not in names and APP_NAME.fullmatch(name) and "/usr/bin/" + name in files)
     if not candidates or len(names) == MAX_APPS:
-        return names, extra
+        return names, extra, {}
     records = read_desktop_files(channel, candidates, discover=True)
-    additions = tuple((name, terminal) for name, terminal in records.items()
+    additions = tuple((name, terminal) for name, (terminal, _) in records.items()
                       if not terminal or "foot" in names)[:MAX_APPS - len(names)]
     extra = (*extra, *additions)
-    return supported(files, verified, extra=extra), extra
+    terms = {name: desktop_terms(records[name][1]) for name, _ in additions}
+    return supported(files, verified, extra=extra), extra, terms
 
 
 def visible_entries(channel, entries, extra):
@@ -319,7 +389,7 @@ def serve(control, entries, command, root, cwd, errors, bus, session):
 
 
 @contextlib.contextmanager
-def menu(names, command, root, cwd, errors, bus, session, *, writable=False, extra=()):
+def menu(names, command, root, cwd, errors, bus, session, *, writable=False, extra=(), keywords=None):
     entries = menu_commands(names, writable=writable, extra=extra)
     if not entries:
         yield None
@@ -330,6 +400,10 @@ def menu(names, command, root, cwd, errors, bus, session, *, writable=False, ext
         if not visible:
             yield None
             return
+        if keywords:
+            for name in visible:
+                if not visible[name] and name in keywords:
+                    visible[name] = keywords[name]
         options = [[name, terms] if terms else name for name, terms in visible.items()]
         parent.sendall(json.dumps(options, separators=(",", ":")).encode("ascii") + b"\n")
         worker = pool.submit(serve, parent, {name: entries[name] for name in visible}, command, channel,

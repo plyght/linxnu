@@ -18,7 +18,7 @@ Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](
 
 To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.
 
-For automatic discovery, add `--installed-apps` to `--pond`. Pond lists verified commands with matching launchers under `/usr/share/applications`. It opens terminal entries in Foot when available. Entries that point to wrappers or require arguments stay out of the list.
+Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available. Entries that point to wrappers or require arguments stay out of the list.
 
 For installed Wayland utilities, setup accepts `--require wmenu --require fuzzel --require grim`. From Bash, try `printf 'one\ntwo\n' | fuzzel --dmenu` or pipe the list into `wmenu`. The [Wayland test](tests/wayland_menu.py) runs both menus and uses Grim in a second shell to capture Niri while Fuzzel has keyboard focus. The capture includes Linux desktop pixels only.
 

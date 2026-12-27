@@ -1,11 +1,61 @@
+import struct
+from unittest.mock import patch
+
 from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
-from applications import MAX_DESKTOP, desktop_entries, desktop_launch, desktop_terms
+from applications import (MAX_DESKTOP, desktop_candidates, desktop_entries, desktop_launch, desktop_names,
+                          desktop_terms, installed_apps)
 
 
 MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
 
 
+def check_inventory():
+    entry = b"[Desktop Entry]\nType=Application\nName=Menu\nExec="
+    direct = entry + b"fuzzel %F\nTerminal=true"
+    alias = entry + b"/usr/bin/fuzzel\nTryExec=fuzzel"
+    aliases = {"org.example.Menu": alias}
+    programs = ("fuzzel", "wmenu")
+    with patch("applications.read_desktop_files", return_value={"fuzzel": (False, alias), "wmenu": (True, direct)}):
+        names, extra, terms = installed_apps(None, {"/usr/bin/" + name for name in programs}, dict.fromkeys(programs, True))
+        require(names == ("fuzzel",) and extra == (("fuzzel", False),) and terms == {"fuzzel": "menu"},
+                "Missing alias search terms or terminal without Foot")
+    require(desktop_candidates(aliases, programs) == {"fuzzel": False} and
+            desktop_candidates(aliases | {"wmenu": entry + b"wmenu %u\nTerminal=true"}, programs) ==
+            {"fuzzel": False, "wmenu": True}, "Desktop IDs lost verified programs")
+    require(not desktop_candidates(aliases, ("wmenu",)) and
+            not desktop_candidates(aliases | {"org.example.Other": direct}, programs) and
+            not desktop_candidates(aliases | {"org.example.Other": alias}, programs),
+            "Accepted missing or ambiguous installed apps")
+    for data in (b"", b"invalid", direct + b"\nHidden=true", direct + b"\nNoDisplay=true", entry + b"fuzzel -d"):
+        require(not desktop_candidates(aliases | {"fuzzel": data}, programs),
+                "A different desktop ID overrode an invalid or hidden entry")
+    for records in ({"fuzzel": direct} | aliases, aliases | {"fuzzel": direct}):
+        require(desktop_candidates(records, programs) == {"fuzzel": True}, "Lost direct entry precedence")
+    for value in (b"fuzzel --option", b"env fuzzel", b"/tmp/fuzzel", b"wmenu\nTryExec=fuzzel", b"fuzzel;wmenu"):
+        require(not desktop_candidates({"org.example.Menu": entry + value}, programs), "Unsafe desktop alias")
+
+    def record(name, kind=8):
+        size = (20 + len(name) + 7) & ~7
+        return (struct.pack("<QQHB", 1, 0, size, kind) + name).ljust(size, b"\0")
+
+    def scan(*pages):
+        with patch("applications.filesystem_request", side_effect=[(len(p), p) for p in (*pages, b"")]):
+            return desktop_names(None, 4)
+
+    launcher = record(b"org.example.Menu.desktop")
+    other = record(b"fuzzel.desktop", 10) + record(b".", 4) + record(b"other") + record(b"..", 4)
+    require(scan(launcher, other) == {"org.example.Menu": True, "fuzzel": False}, "Incorrect directory scan")
+    page = record(b"ignored") * 1024
+    entries = b"".join(record(f"app{i}.desktop".encode()) for i in range(512))
+    require(len(scan(entries)) == 512 and not scan(entries, launcher) and not scan(launcher, page, page, page, page),
+            "Unbounded desktop inventory")
+    for malformed in (launcher, launcher[:-1], bytes(24), b"bad", record(b"1234").replace(b"1234\0", b"12345")):
+        require(not scan(launcher, malformed), "Accepted duplicate or truncated directory metadata")
+    print("PASS installed desktop IDs, direct entry precedence and bounded directory reads")
+
+
 def check_metadata():
+    check_inventory()
     entry = b"[Desktop Entry]\nType=Application\nName=nnn\n"
     data = (entry + b"Comment=Terminal file manager\nExec=nnn %f\nTerminal=true\n"
             b"Keywords=File;Manager;Management;Explorer;Launcher\n")
