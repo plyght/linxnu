@@ -115,7 +115,7 @@ class Files:
         size = self.request(b"/usr/share/applications")
         if size == -13:
             raise LauncherError("Cannot safely list installed launchers within the size limits. "
-                                "Retry without --installed-apps and select programs with --require.")
+                                "Retry with --no-installed-apps and select programs with --require.")
         if not 0 <= size <= MAX_INVENTORY:
             raise ReaderError("Invalid desktop inventory size")
         return desktop_candidates(launcher_records(receive(self.sock, size)), programs)
@@ -379,14 +379,17 @@ class Files:
             optional()
         priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS, "cat", "ls", "stat", "mkdir", "cp", "mv",
                     "sync", "sed", "grep", "mg", "nnn", "nano", "head", "tail", "rm", "rmdir", "df", "du", "uname",
-                    "date", "ln", "chmod", "cksum", "whoami", "python3.14") if desktop else ("env",)
+                    "date", "ln", "chmod", "cksum", "whoami", "python3.14", "id", "pwd", "touch", "cut", "sort",
+                    "uniq", "wc", "tr", "tee", "find", "readlink", "realpath", "basename", "dirname", "mktemp",
+                    "vim", "less", "diff", "gzip", "tar", "curl", "file", "which", "sleep", "nproc", "printenv",
+                    "seq", "gawk", "xargs", "od", "printf", "base64", *UTILITIES) if desktop else ("env",)
         if launchers:
             graphical = [name for name, terminal in launchers.items() if not terminal]
             terminals = [name for name, terminal in launchers.items() if terminal]
             if terminals and "foot" in available:
                 graphical.extend(("foot", *terminals))
-            priority = tuple(dict.fromkeys((*graphical, *priority)))
-        order = {name: i for i, name in enumerate(priority)}
+            priority = (*graphical, *priority)
+        order = {name: i for i, name in enumerate(dict.fromkeys(priority))}
         for name in sorted(set(available) - set(names),
                            key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):
             if name in names:

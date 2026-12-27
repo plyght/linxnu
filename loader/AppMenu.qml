@@ -35,6 +35,19 @@ Item {
         case "mg": return "Mg text editor"
         case "nano": return "Nano text editor"
         case "nnn": return "Files (nnn)"
+        case "vim": return "Vim text editor"
+        case "pcmanfm": return "PCManFM file manager"
+        case "l3afpad": return "L3afpad text editor"
+        case "gnome-calendar": return "GNOME Calendar"
+        case "gnome-chess": return "GNOME Chess"
+        case "kgx": return "GNOME Console"
+        case "ghex": return "GHex hex editor"
+        case "loupe": return "Image Viewer (Loupe)"
+        case "nautilus": return "Files (Nautilus)"
+        case "gnome-text-editor": return "GNOME Text Editor"
+        case "baobab": return "Disk Usage Analyzer"
+        case "gnome-clocks": return "GNOME Clocks"
+        case "gnome-font-viewer": return "GNOME Fonts"
         case "weston-simple-shm": return "Wayland demo"
         case "weston-simple-egl": return "OpenGL ES demo"
         case "vkcube": return "Vulkan cube"
@@ -42,6 +55,17 @@ Item {
         case "es2gears_wayland": return "OpenGL ES gears"
         case "vkgears": return "Vulkan gears"
         default: return name
+        }
+    }
+
+    function problem(reason) {
+        switch (reason) {
+        case "start": return "The app couldn't start."
+        case "exit": return "The app quit unexpectedly."
+        case "limit": return "8 apps are already open. Close one and try again."
+        case "display": return "The X11 display couldn't start."
+        case "settings": return "The Linux installation is missing required GNOME settings."
+        default: return ""
         }
     }
 
@@ -53,7 +77,18 @@ Item {
             link.connected = false
             return
         }
-        if (commands.length || !Array.isArray(apps) || !apps.length || apps.length > 32) {
+        if (commands.length) {
+            if (!apps || typeof apps !== "object" || Array.isArray(apps) || Object.keys(apps).length !== 2
+                    || !commands.includes(apps.app) || !problem(apps.reason)) {
+                link.connected = false
+                return
+            }
+            notice.name = title(apps.app)
+            notice.message = problem(apps.reason)
+            timeout.restart()
+            return
+        }
+        if (!Array.isArray(apps) || !apps.length || apps.length > 32) {
             link.connected = false
             return
         }
@@ -91,8 +126,10 @@ Item {
         path: Quickshell.env("LINXNU_APPS")
         connected: true
         onConnectedChanged: {
-            if (!connected)
+            if (!connected) {
+                timeout.stop()
                 button.dismiss()
+            }
         }
         parser: SplitParser {
             onRead: line => button.accept(line)
@@ -114,6 +151,91 @@ Item {
         cursorShape: Qt.PointingHandCursor
         hoverEnabled: true
         onClicked: button.toggle()
+    }
+
+    Timer {
+        id: timeout
+        interval: 8000
+    }
+
+    PanelWindow {
+        id: notice
+        property string name
+        property string message
+        readonly property int inset: Theme.sidebarOuterMargin
+        readonly property int occupied: button.sidebar ? button.bar.exclusiveZone : 0
+        screen: button.bar.screen
+        visible: button.ready && timeout.running
+        implicitWidth: Math.max(1, Math.min(344, (screen?.width ?? 344) - occupied - 2 * inset))
+        implicitHeight: details.implicitHeight + 24
+        color: "transparent"
+        anchors { bottom: true; right: true }
+        margins { bottom: inset; right: inset }
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.namespace: "linxnu-app-error-" + (screen ? screen.name : "unknown")
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        mask: Region { item: noticeCard; radius: noticeCard.radius }
+
+        Card {
+            id: noticeCard
+            anchors.fill: parent
+            color: Theme.colors.menuSurface
+            border.width: 1
+            border.color: Theme.colors.menuBorder
+            Accessible.role: Accessible.Button
+            Accessible.name: notice.name + ". " + notice.message + " Dismiss"
+            Accessible.onPressAction: timeout.stop()
+
+            Column {
+                id: details
+                x: 14
+                y: 12
+                spacing: 4
+                width: Math.max(1, parent.width - 50)
+
+                Text {
+                    width: parent.width
+                    text: notice.name
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.colors.accent
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 14
+                    font.weight: Font.Medium
+                }
+
+                Text {
+                    width: parent.width
+                    text: notice.message
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
+                    color: Theme.colors.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 13
+                }
+            }
+
+            Text {
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                y: 9
+                text: "×"
+                color: closeNotice.containsMouse ? Theme.colors.accent : Theme.colors.text
+                font.family: Theme.fontFamily
+                font.pixelSize: 18
+            }
+
+            MouseArea {
+                id: closeNotice
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: timeout.stop()
+            }
+        }
     }
 
     PanelWindow {

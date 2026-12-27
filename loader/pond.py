@@ -414,7 +414,7 @@ def resources(work, root, offline):
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
-                                                     7739, "a9b8a942afe3458c43a8047278378f24a7f5869a3a4e4722b078919841907072")
+                                                     12290, "dbc438b02bfa1778dbb01adf714bdfd647da6ea15102656a94ce306417317fb4")
     files["etc/xdg/quickshell/AppSearch.qml"] = regular(Path(__file__).with_name("AppSearch.qml"),
                                                        1708, "6295a34e1eb6d1365e2445f1314c35e92de9f0dc172f42651f40a731c80a3867")
     files["etc/xdg/quickshell/WorkspaceMap.qml"] = regular(Path(__file__).with_name("WorkspaceMap.qml"),

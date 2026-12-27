@@ -220,11 +220,14 @@ def check_gtk_selection():
     from installed import Bundle
     from media import main, select_commands
 
-    for flags, mode in (((), None), (("--gtk-gl",), True), (("--gtk-cpu",), False)):
-        argv = ["media.py", "--setup", "--user", "linxnu", *flags]
+    for flags, mode, count, discover in (((), None, 64, True), (("--gtk-gl", "--installed-apps"), True, 64, True),
+                                          (("12", "--gtk-cpu", "--no-installed-apps"), False, 12, False)):
+        argv = ["media.py", "--user", "linxnu", "--setup", *flags]
         with patch.object(sys, "argv", argv), patch("media.os.umask"), contextlib.redirect_stderr(io.StringIO()), \
                 patch("media.setup_reader", side_effect=DesktopMismatch("stop")) as setup:
             require(main() == 1 and setup.call_args.args[0].gtk_gl is mode, "Wrong setup GTK selection")
+            args = setup.call_args.args[0]
+            require(args.setup == count and args.installed_apps is discover, "Wrong desktop discovery or command limit")
 
     files = Files(None)
     files.names = ("bash", "app")

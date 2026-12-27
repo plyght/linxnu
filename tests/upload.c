@@ -98,6 +98,12 @@ struct pending {
 
 static unsigned completed;
 
+static void *busy;
+
+static int read_ready(void *context) {
+    return context != busy;
+}
+
 static int read_finished(void *context) {
     struct pending *task = context;
     char byte;
@@ -113,10 +119,12 @@ static void queued(struct desktop_pixels left, struct desktop_pixels right,
     struct pending b = {right.alias, second, 0, 27, 0};
     struct pending c = a;
     assert(left.peer && right.peer && left.peer != right.peer);
-    assert(desktop_wayland_defer(left.peer, &a, read_finished));
-    assert(desktop_wayland_defer(right.peer, &b, read_finished));
-    assert(desktop_wayland_defer(left.peer, &c, read_finished));
-    assert(!desktop_wayland_defer(right.peer, &a, read_finished));
+    assert(!desktop_wayland_defer(left.peer, &a, NULL, read_finished));
+    assert(!desktop_wayland_defer(left.peer, &a, read_ready, NULL));
+    assert(desktop_wayland_defer(left.peer, &a, read_ready, read_finished));
+    assert(desktop_wayland_defer(right.peer, &b, read_ready, read_finished));
+    assert(desktop_wayland_defer(left.peer, &c, read_ready, read_finished));
+    assert(!desktop_wayland_defer(right.peer, &a, read_ready, read_finished));
     assert(!a.checks && !b.checks && !c.checks);
     char value;
     assert(CALL(211, other, (word)&io.msg) == 1 && b.checks == 1 && !a.checks && !c.checks);
@@ -124,12 +132,25 @@ static void queued(struct desktop_pixels left, struct desktop_pixels right,
     assert(CALL(64, receiver, (word)&io.indicator, 1) == 1 && a.checks == 1 && c.checks == 1);
     assert(recv(peer, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
     assert(b.order < a.order && a.order < c.order);
+    busy = &a;
+    assert(desktop_wayland_defer(left.peer, &a, read_ready, read_finished));
+    assert(desktop_wayland_defer(right.peer, &b, read_ready, read_finished));
+    assert(desktop_wayland_defer(left.peer, &c, read_ready, read_finished));
+    assert(desktop_wayland_reap() && b.checks == 2 && a.checks == 1 && c.checks == 1);
+    assert(desktop_wayland_reap() && b.checks == 2 && a.checks == 1 && c.checks == 1);
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1 && a.checks == 2 && c.checks == 2);
+    assert(recv(peer, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
+    assert(b.order < a.order && a.order < c.order);
+    busy = NULL;
+    assert(desktop_wayland_defer(left.peer, &a, read_ready, read_finished));
+    assert(desktop_wayland_reap() && a.checks == 3 && desktop_wayland_complete(0) && a.checks == 3);
+    puts("PASS ready imports retire without blocking busy peers or releasing their buffers early");
     enum { COUNT = 24 };
     struct pending batch[COUNT];
     unsigned before = completed;
     for (unsigned i = 0; i < COUNT; ++i) {
         batch[i] = (struct pending){left.alias, peer, 0, 43, 0};
-        assert(desktop_wayland_defer(left.peer, &batch[i], read_finished));
+        assert(desktop_wayland_defer(left.peer, &batch[i], read_ready, read_finished));
     }
     assert(completed > before && completed < before + COUNT);
     assert(desktop_wayland_complete(0) && completed == before + COUNT);
@@ -158,26 +179,27 @@ static void ordered(struct desktop_pixels view, int peer, int receiver, int seco
     io.vec = (struct iovec){&io.indicator, 1};
     io.msg = (struct msghdr){.msg_iov = &io.vec, .msg_iovlen = 1};
     queued(view, right, peer, receiver, second, other);
-    assert(!desktop_wayland_defer(0, &task, read_finished));
-    assert(desktop_wayland_defer(view.peer, &task, read_finished));
-    assert(!desktop_wayland_defer(view.peer, &task, read_finished));
+    assert(!desktop_wayland_defer(0, &task, read_ready, read_finished));
+    assert(desktop_wayland_defer(view.peer, &task, read_ready, read_finished));
+    assert(!desktop_wayland_defer(view.peer, &task, read_ready, read_finished));
     char value;
     assert(CALL(64, other, (word)&io.indicator, 1) == 1 && !task.checks);
     assert(recv(second, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
     assert(CALL(64, receiver, (word)&io.indicator, 1) == 1 && task.checks == 1);
     assert(recv(peer, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
-    assert(desktop_wayland_defer(view.peer, &task, read_finished));
+    assert(desktop_wayland_defer(view.peer, &task, read_ready, read_finished));
     assert(CALL(211, receiver, (word)&io.msg) == 1 && task.checks == 2);
     assert(recv(peer, &value, 1, MSG_DONTWAIT) == 1 && value == 'r');
     struct pending last = {view.alias, peer, 0, 43, 0}, independent = {right.alias, second, 0, 27, 0};
     ++task.value;
-    assert(desktop_wayland_defer(view.peer, &task, read_finished));
-    assert(desktop_wayland_defer(right.peer, &independent, read_finished));
-    assert(desktop_wayland_defer(view.peer, &last, read_finished));
+    assert(desktop_wayland_defer(view.peer, &task, read_ready, read_finished));
+    assert(desktop_wayland_defer(right.peer, &independent, read_ready, read_finished));
+    assert(desktop_wayland_defer(view.peer, &last, read_ready, read_finished));
+    assert(!desktop_wayland_reap() && task.checks == 3 && last.checks == 0 && independent.checks == 1);
     assert(CALL(211, receiver, (word)&io.msg) == -5 && task.checks == 3);
-    assert(last.checks == 1 && task.order < last.order && !independent.checks);
+    assert(last.checks == 1 && task.order < last.order && independent.checks == 1);
     assert(CALL(64, receiver, (word)&io.indicator, 1) == -5 && task.checks == 3);
-    assert(!desktop_wayland_defer(view.peer, &last, read_finished));
+    assert(!desktop_wayland_defer(view.peer, &last, read_ready, read_finished));
     assert(recv(peer, &value, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
     assert(CALL(211, other, (word)&io.msg) == 1 && task.checks == 3);
     assert(independent.checks == 1 && desktop_wayland_complete(right.peer));
@@ -202,8 +224,8 @@ static void shutdown_pending(void) {
     assert(peer >= 0 && receiver >= 0);
     struct desktop_pixels frame = registered_frame(peer, receiver);
     struct pending a = {frame.alias, peer, 0, 27, 0}, b = a;
-    assert(desktop_wayland_defer(frame.peer, &a, read_finished));
-    assert(desktop_wayland_defer(frame.peer, &b, read_finished));
+    assert(desktop_wayland_defer(frame.peer, &a, read_ready, read_finished));
+    assert(desktop_wayland_defer(frame.peer, &b, read_ready, read_finished));
     desktop_events_reset();
     assert(a.checks == 1 && b.checks == 1 && a.order < b.order);
     assert(!munmap(frame.alias, frame.span) && !close(peer));

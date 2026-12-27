@@ -290,7 +290,7 @@ def setup_desktop(uid, args):
         selected = sum(name in commands.names and (not terminal or "foot" in commands.names)
                        for name, terminal in commands.launchers.items())
         print(f"Selected {selected} of {len(commands.launchers)} eligible launchers. "
-              "Use --pond --installed-apps to check them again at launch.", flush=True)
+              "Pond checks them again at launch.", flush=True)
     if shell is not None:
         seed_shell(Path("build/pond"), shell)
         print(f"Verified {len(shell)} Pond components from the Linux installation.", flush=True)
@@ -713,8 +713,8 @@ def main():
                       help="Verify the three pinned Aurora 262 libraries read-only and cache them after release")
     mode.add_argument("--prepare-commands", type=int, metavar="COUNT",
                       help="Prepare up to COUNT commands from the unmounted, read-only partition")
-    mode.add_argument("--setup", type=int, metavar="COUNT", nargs="?", const=24,
-                      help="Build Pond for this installation and check it read-only. Default 24 commands.")
+    mode.add_argument("--setup", type=int, metavar="COUNT", nargs="?", const=64,
+                      help="Build Pond for this installation and check it read-only. Default 64 commands.")
     mode.add_argument("--pond", action="store_true", help="Open the prepared Pond desktop with Metal")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
     mode.add_argument("--desktop", action="store_true", help="Start a matching trusted desktop, read-only by default")
@@ -759,8 +759,11 @@ def main():
                      help="Require a compatible GTK 4 app at setup. OpenGL ES is automatic for verified builds.")
     gtk.add_argument("--gtk-cpu", dest="gtk_gl", action="store_const", const=False,
                      help="Keep GTK 4 apps on software rendering at setup")
-    parser.add_argument("--installed-apps", action="store_true",
-                        help="Prioritize installed launchers during setup or list the verified programs in Pond.")
+    apps_mode = parser.add_mutually_exclusive_group()
+    apps_mode.add_argument("--installed-apps", action="store_const", const=True,
+                           help="Find installed launchers during setup and in Pond (default).")
+    apps_mode.add_argument("--no-installed-apps", dest="installed_apps", action="store_const", const=False,
+                           help="Skip launcher discovery. Keep built-in choices and explicitly selected programs.")
     parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
                         help="Add a prepared executable to Pond's Apps menu and open it in Foot.")
     parser.add_argument("--qt-egl", action="store_true")
@@ -785,8 +788,11 @@ def main():
         parser.error("--timing requires --pond")
     if args.gtk_gl is not None and args.setup is None:
         parser.error("--gtk-gl and --gtk-cpu require --setup")
-    if args.installed_apps and not args.pond and args.setup is None:
-        parser.error("--installed-apps requires --pond or --setup")
+    if args.installed_apps is None:
+        args.installed_apps = args.pond or args.setup is not None
+    elif not args.pond and args.setup is None:
+        flag = "--installed-apps" if args.installed_apps else "--no-installed-apps"
+        parser.error(f"{flag} requires --pond or --setup")
     if (args.app or args.terminal_app) and not args.pond:
         parser.error("Use --app and --terminal-app with --pond.")
     args.x11_app = tuple(args.x11_app)

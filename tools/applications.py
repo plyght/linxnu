@@ -6,6 +6,7 @@ import os
 import re
 import select
 import shlex
+import signal
 import socket
 import stat
 import struct
@@ -43,6 +44,12 @@ MAX_DESKTOP = 32768
 MAX_LAUNCHERS = 512
 MAX_INVENTORY = MAX_LAUNCHERS * (3 + 63 + DEFAULT_DESKTOP) + len(LARGE_LAUNCHERS) * (MAX_DESKTOP - DEFAULT_DESKTOP)
 MAX_APPS = 32
+MAX_RUNNING = 8
+LAUNCH_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
+STOP_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+MISSING_SCHEMA = re.compile(rb"No GSettings schemas are installed|"
+                            rb"Settings schema (?:'|\xe2\x80\x98)[a-zA-Z0-9._-]{1,255}"
+                            rb"(?:'|\xe2\x80\x99) is not installed")
 X11_SUPPORT = ("Xwayland", "xkbcomp")
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 COMMANDS = {
@@ -389,6 +396,9 @@ class Application:
 
     def __init__(self, line, command, root, cwd, errors, bus, session):
         self.stack = contextlib.ExitStack()
+        self.failure = None
+        self.missing_schema = False
+        self.tail = b""
         try:
             self.stream, remote = socket.socketpair()
             self.stack.enter_context(self.stream)
@@ -397,6 +407,7 @@ class Application:
                     start_shell(command, channel.fileno(), remote, cwd, errors, bus, session, False))
             self.stream.sendall(line + b"\n")
             self.stream.shutdown(socket.SHUT_WR)
+            self.startup_until = time.monotonic() + 30
         except BaseException:
             self.stack.close()
             raise
@@ -405,14 +416,28 @@ class Application:
         yield self.stream
 
     def service(self, ready):
-        if self.stream in ready:
+        status = self.process.poll()
+        starting = time.monotonic() <= self.startup_until
+        if not starting:
+            self.tail = b""
+        if self.stream.fileno() >= 0 and (self.stream in ready or status is not None):
             try:
-                if not self.stream.recv(16384):
+                data = self.stream.recv(16384 if status is None else 65536, socket.MSG_DONTWAIT)
+                if not data:
                     self.stream.close()
+                elif starting and not self.missing_schema:
+                    sample = self.tail + data
+                    self.missing_schema = bool(MISSING_SCHEMA.search(sample))
+                    self.tail = b"" if self.missing_schema else sample[-320:]
+            except BlockingIOError:
+                pass
             except ConnectionResetError:
                 self.stream.close()
-        if self.process.poll() is None:
+        if status is None:
             return True
+        if starting and status and not any(status in (-sig, 128 + sig) for sig in STOP_SIGNALS):
+            self.failure = "settings" if self.missing_schema else "exit"
+        self.tail = b""
         self.stack.close()
         return False
 
@@ -445,22 +470,32 @@ class XApplication(Application):
             self.client.stack.close()
 
     def service(self, ready):
+        if self.client is not None and not self.closing and not self.client.service(ready):
+            self.closing = True
+            self.deadline = time.monotonic() + 3
         if not super().service(ready):
+            if self.closing:
+                self.failure = self.client.failure
+            elif self.client is None or self.failure:
+                self.failure = "display"
             return False
         if self.client is None:
             if self.bus.display_ready(self.display, self.process.pid):
-                self.client = Application(*self.pending)
+                try:
+                    self.client = Application(*self.pending)
+                except LAUNCH_ERRORS:
+                    self.failure = "start"
+                    self.stack.close()
+                    return False
                 self.stack.callback(self.finish_client)
             elif time.monotonic() >= self.deadline:
+                self.failure = "display"
                 self.stack.close()
                 return False
-        elif self.closing:
-            if time.monotonic() >= self.deadline:
-                self.stack.close()
-                return False
-        elif not self.client.service(ready):
-            self.closing = True
-            self.deadline = time.monotonic() + 3
+        elif self.closing and time.monotonic() >= self.deadline:
+            self.failure = self.client.failure
+            self.stack.close()
+            return False
         return True
 
 
@@ -503,16 +538,37 @@ def document_command(path, editor):
     return b"exec /usr/bin/" + editor.encode("ascii") + b" " + shlex.quote(name).encode("utf-8")
 
 
-def open_document(channel, handlers, apps, command, root, cwd, errors, bus, session):
+def launch_notice(queue, name, reason):
+    line = json.dumps({"app": name, "reason": reason}, separators=(",", ":")).encode("ascii") + b"\n"
+    if len(queue) + len(line) <= 4096:
+        queue.extend(line)
+
+
+def send_notices(control, queue):
+    try:
+        sent = control.send(queue, socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        return True
+    except ConnectionError:
+        return False
+    del queue[:sent]
+    return bool(sent)
+
+
+def open_document(channel, handlers, apps, command, root, cwd, errors, bus, session, notices):
     packet, files, flags, _ = socket.recv_fds(channel, 1233, 1)
     try:
         path = packet[1:]
-        line = document_command(path, handlers.get(packet[:1]))
-        if not line or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(files) != 1 or len(apps) >= 8:
+        editor = handlers.get(packet[:1])
+        line = document_command(path, editor)
+        if not line or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(files) != 1:
             return
         with socket.socket(fileno=files[0]) as peer:
             files.clear()
             if select.select([peer], [], [], 0)[0]:
+                return
+            if len(apps) >= MAX_RUNNING:
+                launch_notice(notices, editor, "limit")
                 return
             fd, _ = filesystem_request(root, 56, -100, 0o10100000, body=path + b"\0")
             if fd < 0:
@@ -525,9 +581,10 @@ def open_document(channel, handlers, apps, command, root, cwd, errors, bus, sess
                 filesystem_request(root, 57, fd)
             try:
                 app = Application(line, command, root, cwd, errors, bus, session)
-            except (OSError, RuntimeError, ValueError):
+            except LAUNCH_ERRORS:
+                launch_notice(notices, editor, "start")
                 return
-            apps.append(app)
+            apps[app] = editor
             with contextlib.suppress(OSError):
                 peer.sendall(b"O")
     finally:
@@ -537,17 +594,24 @@ def open_document(channel, handlers, apps, command, root, cwd, errors, bus, sess
 
 def serve(control, entries, command, root, cwd, errors, bus, session, x11=(), documents=None):
     buffer = b""
-    apps = []
+    notices = bytearray()
+    apps = {}
     handlers = document_handlers(entries, x11)
     try:
         while True:
             sockets = [control, *(stream for app in apps for stream in app.streams() if stream.fileno() >= 0)]
             if documents is not None:
                 sockets.append(documents)
-            ready = select.select(sockets, [], [], 0.25 if apps else None)[0]
-            apps = [app for app in apps if app.service(ready)]
+            ready, writable, _ = select.select(sockets, [control] if notices else [], [], 0.25 if apps else None)
+            if writable and not send_notices(control, notices):
+                return
+            for app, name in list(apps.items()):
+                if not app.service(ready):
+                    del apps[app]
+                    if app.failure:
+                        launch_notice(notices, name, app.failure)
             if documents in ready:
-                open_document(documents, handlers, apps, command, root, cwd, errors, bus, session)
+                open_document(documents, handlers, apps, command, root, cwd, errors, bus, session, notices)
             if control in ready:
                 try:
                     data = control.recv(512)
@@ -557,15 +621,21 @@ def serve(control, entries, command, root, cwd, errors, bus, session, x11=(), do
                     return
                 buffer, pending = requests(buffer, data, entries)
                 for name in pending:
-                    if len(apps) >= 8:
+                    if len(apps) >= MAX_RUNNING:
+                        launch_notice(notices, name, "limit")
                         break
                     args = (entries[name], command, root, cwd, errors, bus, session)
-                    if name in x11:
-                        used = {app.display for app in apps}
-                        number = next(i for i in range(1, 9) if i not in used)
-                        apps.append(XApplication(number, *args))
+                    try:
+                        if name in x11:
+                            used = {app.display for app in apps}
+                            number = next(i for i in range(1, MAX_RUNNING + 1) if i not in used)
+                            app = XApplication(number, *args)
+                        else:
+                            app = Application(*args)
+                    except LAUNCH_ERRORS:
+                        launch_notice(notices, name, "display" if name in x11 else "start")
                     else:
-                        apps.append(Application(*args))
+                        apps[app] = name
     finally:
         close_windows(session, apps)
 

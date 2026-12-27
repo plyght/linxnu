@@ -184,7 +184,7 @@ int lx_metal_fence(void *display, uint32_t token) {
     flush_gl();
     EGLBoolean dropped = destroy_sync(display,fence);
 #ifdef LINXNU_WINIT
-    if (!desktop_wayland_complete(0)) return -1;
+    if (!desktop_wayland_reap()) return -1;
 #endif
     return dropped ? 1 : -1;
 }
@@ -207,7 +207,7 @@ static uint64_t wait_ns;
 static double gpu_seconds;
 
 static int finish_transfer(id<MTLCommandBuffer> command) {
-    if (!command) return 0;
+    if (!command || command.status == MTLCommandBufferStatusError) return 0;
     if (command.status != MTLCommandBufferStatusCompleted) {
         uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         [command waitUntilCompleted];
@@ -379,6 +379,12 @@ static uint64_t import_signal;
 static unsigned long long blit_bytes;
 static PFNEGLWAITSYNCPROC wait_sync;
 
+static int import_ready(void *task) {
+    id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)task;
+    MTLCommandBufferStatus status = command.status;
+    return status == MTLCommandBufferStatusCompleted || status == MTLCommandBufferStatusError;
+}
+
 static int finish_import(void *task) {
     id<MTLCommandBuffer> command = (__bridge_transfer id<MTLCommandBuffer>)task;
     return finish_transfer(command);
@@ -433,7 +439,7 @@ static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommand
         return finish_immediate(command) && !lx_metal_required();
     }
     void *task = (__bridge_retained void *)command;
-    if (!desktop_wayland_defer(peer,task,finish_import))
+    if (!desktop_wayland_defer(peer,task,import_ready,finish_import))
         return finish_immediate((__bridge_transfer id<MTLCommandBuffer>)task) && !lx_metal_required();
     ++deferred;
     return 1;

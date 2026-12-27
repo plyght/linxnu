@@ -1,11 +1,16 @@
+import concurrent.futures
+import json
 import os
+import socket
 import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from app_menu import choose, click, closed, open_menu, search_rows
-from applications import TERMINAL, available, menu_commands, requests, supported
+from applications import (TERMINAL, Application, available, launch_notice, menu_commands, requests, send_notices,
+                          serve, supported)
 from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
 from desktop_files import terminal as file_view
 from foot import focused
@@ -17,6 +22,7 @@ from volumes import digest
 
 def check_requests():
     check_extra_apps()
+    check_launch_notices()
     vulkan = {"vkcube": b"exec /usr/bin/vkcube --wsi wayland",
               "weston-simple-vulkan": b"exec /usr/bin/weston-simple-vulkan",
               "vkgears": b"exec /usr/bin/vkgears -size 480x480"}
@@ -77,6 +83,50 @@ def check_requests():
                 continue
             raise ValueError(f"Accepted unexpected request {invalid!r}")
     print("PASS partial and combined app requests, refused arguments and unavailable programs")
+
+
+def check_launch_notices():
+    queue = bytearray()
+    for _ in range(200):
+        launch_notice(queue, "foot", "limit")
+    line = b'{"app":"foot","reason":"limit"}\n'
+    require(0 < len(queue) <= 4096 and queue == line * (len(queue) // len(line)), "Truncated application notice")
+    slow = Mock()
+    slow.send.side_effect = [BlockingIOError(), 3, BrokenPipeError()]
+    original = bytes(queue)
+    require(send_notices(slow, queue) and queue == original and send_notices(slow, queue) and queue == original[3:]
+            and not send_notices(slow, queue), "Blocked, duplicated or lost part of a launch notice")
+    require(all(call.args[1] == socket.MSG_DONTWAIT for call in slow.send.call_args_list), "Blocking panel write")
+
+    command = [sys.executable, "-ISB", "-c", "import sys; data = sys.stdin.buffer.readline(); "
+               "sys.stdout.buffer.write(data); sys.exit(int(data[:1]))"]
+    schema = b"Settings schema 'org.gnome.nautilus.preferences' is not installed"
+    entries = {"nautilus": b"1" + schema, "xeyes": b"1", "foot": b"1private document name"}
+    control, panel = socket.socketpair()
+    replies = [OSError(), OSError(), (0, b""), (0, b"")]
+    with control, panel, patch("applications.filesystem_request", side_effect=replies), \
+            concurrent.futures.ThreadPoolExecutor(1) as pool:
+        panel.settimeout(8)
+        worker = pool.submit(serve, control, entries, command, None, None, None, None, None, ("xeyes",))
+        try:
+            with panel.makefile("rb") as stream:
+                for name, reason in (("foot", "start"), ("xeyes", "display"),
+                                     ("nautilus", "settings"), ("foot", "exit")):
+                    panel.sendall(name.encode("ascii") + b"\n")
+                    require(json.loads(stream.readline(128)) == {"app": name, "reason": reason},
+                            "Wrong app failure reason or leaked process output")
+        finally:
+            panel.shutdown(socket.SHUT_WR)
+        worker.result(timeout=5)
+    with patch("applications.filesystem_request", return_value=(0, b"")):
+        for line, expired in ((b"0" + schema, False), (b"1", True)):
+            app = Application(line, command, None, None, None, None, None)
+            with app.stack:
+                app.process.wait(timeout=8)
+                if expired:
+                    app.startup_until = 0
+                require(not app.service(()) and app.failure is None, "Reported a normal or late exit at startup")
+    print("PASS bounded Pond launch notices, private failures and normal exits")
 
 
 def check_extra_apps():

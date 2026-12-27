@@ -180,6 +180,12 @@ def exercise():
                     "Adapters separated from code or the wrong commands were emitted")
     small = {name: data for name, data in source.items() if not name.startswith("/usr/bin/") or name == "/usr/bin/bash"}
     shared_failures(small, cat.data)
+    common = ("cut", "sort", "uniq", "wc", "tr", "tee", "realpath", "base64")
+    mixed = {**small, **{"/usr/bin/" + name: commands["usr/bin/" + name] for name in common},
+             "/usr/bin/aaa": cat.data, "/usr/bin/zzz": cat.data}
+    tools, skipped = Files(Inventory(mixed)).select(10, ("zzz",), linux=True, desktop=True)
+    require([tools.objects[row[4]].elf.name for row in tools.programs] == ["bash", "zzz", *common] and
+            skipped == {"aaa": "command limit reached"}, "Alphabetical fallback displaced common shell tools")
     rejected(Files(Inventory({**small, "/usr/bin/a-bad": b"x" * 64})).discovered, "ET_DYN")
     rejected(lambda: Files(Inventory({**small, "/usr/bin/error": -5})).select(2), "status -5", ReaderError)
     rejected(lambda: Files(Inventory({**small, "/usr/bin/short": 0})).select(2), "invalid file size", ReaderError)

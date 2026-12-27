@@ -314,8 +314,8 @@ reopens the partition read-only to verify the files and the user's home.
 macOS may request authorization for both reads. Setup stops on a mismatch
 in any required program. It never installs packages on Linux.
 
-Use `--setup 40` to request up to 40 commands instead of the default 24.
-Repeat `--require NAME` to require particular commands. Setup retrieves
+Setup selects up to 64 commands by default. Use `--setup 24` to limit
+selection to 24. Repeat `--require NAME` to require particular commands. Setup retrieves
 the signed Arch support package before inspection for explicitly requested
 Python commands. An uncached optional Python entry can be skipped. If
 the GitHub download is unavailable, add `--archives DIR` to setup with
@@ -590,10 +590,14 @@ runner. Niri tries a 67 by 5 pixel BGRA image with tightly packed rows.
 It uses a [Metal buffer-to-texture copy](https://developer.apple.com/documentation/metal/mtlblitcommandencoder)
 and compares all the bytes. During normal display, it uses the same copy
 for registered BGRA frames. Niri can queue up to eight imports before
-draining the oldest. It checks the GPU result before replying to the
-client that owns each source buffer. The import log reports queue depth,
-capacity drains, completion waits on the CPU and GPU time separately.
-A failed check stops the launch. The same
+draining the oldest client's queue. When ANGLE accepts the Metal shared
+event, Niri checks which imports have finished at presentation. The GPU
+waits on the shared event before sampling those textures. Niri can submit
+the frame with imports still in flight. It checks completion before
+replying to the client that owns each source buffer. The import log
+reports queue depth, capacity drains, ready and pending counts at
+presentation, CPU waits and GPU time. A pending import can appear in
+more than one check. A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
 
@@ -627,7 +631,9 @@ instructions. Missing entries retain the built-in labels. Hidden entries
 and malformed records stay out of the menu. Bash can still run the verified
 commands.
 
-With `--setup --installed-apps`, the read-only inspector looks at
+Both `--setup` and `--pond` discover installed apps automatically. To
+skip discovery, add `--no-installed-apps` at both steps. Explicit
+`--installed-apps` still works. The read-only inspector looks at
 up to 512 system launchers under `/usr/share/applications`. It reads
 up to 16 KiB per file. Six larger GNOME entries have a 32 KiB limit.
 These are Calculator, File Roller, Nautilus, Text Editor, Disk Usage
@@ -637,7 +643,14 @@ followed by eligible graphical commands, Foot and terminal apps when
 available. Remaining slots go to the usual utilities. Discovery does
 not change the program limits or the explicit selection of Vulkan clients.
 
-With `--pond --installed-apps`, Pond reads the entries from the live mount
+On the disposable Aurora installation from build 52066624318, setup
+selected 64 commands with 246 distinct ELF objects. The live filesystem
+check verified all 64. On the read-only mount, `find` located the note
+that GNOME Text Editor changed. Bash piped two reads through `tr`,
+`sort`, `uniq`, `tee` and `wc`. The result had three distinct words and
+all six commands exited successfully.
+
+At launch, Pond reads the entries from the live mount
 and matches them against the prepared and verified programs. The file
 name can differ from the executable. A same-name entry takes priority
 even when it marks a program hidden. Without one, two launchers pointing
@@ -686,6 +699,12 @@ read-only check. The menu accepts no command arguments. An executable
 that needs other services, plugins or system calls may still fail after
 launch. Use only programs you trust with the selected account and files.
 
+Pond reports early app exits, missing GNOME settings, X11 startup
+failures and the limit of eight open apps. It watches the first
+30 seconds for startup errors. The sidebar receives the program name
+and reason only. An error appears for eight seconds without taking
+keyboard focus. Click it to dismiss it sooner.
+
 For a shell script in `/usr/bin`, prepare its name, Foot and any external
 commands the script calls. The desktop selector adds the installed
 `env` executable for supported `#!/usr/bin/env bash` and
@@ -695,7 +714,7 @@ The test runs the Arch Linux `bashbug --version` script with `mkdir`
 available. Interactive bug reporting and arbitrary script dependencies
 are outside that check.
 
-With `--installed-apps`, setup checks each graphical launcher's linked
+During discovery, setup checks each graphical launcher's linked
 libraries. A dependency on libX11 or libxcb without libwayland-client
 selects the X11 path. The first such app needs room for two additional
 commands, Xwayland and xkbcomp, unless they were already selected. Pond
@@ -705,8 +724,7 @@ display library only at runtime may need explicit selection.
 The ARM Linux reference ran GNOME Text Editor 51.0 and Nautilus 51.2
 using GTK 4.24.2, the private session bus and the installed GSettings
 schemas. To request both on a matching test installation, include
-`--installed-apps --require gnome-text-editor --require nautilus` at
-setup and `--installed-apps` at launch. The `arm-gnome-check` and
+`--require gnome-text-editor --require nautilus` at setup. The `arm-gnome-check` and
 `mac-gnome-check` targets use the same disposable GTK installation as
 the PCManFM test below. The test sets the disposable account's
 `text/plain` association to `org.gnome.TextEditor.desktop` and renames
@@ -772,8 +790,7 @@ those offsets. Other builds go through the normal instruction checks.
 The ARM Linux reference test opened L3afpad 0.8.18.1.11 from its installed
 desktop entry over GTK 3 and Wayland. It edited an existing document as
 the Linux account. On a matching installation, add `--require l3afpad`
-at setup and `--app l3afpad` at launch, or use `--installed-apps` at both
-steps. GDK draws into shared buffers. The first allocation of each
+at setup and `--app l3afpad` at launch, or use automatic discovery. GDK draws into shared buffers. The first allocation of each
 `gdk-wayland` pool fixes its size for the compositor.
 
 GTK 3.24.52 uses GdkPixbuf to load its window controls. Setup recognizes
@@ -796,8 +813,7 @@ through a second connection, checks the filesystem and reopens it
 read-only to compare contents, ownership and permissions.
 
 The ARM reference also ran PCManFM 1.4.0 on Wayland. At setup, include
-`--installed-apps --require pcmanfm --require l3afpad`. Add
-`--installed-apps` to the Pond launch. Each PCManFM process has its own
+`--require pcmanfm --require l3afpad`. Each PCManFM process has its own
 instance socket under the Linux account's runtime path. Two launches can
 open separate file managers. A writable home permits changes to existing
 files and directories as soon as the Linux application makes them.

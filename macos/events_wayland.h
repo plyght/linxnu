@@ -83,20 +83,33 @@ enum { MAX_DELIVERIES = 8 };
 struct delivery {
     word peer;
     void *task;
+    int (*ready)(void *);
     int (*finish)(void *);
 };
 static struct {
     struct delivery items[MAX_DELIVERIES];
-    unsigned count, peak, pressure;
+    unsigned count, peak, pressure, retired, pending;
 } delivery;
 
-static int finish_deliveries(word peer) {
+static int finish_deliveries(word peer, int wait) {
     int ok = 1;
     unsigned keep = 0;
     for (unsigned i = 0; i < delivery.count; ++i) {
         struct delivery item = delivery.items[i];
-        if (!peer || peer == item.peer) {
-            if (item.task && item.finish(item.task)) continue;
+        int selected = !peer || peer == item.peer;
+        if (!wait && item.task) {
+            for (unsigned j = 0; j < keep; ++j)
+                if (delivery.items[j].peer == item.peer) selected = 0;
+            if (!selected || !item.ready(item.task)) {
+                ++delivery.pending;
+                selected = 0;
+            }
+        }
+        if (selected) {
+            if (item.task && item.finish(item.task)) {
+                if (!wait) ++delivery.retired;
+                continue;
+            }
             item.task = NULL;
             ok = 0;
         }
@@ -106,27 +119,34 @@ static int finish_deliveries(word peer) {
     return ok;
 }
 
-int desktop_wayland_defer(word peer, void *task, int (*finish)(void *)) {
-    if (!peer || !task || !finish) return 0;
+int desktop_wayland_defer(word peer, void *task, int (*ready)(void *), int (*finish)(void *)) {
+    if (!peer || !task || !ready || !finish) return 0;
     pthread_mutex_lock(&delivery_lock);
     int ok = 1;
     for (unsigned i = 0; i < delivery.count; ++i)
         if (!delivery.items[i].task || delivery.items[i].task == task) ok = 0;
     if (ok && delivery.count == MAX_DELIVERIES) {
         ++delivery.pressure;
-        ok = finish_deliveries(delivery.items[0].peer);
+        ok = finish_deliveries(delivery.items[0].peer, 1);
     }
     if (ok) {
-        delivery.items[delivery.count++] = (struct delivery){peer, task, finish};
+        delivery.items[delivery.count++] = (struct delivery){peer, task, ready, finish};
         if (delivery.count > delivery.peak) delivery.peak = delivery.count;
     }
     pthread_mutex_unlock(&delivery_lock);
     return ok;
 }
 
+int desktop_wayland_reap(void) {
+    pthread_mutex_lock(&delivery_lock);
+    int ok = finish_deliveries(0, 0);
+    pthread_mutex_unlock(&delivery_lock);
+    return ok;
+}
+
 int desktop_wayland_complete(word peer) {
     pthread_mutex_lock(&delivery_lock);
-    int ok = finish_deliveries(peer);
+    int ok = finish_deliveries(peer, 1);
     pthread_mutex_unlock(&delivery_lock);
     return ok;
 }
@@ -152,9 +172,10 @@ static void display_reset(void) {
 #endif
 #ifdef LINXNU_WINIT
     pthread_mutex_lock(&delivery_lock);
-    finish_deliveries(0);
+    finish_deliveries(0, 1);
     if (delivery.peak)
-        fprintf(stderr, "Wayland import queue %u peak pending, %u capacity drains\n", delivery.peak, delivery.pressure);
+        fprintf(stderr, "Wayland import queue %u peak pending, %u capacity drains, %u ready at present, %u pending at present\n",
+                delivery.peak, delivery.pressure, delivery.retired, delivery.pending);
     memset(&delivery, 0, sizeof delivery);
     pthread_mutex_unlock(&delivery_lock);
     pthread_mutex_lock(&ticket_lock);
