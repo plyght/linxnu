@@ -610,6 +610,13 @@ exited successfully. A fresh read-only mount and Aurora's kernel both read
 the new file, and the offline data checksum check passed. SIGKILL and
 power loss can bypass this cleanup.
 
+On an unlinked Btrfs test filesystem with separate root and home subvolumes,
+the Linux test killed the filesystem process after `fsync` and `syncfs`
+returned with the document still open. The next writer refused the mount.
+An offline check found no checksum errors and a read-only mount returned
+the synced data. That result covers a process killed after a successful
+flush. It says nothing about an interrupted write or sudden SSD power loss.
+
 The claim worker listens for [macOS power events](https://developer.apple.com/library/archive/qa/qa1340/_index.html).
 Before acknowledging sleep it waits for any current read, write or flush
 and pauses new requests. After wake it rechecks the device identity,
@@ -624,6 +631,11 @@ leaves an empty file named after the SHA-256 digest of the partition UUID's
 16 network-order bytes in `~/Library/Application Support/linxnu/mounts/`.
 This status file contains no disk contents. It blocks a second writable
 launch under that Mac account until the interrupted session is investigated.
+Before approving writes, the launcher syncs the status file, its directory
+and the parents of any directories it created. On macOS it also requests
+[F_FULLFSYNC](https://keith.github.io/xcode-man-pages/fcntl.2.html#F_FULLFSYNC)
+on the file. If any of these requests fail, Linux receives no write approval.
+This cannot guarantee recovery after power loss.
 If the marker remains, confirm all clients and the service have exited,
 then check the unmounted partition offline from a separate Linux system
 using `e2fsck -fn` for ext4 or `btrfs check --readonly --check-data-csum`

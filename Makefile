@@ -871,6 +871,7 @@ claims-offline: | build
 	python3 -B tests/claims.py --offline
 
 mac-claims: claims-offline
+	python3 -B tests/partition_mount.py --offline
 	$(MAC_CC) -Wstrict-prototypes -Wformat=2 -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST macos/claims.c macos/attached.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/attached-claims
 	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_MEDIA_FIXTURE $(MEDIA_SUPPORT) macos/claims.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/reader-claims
 	python3 -B tests/claims.py --run

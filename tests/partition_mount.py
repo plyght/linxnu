@@ -1,7 +1,9 @@
 import contextlib
 import os
 import shutil
+import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -48,7 +50,6 @@ BACKGROUND = b"Linux background syncfs complete\n"
 
 
 def offline_mount_status():
-    import signal
     from media import preflight_failure, session_signals
 
     summary = b"PASS btrfs unmounted, 15 writes, 3 syncs\n"
@@ -114,7 +115,7 @@ def offline():
                                 input=b"", capture_output=True, timeout=10)
         require(result.returncode == 2 and not result.stdout, "Invalid writable command was accepted")
     with tempfile.TemporaryDirectory() as folder:
-        status = Path(folder) / "status"
+        status = Path(folder) / "state" / "mounts"
         uid = uuid4()
         record = MountRecord(uid, status)
         record.start()
@@ -126,6 +127,33 @@ def offline():
             raise Rejected("Another writable session or an interrupted mount was accepted")
         record.finish()
         require(not list(status.iterdir()), "Mount marker survived clean shutdown")
+        child = """import os, sys
+from pathlib import Path
+from uuid import UUID
+from media import MountRecord
+MountRecord(UUID(sys.argv[1]), Path(sys.argv[2])).start()
+os._exit(0)
+"""
+        subprocess.run([sys.executable, "-B", "-c", child, str(uid), status], cwd=BUILD.parent / "loader",
+                       stdin=subprocess.DEVNULL, check=True, timeout=10)
+        try:
+            MountRecord(uid, status)
+        except MountError:
+            pass
+        else:
+            raise Rejected("Mount marker missing after abrupt launcher exit")
+        require(record.path.stat().st_size == 0, "Unexpected mount marker data")
+        record.path.unlink()
+        redirect = Path(folder) / "alias"
+        redirect.symlink_to(status, target_is_directory=True)
+        uncertain = MountRecord(uid, redirect / "nested")
+        try:
+            uncertain.start()
+        except MountError:
+            require(uncertain.original is None and not uncertain.path.parent.exists(), "Created redirected mount status")
+        else:
+            raise Rejected("Mount approved with a redirected status directory")
+        print("PASS synced mount marker, refused a redirected parent and blocked reuse after launcher exit")
         path = Path(folder) / "descriptor"
         path.touch(mode=0o600)
         info = path.lstat()
@@ -347,6 +375,41 @@ def open_document(source, work, errors, report, record, *, terminate=False, **op
             print("PASS idle writeback and clean shutdown with another client holding the edited file open", flush=True)
 
 
+def lose_worker(image, work, errors, uid, directory, **options):
+    record = MountRecord(uid, directory)
+    children = []
+    info = os.fstat(image.fileno())
+    require(sys.platform == "linux" and stat.S_ISREG(info.st_mode) and not info.st_nlink and image.writable(),
+            "Expected an unlinked Linux test image")
+    start = os.fstat(errors.fileno()).st_size
+    try:
+        with writable_root(root_handles(image), work, errors, USER, {}, record, on_mounted=children.append,
+                           **options) as root:
+            data = b"sync completed\n"
+            call(root.shell, 56, CWD, 0o301, 0o600, b"synced-note\0")
+            call(root.shell, 64, 0, body=data, expected=len(data))
+            call(root.shell, 82)
+            call(root.shell, 267)
+            process, = children
+            require("--mount-session" in process.args and process.poll() is None and
+                    os.getsid(process.pid) == process.pid and record.path.is_file(), "Unexpected mount service")
+            process.kill()
+            require(process.wait(timeout=20) == -signal.SIGKILL and root.shell.recv(1) == b"",
+                    "Forced worker loss did not disconnect the Linux client")
+    except ValueError:
+        require(len(children) == 1 and children[0].returncode == -signal.SIGKILL, "Unexpected filesystem error")
+    else:
+        raise Rejected("Reported a clean close after forced worker loss")
+    log = os.pread(errors.fileno(), 1 << 20, start)
+    require(log.count(PREPARED) == 1 and b" writes, " not in log, "Unexpected clean release after worker loss")
+    try:
+        MountRecord(uid, directory)
+    except MountError:
+        print("PASS new writable session refused after SIGKILL during mounted Btrfs", flush=True)
+        return data
+    raise Rejected("A new writer could reuse an interrupted mount")
+
+
 def linux(kind, prefix, source):
     def binary(name, write=False):
         wrapper = ["/usr/bin/env", "LINXNU_DURABILITY=write"] if write else []
@@ -357,7 +420,8 @@ def linux(kind, prefix, source):
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as image, tempfile.TemporaryFile() as errors:
         work = Path(folder) / "work"
         work.mkdir()
-        record = MountRecord(uuid4(), Path(folder) / "status")
+        uid = uuid4()
+        record = MountRecord(uid, Path(folder) / "status")
         prepare(image, source, binary("ref-persistence-test", True), work, errors)
         before = digest(image.fileno())
         refused(command, root_handles(image), work)
@@ -383,12 +447,21 @@ def linux(kind, prefix, source):
             require(before != after, "Linux did not update the selected filesystem")
             kind_name = kind.split("-")[0]
             check_filesystem(kind_name, image.fileno())
+            if kind == "btrfs-split":
+                synced = lose_worker(image, work, errors, uid, record.path.parent, foot=True, service=command,
+                                     compositor=binary("root-winit"), panel=binary("root-qs"))
+                after = digest(image.fileno())
+                check_filesystem(kind_name, image.fileno())
             with os.fdopen(os.open(f"/proc/self/fd/{image.fileno()}", os.O_RDONLY), "rb") as check:
                 image.close()
                 with shared_root(binary("ref-session-root"), check, work, errors, user=USER) as root:
                     contents(root)
                     require(clock_value(root.shell, b"24"), "Linux clock setting did not persist")
                     if kind == "btrfs-split":
+                        call(root.shell, 56, CWD, 0, body=b"synced-note\0")
+                        require(call(root.shell, 63, 0, 256, expected=len(synced)) == synced, "Lost synced document")
+                        call(root.shell, 57)
+                        print("PASS offline checksum check and synced document after Btrfs worker loss", flush=True)
                         terminal_readback(binary("ref-desktop-root"), root, work, errors)
                 require(not os.listdir(work) and digest(check.fileno()) == after and disk_digest(source) == first,
                         "A read-only remount or the original fixture changed")

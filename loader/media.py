@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import os
 import re
@@ -266,6 +267,13 @@ class MountRecord:
                              "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
 
     def start(self):
+        parents = []
+        for directory in self.path.parents:
+            if os.path.lexists(directory):
+                if not stat.S_ISDIR(directory.lstat().st_mode):
+                    raise MountError("Expected a directory for the local mount status.")
+                break
+            parents.append(directory.parent)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.path.parent.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -274,6 +282,12 @@ class MountRecord:
         try:
             self.original = os.fstat(fd)
             os.fsync(fd)
+            self.sync_directory(self.path.parent)
+            for parent in parents:
+                self.sync_directory(parent)
+            if sys.platform == "darwin":
+                fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            self.check()
         except BaseException:
             if self.original:
                 self.finish()
@@ -281,11 +295,23 @@ class MountRecord:
         finally:
             os.close(fd)
 
-    def finish(self):
+    @staticmethod
+    def sync_directory(directory):
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+    def check(self):
         if not self.original or not os.path.samestat(self.path.lstat(), self.original):
             raise MountError("The mount status changed. Check the filesystem offline.")
+
+    def finish(self):
+        self.check()
         self.path.unlink()
         self.original = None
+        self.sync_directory(self.path.parent)
 
 
 @contextlib.contextmanager
@@ -368,7 +394,7 @@ def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=
         try:
             record.start()
         except OSError as error:
-            raise MountError("Could not create the local mount status file. Check permissions and free space.") from error
+            raise MountError("Could not create and sync the local mount status. Check permissions and free space.") from error
 
     if service is None:
         service = [BUILD / "media-rw"]
