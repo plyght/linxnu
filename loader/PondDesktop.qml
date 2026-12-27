@@ -16,13 +16,18 @@ ShellRoot {
         property string homeMode: ""
         property string picture: ""
         property bool pending: false
+        property string requestedTheme: ""
+        property bool themeFailed: false
         property bool writeFailed: false
         property bool confirmed: false
         path: Quickshell.env("LINXNU_PREFERENCES") || ""
         connected: path.length > 0
         onConnectedChanged: {
             if (!connected) {
-                if (pending) {
+                if (requestedTheme !== "") {
+                    themeFailed = true
+                    requestedTheme = ""
+                } else if (pending) {
                     format.checked = confirmed
                     writeFailed = true
                 }
@@ -59,7 +64,12 @@ ShellRoot {
                     next.wallpaper.startsWith("data:image/png;base64,"))
                 picture = next.wallpaper
             confirmed = next.timeFormat === "12"
-            writeFailed = next.error === true || (pending && format.checked !== confirmed)
+            if (requestedTheme !== "") {
+                themeFailed = next.error === true || next.theme !== requestedTheme
+                requestedTheme = ""
+            } else {
+                writeFailed = next.error === true || (pending && format.checked !== confirmed)
+            }
             format.checked = confirmed
             canWrite = next.writable
             homeMode = next.homeMode || ""
@@ -73,6 +83,23 @@ ShellRoot {
             pending = true
             write(hour12 ? "12\n" : "24\n")
             flush()
+        }
+
+        function chooseTheme(key) {
+            if (pending || (connected && !ready) || !Object.keys(Theme.schemes).includes(key))
+                return
+            themeFailed = false
+            if (key !== Theme.name) {
+                if (canWrite && connected) {
+                    requestedTheme = key
+                    pending = true
+                    write("theme " + key + "\n")
+                    flush()
+                } else {
+                    Theme.name = key
+                }
+            }
+            sidebar.popup = ""
         }
     }
 
@@ -107,6 +134,24 @@ ShellRoot {
     Loader {
         id: calendar
         active: false
+    }
+
+    Loader {
+        active: sidebar.popup === "appearance"
+        source: "Appearance.qml"
+        onStatusChanged: {
+            if (status === Loader.Error) {
+                preferences.themeFailed = true
+                sidebar.popup = ""
+            }
+        }
+        onLoaded: {
+            item.screen = sidebar.screen
+            item.writable = Qt.binding(() => preferences.canWrite)
+            item.chosen.connect(key => preferences.chooseTheme(key))
+            item.dismissed.connect(() => sidebar.popup = "")
+            item.visible = true
+        }
     }
 
     PanelWindow {
@@ -173,7 +218,8 @@ ShellRoot {
                     (options.visible ? options.height + stack.spacing : 0) -
                     (windows.visible ? windows.height + stack.spacing : 0) -
                     (alerts.visible ? alerts.height + stack.spacing : 0) -
-                    (access.visible ? access.height + stack.spacing : 0))
+                    (access.visible ? access.height + stack.spacing : 0) -
+                    (appearance.visible ? appearance.height + stack.spacing : 0))
                 onFocusRequested: id => NiriMsg.focusWorkspace(id)
                 onWindowRequested: id => {
                     if (!dragSession.active && NiriMsg.windowExists(id))
@@ -283,6 +329,57 @@ ShellRoot {
                     font.family: Theme.fontFamily
                     font.pixelSize: 12
                     text: preferences.homeMode === "rw" ? "Home · Read/write" : "Home · Read-only"
+                }
+            }
+
+            Card {
+                id: appearance
+                width: sidebar.cardWidth
+                height: 40
+                visible: !sidebar.compact && sidebar.height >= 490 &&
+                    Quickshell.env("QSG_RHI_BACKEND") === "opengl"
+                enabled: !preferences.pending && (!preferences.connected || preferences.ready)
+                Accessible.role: Accessible.Button
+                Accessible.name: "Appearance, " + Theme.name
+                Accessible.onPressAction: show()
+                onVisibleChanged: {
+                    if (!visible && sidebar.popup === "appearance")
+                        sidebar.popup = ""
+                }
+                function show() {
+                    if (enabled && visible)
+                        sidebar.popup = "appearance"
+                }
+                Rectangle {
+                    x: Theme.sidebarRowHorizontalPadding
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 14
+                    height: 14
+                    radius: 7
+                    color: Theme.colors.notificationCloseFill
+                }
+                Column {
+                    x: Theme.sidebarRowHorizontalPadding + 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        color: Theme.sidebarForeground
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 13
+                        text: "Appearance"
+                    }
+                    Text {
+                        color: Theme.sidebarForeground
+                        opacity: 0.8
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                        text: preferences.themeFailed ? "Change failed"
+                            : Theme.name.charAt(0).toUpperCase() + Theme.name.slice(1)
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: appearance.show()
                 }
             }
         }

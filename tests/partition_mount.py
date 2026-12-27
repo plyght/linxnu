@@ -1,4 +1,5 @@
 import contextlib
+import json
 import os
 import shutil
 import signal
@@ -22,7 +23,7 @@ from foot import focused
 from launcher import check_log, check_timing, close_window, wait_window
 from launch import metal_buffers, mounted_workstation, running
 from metal_desktop import check as check_transfers
-from pond_settings import Preferences, Unavailable
+from pond_settings import NOFOLLOW, Preferences, Unavailable
 from pond_sidebar import BASE
 from pty_bridge import terminal_stream
 from shared_root import CWD, HEADER, REPLY, call, read
@@ -43,6 +44,7 @@ USER = "linxnu"
 HOME = b"/home/linxnu"
 DOCUMENT = HOME + b"/original\0"
 CLOCK = HOME + b"/.config/pond-interface/datetime.json\0"
+THEME = HOME + b"/.config/pond-interface/theme.json\0"
 COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original && echo ordinary > new-note'
 FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
 INSTALLED = ("bash", "cat", "foot", "mg", "weston-simple-egl")
@@ -316,16 +318,79 @@ def file_sync(root):
     call(channel, 267, expected=-9)
 
 
-def clock_value(channel, expected):
-    data = b'{"timeFormat":"' + expected + b'"}\n'
-    call(channel, 56, CWD, 0, body=CLOCK)
+def setting_value(channel, path, data):
+    call(channel, 56, CWD, NOFOLLOW, body=path)
     try:
         meta = call(channel, 80)
         mode, links, uid, gid = struct.unpack_from("<4I", meta, 16)
-        require((mode, links, uid, gid) == (0o100600, 1, 1100, 1101), "Wrong clock file owner or permissions")
+        require((mode, links, uid, gid) == (0o100600, 1, 1100, 1101), "Wrong Pond file owner or permissions")
+        if struct.unpack_from("<Q", meta, 48)[0] != len(data):
+            return False
         return call(channel, 63, 0, 128, expected=len(data)) == data
     finally:
         call(channel, 57)
+
+
+def clock_value(channel, expected):
+    return setting_value(channel, CLOCK, b'{"timeFormat":"' + expected + b'"}\n')
+
+
+def theme_value(channel, expected):
+    return setting_value(channel, THEME, b'{"theme": "' + expected + b'"}\n')
+
+
+def refuse_theme(state, value=b"hazel"):
+    try:
+        state.update_theme(value)
+    except Unavailable:
+        return
+    raise Rejected("Unexpected Pond theme update")
+
+
+def prepare_theme(channel, peer):
+    state = Preferences(peer, 1100, True)
+    stale = Preferences(peer, 1100, True)
+    require(state.theme == "daylight" and state.theme_original is None, "Unexpected initial Pond theme")
+    state.update_theme(b"north")
+    require(theme_value(channel, b"north"), "Missing installed Pond theme")
+    refuse_theme(stale)
+    refuse_theme(state, b"unknown")
+    refuse_theme(Preferences(peer, 1100, False))
+    stale = Preferences(peer, 1100, True)
+    require(stale.theme == "north" and stale.clock == "24", "A fresh Pond client missed the current settings")
+    call(channel, 56, CWD, 2, body=THEME)
+    try:
+        call(channel, 25, 0, 6, body=struct.pack("<hh4xqqi4x", 1, 0, 0, 0, 0))
+        refuse_theme(state)
+    finally:
+        call(channel, 57)
+    for client, failed in ((state, False), (stale, True)):
+        parent, panel = socket.socketpair()
+        with parent, panel, panel.makefile("rb") as replies:
+            panel.sendall(b"theme daylight\n")
+            panel.shutdown(socket.SHUT_WR)
+            client.serve(parent)
+            parent.shutdown(socket.SHUT_WR)
+            initial, updated = map(json.loads, replies)
+            require(initial["theme"] == "north" and updated["error"] == failed and
+                    updated["theme"] == ("north" if failed else "daylight"), "Unexpected theme acknowledgement")
+    backup = HOME + b"/theme-test\0"
+    call(channel, 276, CWD, CWD, 1, body=THEME + backup)
+    for number in (36, 37):
+        call(channel, number, CWD, CWD, body=backup + THEME)
+        refuse_theme(state)
+        refuse_theme(Preferences(peer, 1100, True))
+        call(channel, 35, CWD, body=THEME)
+    for data in (b"{", b'{"theme":"north","theme":"hazel"}', b'{"theme":"north","keep":true}', b'{"theme":"no"}'):
+        call(channel, 56, CWD, 0o301, 0o600, body=THEME)
+        call(channel, 64, 0, body=data, expected=len(data))
+        call(channel, 57)
+        refuse_theme(Preferences(peer, 1100, True))
+        require(setting_value(channel, THEME, data), "Malformed Pond theme changed")
+        call(channel, 35, CWD, body=THEME)
+    call(channel, 276, CWD, CWD, 1, body=backup + THEME)
+    require(theme_value(channel, b"daylight") and clock_value(channel, b"24"), "A refused update changed Pond settings")
+    print("PASS Pond theme persisted, read-only, locked, stale, linked and malformed settings refused", flush=True)
 
 
 def prepare_clock(root):
@@ -361,6 +426,7 @@ def prepare_clock(root):
         call(root.shell, 276, CWD, CWD, 1, body=backup + CLOCK)
         require(clock_value(root.shell, b"24"), "A rejected change reached the clock file")
         print("PASS clock changed in place, read-only, stale, symlink and hardlink changes refused", flush=True)
+        prepare_theme(root.shell, peer)
 
 
 @contextlib.contextmanager
@@ -535,6 +601,7 @@ def linux(kind, prefix, source):
                 with shared_root(binary("ref-session-root"), check, work, errors, user=USER) as root:
                     contents(root)
                     require(clock_value(root.shell, b"24"), "Linux clock setting did not persist")
+                    require(theme_value(root.shell, b"daylight"), "Linux theme did not persist")
                     if kind == "btrfs-split":
                         call(root.shell, 56, CWD, 0, body=b"synced-note\0")
                         require(call(root.shell, 63, 0, 256, expected=len(synced)) == synced, "Lost synced document")
@@ -735,6 +802,7 @@ def device(kind, *, selected=False):
                 contents(root)
                 if selected:
                     require(clock_value(root.shell, b"12"), "Pond setting did not survive reattachment")
+                    require(theme_value(root.shell, b"daylight"), "Pond theme did not survive reattachment")
                     terminal_readback([BUILD / "fixture-shell-desktop"], root, work, log)
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
         require(after == disk_digest(image) and not os.listdir(work) and first == disk_digest(source),

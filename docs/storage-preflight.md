@@ -689,8 +689,8 @@ terminal during setup, use `--require nano --require foot`. Add
 `--require nnn` to browse existing documents in **Files (nnn)**.
 
 With `--pond-sidebar`, the sidebar reads the signed-in user's
-[theme](https://github.com/bflycomputer/pond-interface/blob/7438954f7788082409d0ceb2b57d25d84a77cb7c/shell/Theme.qml)
-and [clock format](https://github.com/bflycomputer/pond-interface/blob/7438954f7788082409d0ceb2b57d25d84a77cb7c/shell/settings/system/DateTime.qml)
+[theme](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/shell/Theme.qml)
+and [clock format](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/shell/settings/system/DateTime.qml)
 from `$HOME/.config/pond-interface/{theme,datetime}.json` at launch.
 It defaults to daylight and 12-hour time. On a writable mount, clicking
 the clock switch updates the two digits in the existing Linux file
@@ -698,6 +698,17 @@ or creates it if needed. The panel checks ownership and refuses links,
 unrecognized clock files and changes since its last read. It waits for
 Linux to sync and reread the value. On a read-only mount the switch
 affects only the running panel. The greeter settings stay unchanged.
+
+With EGL and an expanded sidebar, **Appearance** opens Pond’s
+[theme picker](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/shell/settings/appearance/Panel.qml).
+Choose North, Daylight, Unthemed, Hazel or Wisteria. A read-only session
+previews your choice. A writable session uses the Linux account to create
+or replace `theme.json` in the same directory. It checks the previous file,
+takes a Linux file lock for replacements, syncs the file and directory,
+and rereads the setting before switching the panel. An unfamiliar format,
+a conflicting lock or an edit since launch stops the change. Other apps
+can read this file while Pond is open. The adapter does not run Pond’s
+system settings service or change themes in other programs.
 
 At startup, the sidebar also reads `$HOME/.config/pond-interface/wallpaper.json`.
 For `"mode": "custom"`, `path` must be an absolute path under the same

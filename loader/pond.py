@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,13 @@ FILES = {
     "shell/Shadow.qml": (605, "f370b3e46e64d9b10f49c538ccecd410c0f0c5aee25f8a7aa724bc69a2f2b488"),
     "shell/settings/Dropdown.qml": (3768, "d1eb745a91aa28cdd9ae0810d5646e79a37ea77a04b5da8ee1cd41055c7e885c"),
     "shell/settings/Switcher.qml": (1999, "ad2b411cdb00455309b026114a14b485b6ec093c0e68ccfbde3e445f88a6bd42"),
+    "shell/settings/appearance/Panel.qml": (4984, "bf9d2b9f39877a1e9a27d92129860d8b233ae78fd8b500c76df986910fd8cada"),
+    "shell/settings/appearance/ThemeButton.qml": (2407, "1393b029b93c87cfdf6ff880bbb75006d40e3e2f52a88d60aa7c8061795758cd"),
+    "shell/assets/appearance/daylight-symbol.svg": (3070, "8b4bb3b56d477579e7d8fc5491e3231a7997018b305c41efe3b3fc81141b0d98"),
+    "shell/assets/appearance/hazel-symbol.svg": (432, "5e1bdf9f623d792e65460bf1070605d1a00c6fa12e4c086eb09d228c9b3df418"),
+    "shell/assets/appearance/north-symbol.svg": (678, "3684c6f0aad5dd621cb9a2c5ba4576ad892310f1c575dee3b5c76c4ed74321f3"),
+    "shell/assets/appearance/unthemed-symbol.svg": (458, "c97d15044f2a119b0518fe852ea2972f1d83ed322caf83e784fd306c516935dc"),
+    "shell/assets/appearance/wisteria-symbol.svg": (1028, "b841279e55193932c200e5ed7db1749fe5a878cef1a86a131cf81240481ac568"),
     "shell/Toggle.qml": (2567, "50a4357f330c54b1710292e56f38edb77a7d2d7d82218ba7eab0896a843658b8"),
     "shell/PanelStyle.qml": (3787, "8f367d757dd9a417688142a99f31e170b2db59ad81d6bb960465d7e86baf2586"),
     "shell/Theme.qml": (5519, "6c39271c15ebfdd5bf6699d86e863d3080051cfafd349832f6b3691e51d5c380"),
@@ -241,6 +249,39 @@ def application_options(data):
     return data.replace(b"source: Qt.resolvedUrl(", b'source: !visible ? "" : Qt.resolvedUrl(')
 
 
+def appearance_panel(data, symbols):
+    body = data[data.index(b"  property string previewTheme"):data.index(b"  Column {")]
+    require(set(re.findall(rb'{ key: "([a-z]+)",', body)) == symbols.keys(), "missing Pond theme symbol")
+    for key, svg in symbols.items():
+        tag = b'{ key: "' + key + b'",'
+        paths = re.findall(rb'<path d="([MCLHVZ0-9e.+ -]+)" fill="white"/>', svg)
+        require(paths and len(paths) == svg.count(b"<path") and body.count(tag) == 1, "unexpected Pond theme paths")
+        body = body.replace(tag, tag + b' symbol: "' + b" ".join(paths) + b'",')
+    return data[:data.index(b'import "."')] + b"""import qs as Shell
+
+Item {
+  id: root
+  implicitWidth: 584
+  implicitHeight: 320
+  signal chosen(string key)
+
+""" + body.replace(b"Appearance.State.selectTheme(modelData.key)", b"root.chosen(modelData.key)") + b"}\n"
+
+
+def theme_button(data):
+    data = data.replace(b"import QtQuick.Effects", b"import QtQuick.Shapes")
+    data = data.replace(b"  Image {", b"  Shape {")
+    data = data[:data.index(b"    source:")] + data[data.index(b"    rotation:"):]
+    return data[:data.index(b"    layer.enabled:")] + b"""    antialiasing: true
+    ShapePath {
+      strokeWidth: -1
+      fillColor: root.glyph
+      PathSvg { path: root.theme.symbol }
+    }
+  }
+""" + data[data.index(b"  MouseArea {"):]
+
+
 def displays(data):
     data = data[:data.index(b"  function setSidebar")] + b"}\n"
     data = data[:data.index(b"import Quickshell.Io")] + data[data.index(b"Singleton {"):]
@@ -331,21 +372,27 @@ def components(root):
                 "shell/Displays.qml": displays, "shell/minimap/Map.qml": workspace_map,
                 "shell/minimap/WindowIcon.qml": window_icon, "shell/minimap/PlusButton.qml": plus_button,
                 "shell/Field.qml": search_field, "shell/settings/Dropdown.qml": application_options,
+                "shell/settings/appearance/ThemeButton.qml": theme_button,
                 "shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
                 "shell/notifications/Card.qml": notification_card,
                 "shell/notifications/CenterWindow.qml": notification_center,
                 "shell/notifications/CloseButton.qml": notification_close,
                 "shell/notifications/State.qml": notification_state,
                 "shell/IconButton.qml": navigation_button, "shell/PanelBackground.qml": panel_background}
-    files = {}
+    files, symbols = {}, {}
     for src, spec in FILES.items():
         path = root / src
         require(not any(p.is_symlink() for p in path.parents), "redirected Pond component")
         data = regular(path, *spec)
+        if src.startswith("shell/assets/appearance/"):
+            symbols[path.name.removesuffix("-symbol.svg").encode("ascii")] = data
+            continue
         if src.startswith(("shell/notifications/", "shell/minimap/")):
             data = data.replace(b'import ".." as Shell', b'import qs as Shell')
         target = "etc/xdg/quickshell/" + src.removeprefix("shell/")
         files[target] = adapters[src](data) if src in adapters else data
+    panel = "etc/xdg/quickshell/settings/appearance/Panel.qml"
+    files[panel] = appearance_panel(files[panel], symbols)
     return files
 
 
@@ -356,7 +403,9 @@ def library_member(path):
 def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/PondDesktop.qml"] = regular(Path(__file__).with_name("PondDesktop.qml"),
-                                                         11173, "0294838438308c1a11a345aaf0b4381bd87ee8703304a8706ad86fb97777e757")
+                                                         14969, "529e4c33a27d434713dd51f9aee6d029327c8362b81b1f726b670c4de9741ea9")
+    files["etc/xdg/quickshell/Appearance.qml"] = regular(Path(__file__).with_name("Appearance.qml"),
+                                                         1913, "1402dfdc3c2c6016ce2ba2dd23a6adf15d2eeb600533263e13c1aed1b2d00e96")
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),

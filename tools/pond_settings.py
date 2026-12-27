@@ -15,7 +15,11 @@ AT_FDCWD = -100
 NONBLOCK, DIRECTORY, NOFOLLOW = 0o4000, 0o40000, 0o100000
 CREAT, EXCL = 0o100, 0o200
 CLOCK = b"datetime.json\0"
+THEME = b"theme.json\0"
 THEMES = ("daylight", "hazel", "wisteria", "north", "unthemed")
+THEME_KEYS = tuple(name.encode("ascii") for name in THEMES)
+THEME_REQUESTS = {b"theme " + key: key for key in THEME_KEYS}
+NOREPLACE, EXCHANGE = 1, 2
 FORMAT = re.compile(rb'\s*\{\s*"timeFormat"\s*:\s*"(12|24)"\s*\}\s*')
 
 
@@ -30,6 +34,8 @@ class Preferences:
         self.home_mode = None
         self.writable = False
         self.theme = "daylight"
+        self.theme_original = None
+        self.theme_readable = False
         self.wallpaper = None
         self.clock = "12"
         self.original = None
@@ -43,14 +49,10 @@ class Preferences:
             self.home_mode = self.mount_mode()
             self.writable = writable and self.home_mode == "rw"
             with self.folder(False) as folder:
+                with contextlib.suppress(Unavailable, ValueError, RecursionError):
+                    self.load_theme(folder)
                 if folder is not None:
                     self.wallpaper = wallpaper(channel, uid, folder)
-                    with contextlib.suppress(Unavailable, ValueError, RecursionError):
-                        data = self.read(folder, b"theme.json\0")
-                        if data is not None:
-                            theme = json.loads(data[1])
-                            if isinstance(theme, dict) and theme.get("theme") in THEMES:
-                                self.theme = theme["theme"]
                     self.original = self.read(folder, CLOCK)
                     if self.original is not None:
                         match = FORMAT.fullmatch(self.original[1])
@@ -60,6 +62,21 @@ class Preferences:
             self.readable = True
         except Unavailable:
             pass
+
+    def load_theme(self, folder):
+        if folder is not None:
+            self.theme_original = self.read(folder, THEME)
+        if self.theme_original is not None:
+            pairs = json.loads(self.theme_original[1].decode("utf-8"), object_pairs_hook=tuple)
+            if not isinstance(pairs, tuple):
+                return
+            names = [value for key, value in pairs if key == "theme"]
+            if len(names) != 1 or names[0] not in THEMES:
+                return
+            self.theme = names[0]
+            if len(pairs) != 1:
+                return
+        self.theme_readable = True
 
     def request(self, number, *args, body=b"", limit=0, missing=False):
         status, data = filesystem_request(self.channel, number, *args, limit=limit, body=body)
@@ -122,21 +139,65 @@ class Preferences:
             self.request(57, fd)
 
     def create(self, folder, value):
-        name = b".datetime-" + os.urandom(12).hex().encode("ascii") + b"\0"
-        fd = self.request(56, folder, CREAT | EXCL | NOFOLLOW | 1, 0o600, body=name)
-        data = b'{"timeFormat":"' + value + b'"}\n'
+        self.publish(folder, CLOCK, b'{"timeFormat":"' + value + b'"}\n')
+
+    def publish(self, folder, target, data, previous=None):
+        name = b"." + target.removesuffix(b".json\0") + b"-" + os.urandom(12).hex().encode("ascii") + b"\0"
+        fd = self.request(56, folder, CREAT | EXCL | NOFOLLOW | 2, 0o600, body=name)
+        identity = None
         try:
-            try:
-                if self.request(64, fd, body=data) != len(data):
+            identity = self.request(80, fd, limit=128)[:16]
+            if self.request(64, fd, body=data) != len(data):
+                raise Unavailable
+            self.request(82, fd)
+            staged = self.inspect(fd)
+            if staged[1] != data or self.read(folder, name) != staged or self.read(folder, target) != previous:
+                raise Unavailable
+            flags = NOREPLACE if previous is None else EXCHANGE
+            self.request(276, folder, folder, flags, body=name + target)
+            if previous is not None:
+                try:
+                    if self.read(folder, name) != previous:
+                        raise Unavailable
+                except Unavailable:
+                    if self.read(folder, target) == staged:
+                        self.request(276, folder, folder, EXCHANGE, body=name + target)
+                        self.request(82, folder)
+                    raise
+            self.request(82, folder)
+            if self.read(folder, target) != staged:
+                raise Unavailable
+            if previous is not None:
+                if self.read(folder, name) != previous:
                     raise Unavailable
-                self.request(82, fd)
-            finally:
-                self.request(57, fd)
-            self.request(276, folder, folder, 1, body=name + CLOCK)
+                self.request(35, folder, body=name)
+                self.request(82, folder)
+            return staged
         except Unavailable:
-            self.request(35, folder, body=name)
+            current = self.request(79, folder, 0x100, body=name, limit=128, missing=True)
+            if current is not None and current[:16] == identity:
+                self.request(35, folder, body=name)
+                self.request(82, folder)
             raise
-        self.request(82, folder)
+        finally:
+            self.request(57, fd)
+
+    def update_theme(self, value):
+        if not self.writable or not self.theme_readable or value not in THEME_KEYS:
+            raise Unavailable
+        with self.folder(self.theme_original is None) as folder, contextlib.ExitStack() as stack:
+            if folder is None:
+                raise Unavailable
+            if self.theme_original is not None:
+                fd = self.request(56, folder, NOFOLLOW | NONBLOCK | 2, body=THEME)
+                stack.callback(self.request, 57, fd)
+                self.request(25, fd, 6, body=struct.pack("<hh4xqqi4x", 1, 0, 0, 0, 0))
+                if self.inspect(fd) != self.theme_original:
+                    raise Unavailable
+            data = b'{"theme": "' + value + b'"}\n'
+            current = self.publish(folder, THEME, data, self.theme_original)
+        self.theme_original = current
+        self.theme = value.decode("ascii")
 
     def update(self, value):
         if not self.writable or not self.readable or value not in (b"12", b"24"):
@@ -178,16 +239,19 @@ class Preferences:
             pending += data
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
-                if line not in (b"12", b"24") or not self.writable:
-                    raise ValueError("Unexpected Pond clock request")
                 try:
-                    self.update(line)
+                    if line in THEME_REQUESTS:
+                        self.update_theme(THEME_REQUESTS[line])
+                    elif line in (b"12", b"24") and self.writable:
+                        self.update(line)
+                    else:
+                        raise ValueError("Unexpected Pond preference request")
                 except Unavailable:
                     self.send(peer, error=True)
                 else:
                     self.send(peer)
-            if len(pending) > 2:
-                raise ValueError("Oversized Pond clock request")
+            if not any(command.startswith(pending) for command in (b"12", b"24", *THEME_REQUESTS)):
+                raise ValueError("Invalid pending Pond preference request")
 
 
 @contextlib.contextmanager

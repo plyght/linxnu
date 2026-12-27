@@ -20,6 +20,7 @@ from volumes import digest
 
 BASE = [dict(LAYER, namespace="pond-wallpaper", layer="Background"), dict(LAYER, namespace="pond-sidebar")]
 CALENDAR = dict(MENU, namespace="pond-calendar-winit")
+APPEARANCE = dict(MENU, namespace="pond-appearance")
 
 
 def switch_windows(session, stream, qs, shell, original, app):
@@ -83,6 +84,16 @@ def ready(frame):
     sky = region(frame, 10, 410, 146, 350)
     return (max(clock[::4]) >= 220 and max(date[::4]) >= 200 and max(map_row[::4]) >= 170 and
             len(set(memoryview(sky).cast("I"))) > 32 and frame.count(bytes.fromhex("241810ff")) > 240000)
+
+
+def choose_north(session, stream):
+    click(session, 80, 440)
+    wait_for(session, stream, [*BASE, APPEARANCE],
+             lambda f: region(f, 390, 364, 50, 50).count(bytes.fromhex("ddf2ffff")) > 100,
+             "Pond did not show the selected Daylight symbol")
+    click(session, 512, 292)
+    wait_for(session, stream, BASE, lambda f: region(f, 25, 432, 16, 16).count(bytes.fromhex("e8c7b4ff")) > 80,
+             "The sidebar did not switch to North")
 
 
 def menu_ready(frame):
@@ -177,6 +188,8 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, caller
                                 lambda f: ready(f) and prompt(f) is not None, "Bash input cursor did not return")
             column = prompt(returned)
             require(abs(column - empty) <= 1, f"Search moved the Bash cursor from column {empty} to {column}")
+            choose_north(session, stream)
+            print("PASS Pond previewed North on the read-only Linux home and dismissed the picker", flush=True)
             type_line(session.seat, 'test "$USER" = linxnu || exit 44; test "$PWD" = /home/linxnu || exit 45; exit 43',
                       interval=0.05)
             status = shell.wait(timeout=40)
