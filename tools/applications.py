@@ -478,7 +478,7 @@ def open_document(channel, apps, command, root, cwd, errors, bus, session):
             files.clear()
             if select.select([peer], [], [], 0)[0]:
                 return
-            fd, _ = filesystem_request(root, 56, -100, 0o10400000, body=path + b"\0")
+            fd, _ = filesystem_request(root, 56, -100, 0o10100000, body=path + b"\0")
             if fd < 0:
                 return
             try:
