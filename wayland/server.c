@@ -19,7 +19,8 @@
 enum {
     MAX_OBJECTS = 512, MAX_FDS = 16, MAX_CALLBACKS = 32, MAX_EDGE = 8192,
     MAX_POOL = 128 << 20, MAX_REQUEST = 4096, MAX_EVENT = 64,
-    KEY_BURST_BYTES = 1536, KEY_WINDOW_MS = 250, INPUT_TIMEOUT_MS = 15000
+    KEY_BURST_BYTES = 1536, KEY_WINDOW_MS = 250, INPUT_TIMEOUT_MS = 15000,
+    INPUT_BATCH = KEY_BURST_BYTES / 24
 };
 
 enum kind {
@@ -443,6 +444,10 @@ static int pointer_leave(struct session *s) {
     return emit(s,s->pointer,1,leave,2);
 }
 
+static int valid_position(uint32_t x, int32_t y) {
+    return x < MAX_EDGE && y >= 0 && y < MAX_EDGE;
+}
+
 static int motion(struct session *s, uint32_t ms, uint32_t x, int32_t y) {
     if (x == LX_POINTER_LEAVE) {
         if (y) return 0;
@@ -450,7 +455,7 @@ static int motion(struct session *s, uint32_t ms, uint32_t x, int32_t y) {
         s->leaving = 1;
         return 1;
     }
-    if (x >= MAX_EDGE || y < 0 || y >= MAX_EDGE) return 0;
+    if (!valid_position(x,y)) return 0;
     if (!s->pointer) return 1;
     if (x >= s->width) x = s->width-1;
     if ((uint32_t)y >= s->height) y = (int32_t)s->height-1;
@@ -486,14 +491,7 @@ static int input_sync(struct session *s) {
     return value(s,s->wm,0,s->input_ping);
 }
 
-static int input_event(struct session *s) {
-    struct lx_key_event key;
-    struct iovec io = {&key,sizeof key};
-    struct msghdr message = {.msg_iov=&io,.msg_iovlen=1};
-    ssize_t size;
-    do size = recvmsg(s->output->events,&message,0); while (size < 0 && errno == EINTR);
-    if (size != sizeof key || message.msg_flags & (MSG_TRUNC | MSG_CTRUNC) ||
-        key.seconds < 0 || key.microseconds < 0 || key.microseconds >= 1000000) return 0;
+static int input_event(struct session *s, struct lx_key_event key) {
     if (!key.type && !key.code && !key.value) return 1;
     if (key.type == LX_CLOSE && !key.code && !key.value) {
         if (s->closing) return 1;
@@ -551,17 +549,30 @@ static int input_event(struct session *s) {
     return 1;
 }
 
-static int pending_keys(struct session *s) {
-    struct pollfd source = {s->output->events, POLLIN, 0};
-    for (unsigned i = 0; i < KEY_BURST_BYTES / 24; ++i) {
-        if (!input_event(s)) return 0;
-        if (s->input_rounds || s->closing || !memchr(s->down, 1, sizeof s->down)) return 1;
-        int ready;
-        do ready = poll(&source, 1, 0); while (ready < 0 && errno == EINTR);
-        if (!ready) return 1;
-        if (ready < 0 || !(source.revents & POLLIN) || (source.revents & (POLLERR | POLLNVAL))) return 0;
+static int pending_input(struct session *s) {
+    struct lx_key_event latest = {0};
+    for (unsigned i = 0; i < INPUT_BATCH; ++i) {
+        struct lx_key_event key;
+        struct iovec io = {&key,sizeof key};
+        struct msghdr message = {.msg_iov=&io,.msg_iovlen=1};
+        ssize_t size;
+        do size = recvmsg(s->output->events,&message,MSG_DONTWAIT); while (size < 0 && errno == EINTR);
+        if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        int valid = size == sizeof key && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
+                    key.seconds >= 0 && key.microseconds >= 0 && key.microseconds < 1000000;
+        if (valid && key.type == LX_ABSOLUTE && s->entered && !s->leaving && valid_position(key.code,key.value)) {
+            latest = key;
+            continue;
+        }
+        if (latest.type && !input_event(s,latest)) return 0;
+        latest.type = 0;
+        if (!valid || !input_event(s,key)) return 0;
+        if (s->input_rounds || s->closing) return 1;
+        int pointer = key.type == LX_ABSOLUTE || key.type == LX_AXIS ||
+                      (key.type == LX_KEY && key.code >= sizeof s->down);
+        if (!pointer && !memchr(s->down,1,sizeof s->down)) return 1;
     }
-    return 1;
+    return !latest.type || input_event(s,latest);
 }
 
 static int wait_ready(struct session *s) {
@@ -571,7 +582,7 @@ static int wait_ready(struct session *s) {
         int n = poll(fds,2,-1);
         if (n < 0 && errno == EINTR) continue;
         if (n < 1 || fds[1].revents & (POLLERR|POLLNVAL)) return 0;
-        if ((fds[1].revents & POLLIN) && !pending_keys(s)) return 0;
+        if ((fds[1].revents & POLLIN) && !pending_input(s)) return 0;
         if (fds[0].revents || s->input_rounds || s->closing) return 1;
         if (fds[1].revents & POLLHUP) return 0;
     }

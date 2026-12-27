@@ -12,7 +12,7 @@ static void ping(void) {
 
 static void press(uint32_t ms, uint16_t code, int pressed) {
     struct lx_key_event event = {ms / 1000, ms % 1000 * 1000, LX_KEY, code, pressed};
-    assert(send(keys, &event, sizeof event, 0) == sizeof event && input_event(&seat));
+    assert(send(keys, &event, sizeof event, 0) == sizeof event && pending_input(&seat));
     uint32_t packet[7];
     assert(recv(client, packet, 24, MSG_WAITALL) == 24);
     assert(packet[0] == seat.keyboard && packet[1] == ((24u << 16) | 3));
@@ -49,11 +49,99 @@ static void release_before_draw(void) {
     puts("PASS queued key releases reach the compositor before concurrent redraws without delaying held keys");
 }
 
+static void queue_event(struct lx_key_event event) {
+    assert(send(keys, &event, sizeof event, MSG_DONTWAIT) == sizeof event);
+}
+
+static void pointer_packet(unsigned op, const uint32_t *expected, unsigned count) {
+    uint32_t packet[6];
+    size_t size = 4*(count+2);
+    assert(size <= sizeof packet && recv(client, packet, size, MSG_WAITALL) == (ssize_t)size);
+    assert(packet[0] == seat.pointer && packet[1] == ((uint32_t)size << 16 | op));
+    assert(!memcmp(packet+2, expected, size-8));
+}
+
+static void pointer_before_draw(void) {
+    seat.surface = 2;
+    seat.pointer = 3;
+    seat.width = 1024;
+    seat.height = 768;
+    assert(create(&seat, seat.surface, SURFACE, 1) && create(&seat, seat.pointer, POINTER, 1));
+    uint32_t serial = seat.serial;
+    const struct lx_key_event burst[] = {
+        {1, 0, LX_ABSOLUTE, 1, 2}, {1, 1000, LX_ABSOLUTE, 3, 4}, {1, 2000, LX_ABSOLUTE, 5, 6},
+        {1, 3000, LX_KEY, LX_BTN_LEFT, 1}, {1, 4000, LX_ABSOLUTE, 7, 8}, {1, 5000, LX_ABSOLUTE, 9, 10},
+        {1, 6000, LX_AXIS, LX_VERTICAL, -256}, {1, 7000, LX_AXIS, LX_HORIZONTAL, 128},
+        {1, 8000, LX_ABSOLUTE, 11, 12}, {1, 9000, LX_ABSOLUTE, LX_POINTER_LEAVE, 0},
+        {1, 10000, LX_KEY, LX_BTN_LEFT, 0}, {1, 11000, LX_ABSOLUTE, 13, 14},
+        {1, 12000, LX_ABSOLUTE, LX_POINTER_LEAVE, 0}, {1, 13000, LX_ABSOLUTE, 15, 16}
+    };
+    assert(send(client, "x", 1, 0) == 1);
+    for (unsigned i = 0; i < sizeof burst / sizeof *burst; ++i) queue_event(burst[i]);
+    assert(wait_ready(&seat) && seat.entered && !seat.leaving && !seat.buttons);
+    pointer_packet(0, (uint32_t[]){++serial, seat.surface, 256, 2*256}, 4);
+    pointer_packet(2, (uint32_t[]){1002, 5*256, 6*256}, 3);
+    pointer_packet(3, (uint32_t[]){++serial, 1003, LX_BTN_LEFT, 1}, 4);
+    pointer_packet(2, (uint32_t[]){1005, 9*256, 10*256}, 3);
+    pointer_packet(4, (uint32_t[]){1006, 0, (uint32_t)-256}, 3);
+    pointer_packet(4, (uint32_t[]){1007, 1, 128}, 3);
+    pointer_packet(2, (uint32_t[]){1008, 11*256, 12*256}, 3);
+    pointer_packet(3, (uint32_t[]){++serial, 1010, LX_BTN_LEFT, 0}, 4);
+    pointer_packet(1, (uint32_t[]){++serial, seat.surface}, 2);
+    pointer_packet(0, (uint32_t[]){++serial, seat.surface, 13*256, 14*256}, 4);
+    pointer_packet(1, (uint32_t[]){++serial, seat.surface}, 2);
+    pointer_packet(0, (uint32_t[]){++serial, seat.surface, 15*256, 16*256}, 4);
+    char frame;
+    assert(recv(seat.socket, &frame, 1, 0) == 1 && frame == 'x');
+    assert(seat.serial == serial && pending_input(&seat));
+    puts("PASS queued pointer motion, drag, both scroll axes and deferred leave preserve click order");
+}
+
+static void pointer_budget(void) {
+    assert(send(client, "x", 1, 0) == 1);
+    for (unsigned i = 0; i <= INPUT_BATCH; ++i)
+        queue_event((struct lx_key_event){1, 1000*i, LX_ABSOLUTE, i, 0});
+    assert(wait_ready(&seat));
+    pointer_packet(2, (uint32_t[]){999+INPUT_BATCH, (INPUT_BATCH-1)*256, 0}, 3);
+    char frame;
+    assert(recv(seat.socket, &frame, 1, 0) == 1 && frame == 'x');
+    assert(recv(client, &frame, 1, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    assert(pending_input(&seat));
+    pointer_packet(2, (uint32_t[]){1000+INPUT_BATCH, INPUT_BATCH*256, 0}, 3);
+    puts("PASS a continuous pointer burst yields to a pending redraw at the batch limit");
+}
+
+static void invalid_motion(void) {
+    const struct lx_key_event invalid[] = {
+        {1, 0, LX_ABSOLUTE, MAX_EDGE, 1}, {1, 0, LX_ABSOLUTE, 1, -1}, {1, 0, LX_ABSOLUTE, 1, MAX_EDGE},
+        {1, 0, LX_ABSOLUTE, LX_POINTER_LEAVE, 1}, {1, 1000000, LX_ABSOLUTE, 1, 1},
+        {-1, 0, LX_ABSOLUTE, 1, 1}, {1, -1, LX_ABSOLUTE, 1, 1}
+    };
+    struct lx_key_event motion_event = {1, 0, LX_ABSOLUTE, 1, 2};
+    unsigned char bytes[sizeof motion_event + 1] = {0};
+    memcpy(bytes, &motion_event, sizeof motion_event);
+    unsigned count = sizeof invalid / sizeof *invalid;
+    for (unsigned i = 0; i < count + 2; ++i) {
+        queue_event(motion_event);
+        if (i < count) queue_event(invalid[i]);
+        else {
+            size_t size = i == count ? sizeof motion_event - 1 : sizeof bytes;
+            assert(send(keys, bytes, size, MSG_DONTWAIT) == (ssize_t)size);
+        }
+        queue_event((struct lx_key_event){1, 1000, LX_ABSOLUTE, 3, 4});
+        assert(!pending_input(&seat));
+        pointer_packet(2, (uint32_t[]){1000, 256, 2*256}, 3);
+        assert(pending_input(&seat));
+        pointer_packet(2, (uint32_t[]){1001, 3*256, 4*256}, 3);
+    }
+    puts("PASS invalid coordinates, timestamps and datagram lengths abort a burst before later motion");
+}
+
 #ifdef LINXNU_WINIT
 static int rate_event(uint16_t code, int32_t rate) {
     struct lx_key_event event = {1, 0, LX_REFRESH, code, rate};
     assert(send(keys, &event, sizeof event, 0) == sizeof event);
-    return input_event(&seat);
+    return pending_input(&seat);
 }
 
 static void mode_packet(uint32_t rate, int resizing) {
@@ -131,6 +219,8 @@ int main(void) {
     alarm(10);
     int keyboard[2], display[2];
     assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, keyboard));
+    int capacity = 65536;
+    assert(!setsockopt(keyboard[1], SOL_SOCKET, SO_RCVBUF, &capacity, sizeof capacity));
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, display));
     struct lx_output output = {.events = keyboard[1]};
     keys = keyboard[0];
@@ -142,6 +232,9 @@ int main(void) {
     seat.focused = seat.mapped = 1;
     assert(create(&seat, seat.keyboard, KEYBOARD, 1) && create(&seat, seat.wm, WM, 1));
     release_before_draw();
+    pointer_before_draw();
+    pointer_budget();
+    invalid_motion();
     for (unsigned i = 0; i < 1000; ++i) {
         press(i * 80, LX_LSHIFT, 1);
         press(i * 80 + 5, 30, 1);
