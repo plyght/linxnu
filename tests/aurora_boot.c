@@ -92,9 +92,11 @@ static _Noreturn void install(void) {
            "test ! -e /home/linxnu; test ! -L /home/linxnu\n"
            "mkdir /boot/omarchy\n"
            "printf 'format=1\\nphase=declined\\n' > /boot/omarchy/encrypt.state\n"
+           "echo 'Aurora running desktop setup'\n"
            "/usr/lib/aurora/aurora-firstboot --attempt desktop\n"
            "test ! -e \"$state/pending\"; test ! -L \"$state/pending\"\n"
            "test \"$(cat \"$state/desktop\")\" = desktop\n"
+           "echo 'Aurora creating test account'\n"
            "groupadd -g 1101 linxnu\n"
            "useradd -M -N -l -u 1100 -g 1101 -d /home/linxnu -s /usr/bin/bash linxnu\n"
            "test \"$(id -u linxnu)\" = 1100; test \"$(id -G linxnu)\" = 1101\n"
@@ -155,7 +157,9 @@ int main(int argc, char **argv) {
         sysconf(_SC_PAGESIZE) != 16384) return 1;
     setbuf(stdout, NULL);
     int writable = !strcmp(mode, "write");
+    puts("Aurora init started");
     filesystem(provision || writable);
+    puts("Aurora mounted root and home");
     int status;
     if (provision) {
         pid_t child = fork();

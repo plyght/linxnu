@@ -19,7 +19,7 @@ def expect(channel, reply):
             raise AssertionError((reply, actual))
 
 
-def playback(chunks, replies, rendered=None):
+def playback(chunks, replies, rendered=None, *, send_eof=True):
     channel, child = socket.socketpair()
     with channel, child:
         channel.settimeout(10)
@@ -32,7 +32,8 @@ def playback(chunks, replies, rendered=None):
                 expect(channel, b"R")
                 for chunk in chunks:
                     channel.sendall(chunk)
-                channel.shutdown(socket.SHUT_WR)
+                if send_eof:
+                    channel.shutdown(socket.SHUT_WR)
                 expect(channel, replies)
                 if channel.recv(1):
                     raise AssertionError("Unexpected playback response")
@@ -53,7 +54,7 @@ batch = b"".join(map(pcm, sizes))
 playback([drain, first[:1], first[1:5], first[5:], batch, drain,
           pcm(37), drop, pcm(123), drain, pcm(97)],
          b"DWWWWWDWXWDW", 1 + sum(sizes) + 123)
-playback([struct.pack("<I", 4097)], b"")
+playback([struct.pack("<I", 4097)], b"", send_eof=False)
 playback([first[:3]], b"")
 playback([first[:-1]], b"")
 left, right = socket.socketpair(type=socket.SOCK_DGRAM)

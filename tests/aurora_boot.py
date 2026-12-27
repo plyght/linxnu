@@ -88,6 +88,18 @@ def initramfs(directory, init, kernel=MODULES.name):
     return archive
 
 
+def diagnostic(output):
+    progress = (b"Booting Linux", b"Run /init", b"Aurora init started", b"Aurora mounted root and home",
+                b"Aurora running desktop setup", b"Aurora creating test account", b"PASS Aurora completed first boot",
+                b"PASS Aurora Bash", b"PASS Aurora unmounted", b"Kernel panic")
+    for label in progress:
+        if label in output:
+            print(label.decode("ascii"), file=sys.stderr)
+    for line in output.splitlines():
+        if line.startswith(b"FAIL "):
+            print(line.decode("ascii", errors="replace")[:144], file=sys.stderr)
+
+
 def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=False, provision=False):
     require(not provision or (writable and not gnome and not vim and kernel == "7.4.0-aurora22"),
             "Provisioning needs the writable Aurora test installer")
@@ -110,15 +122,19 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=Fals
             mode = "provision"
         drive = f"if=none,id=one,file=/proc/self/fd/{disk},format=raw,readonly=" + ("off" if writable else "on")
         command = [
-            "qemu-system-aarch64", "-nodefaults", "-machine", "virt,gic-version=3", "-cpu", "max",
-            "-smp", "2", "-accel", "tcg,thread=multi", "-m", "640", "-display", "none", "-serial", "stdio",
+            "qemu-system-aarch64", "-nodefaults", "-machine", "virt,gic-version=3", "-cpu", "cortex-a76",
+            "-smp", "1", "-accel", "tcg,thread=single", "-m", "640", "-display", "none", "-serial", "stdio",
             "-monitor", "none", "-nic", "none", "-no-reboot", "-kernel", directory / MODULES.with_name(kernel) / "vmlinuz",
-            "-initrd", image, "-append", "console=ttyAMA0 loglevel=5 panic=1 rdinit=/init -- " + mode,
+            "-initrd", image, "-append", "console=ttyAMA0 earlycon loglevel=6 panic=1 rdinit=/init -- " + mode,
             "-drive", drive, "-device", "virtio-blk-device,drive=one,logical_block_size=4096,"
             "physical_block_size=4096,discard=off,write-zeroes=off",
         ]
-        result = subprocess.run(command, pass_fds=(disk,), stdin=subprocess.DEVNULL, timeout=150,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            result = subprocess.run(command, pass_fds=(disk,), stdin=subprocess.DEVNULL, timeout=150,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except subprocess.TimeoutExpired as error:
+            diagnostic(error.stdout or b"")
+            raise ValueError("Aurora boot timed out") from error
     lines = result.stdout.splitlines()
     if provision:
         marker = b"PASS Aurora completed first boot and prepared the test home"
@@ -129,12 +145,10 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=Fals
     else:
         marker = (b"PASS Aurora Bash edited the desktop document" if writable else
                   b"PASS Aurora Bash read the returned document")
-    for line in lines:
-        if line.startswith(b"FAIL "):
-            print(line.decode("ascii", errors="replace")[:144], file=sys.stderr)
-    require(not result.returncode and lines.count(marker) == 1 and lines.count(b"PASS Aurora unmounted home and root") == 1
-            and not any(line.startswith(b"FAIL ") or b"Kernel panic" in line for line in lines),
-            "Aurora did not verify the installed documents and close cleanly")
+    if (result.returncode or lines.count(marker) != 1 or lines.count(b"PASS Aurora unmounted home and root") != 1 or
+            any(line.startswith(b"FAIL ") or b"Kernel panic" in line for line in lines)):
+        diagnostic(result.stdout)
+        raise ValueError("Aurora did not verify the installed documents and close cleanly")
     print(marker.decode() + " and verified ownership, permissions and clean unmount")
 
 
