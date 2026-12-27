@@ -215,7 +215,7 @@ def _serve(target, listener, source, home, uid, stop):
 
 
 @contextlib.contextmanager
-def export_channel(enabled):
+def file_channel(enabled):
     if not enabled:
         yield None, None
         return

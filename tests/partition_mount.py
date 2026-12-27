@@ -133,6 +133,9 @@ def offline():
                  ("--pond", "--user", USER, "--terminal-app", "nano"), ("--pond", "--user", USER, "--app", "../app"),
                  ("--pond", "--user", USER, "--terminal-app", "bash"), ("--pond", "--user", USER, "--app", "x" * 64),
                  ("--pond", "--user", USER, "--terminal-app", "lua -v"), ("--pond", "--user", USER, "--app", "x;exit"),
+                 ("--pond", "--user", USER, "--drag-in"), ("--inspect", "--drag-in"), ("--inspect", "--drag-out"),
+                 ("--desktop", "--read-write", "--user", USER, "--drag-in"),
+                 ("--setup", "--user", USER, "--drag-in"),
                  ("--inspect", "--clipboard"), ("--check-desktop", "--clipboard"),
                  ("--setup", "--user", USER, "--clipboard"),
                  ("--check-desktop", "--terminal"), ("--pond", "--user", USER, "--terminal", "--foot"),
@@ -795,7 +798,7 @@ def device(kind, *, selected=False):
                     with peer as observer, mounted_workstation(
                             root, work, fullscreen, errors, verify_drawable=True, egl=selected, sidebar=selected,
                             runner="fixture-selected-desktop" if selected else "desktop-root", writable=True,
-                            show_apps=True, verified=report, identity=session_owner(root, USER)) as state:
+                            show_apps=True, verified=report, identity=session_owner(root, USER), drag_in=selected) as state:
                         original = wait_window(state, errors, fullscreen)
                         if selected:
                             edit_in_pond(state, original, observer)

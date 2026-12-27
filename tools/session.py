@@ -484,16 +484,17 @@ class Desktop:
 
 
 @contextlib.contextmanager
-def desktop(command, cwd, config, output, errors, image=None, notify=None, root=None, export=None):
+def desktop(command, cwd, config, output, errors, image=None, notify=None, root=None, export=None, drop=None):
     if sum(option is not None for option in (config, image, root)) != 1:
         raise ValueError("Expected one Niri configuration source")
     host, guest = socket.socketpair()
     with host, guest, contextlib.ExitStack() as stack:
         args = list(command)
         fds = [guest.fileno()]
-        if export is not None:
-            args.extend(["--export-fd", str(export.fileno())])
-            fds.append(export.fileno())
+        for option, channel in (("--export-fd", export), ("--drop-fd", drop)):
+            if channel is not None:
+                args.extend([option, str(channel.fileno())])
+                fds.append(channel.fileno())
         if notify is not None:
             args.extend(["--close-fd", str(notify.fileno())])
             fds.append(notify.fileno())

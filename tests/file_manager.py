@@ -12,7 +12,8 @@ from desktop_commands import WIDTH, require, send_input, type_line
 from desktop_session import SIZE
 from applications import Application, discovered_menu, fork_connection, menu, menu_commands
 from editor_session import INITIAL, control, document, run
-from file_export import export_channel, exports
+from file_export import exports, file_channel
+from finder_drop import remounted, transfer
 from session import filesystem_request, session_owner
 from shared_root import CWD, call
 from gtk_editor import UPDATED
@@ -109,7 +110,7 @@ def drop_promise(mac, session):
 
 def drag_file(root, session, peer):
     identity = session_owner(root, "linxnu")
-    with export_channel(True) as (listener, mac), exports(session, root.shell, identity, listener):
+    with file_channel(True) as (listener, mac), exports(session, root.shell, identity, listener):
         send_input(session.seat, ((3, 218, 151),))
         time.sleep(0.25)
         send_input(session.seat, ((1, 272, 1),))
@@ -174,9 +175,10 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         while running(app):
             require(time.monotonic() < deadline, "File manager did not exit")
         require(app.process.poll() == 0, "File manager failed on exit")
+        transfer(root, peer)
         return {REVISED: UPDATED, b"notes.txt": None}
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), *sys.argv[2:], editor=manage)
+    run(Path(sys.argv[1]), *sys.argv[2:], editor=manage, after_remount=remounted)
     print("PASS file manager rename, ownership and contents after a read-only remount")

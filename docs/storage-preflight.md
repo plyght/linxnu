@@ -278,6 +278,26 @@ the contents only. A crash can leave a partial hidden file on the Mac.
 The checks exercise the Wayland gesture and file promise delegate.
 Dragging between real windows in Finder still needs a Mac test.
 
+For the reverse direction, `--drag-in` requires `--pond --read-write`.
+Drag one local file into the window and check for **Copy to your Linux
+home**. The entire window targets the Linux account’s home directory.
+The folder shown in a file manager has no effect. Keep the window open
+until the Mac reports the result. The Mac source stays in place.
+This option is independent of `--drag-out` and the text clipboard.
+
+The [Mac window](../macos/file_drop.m) accepts a single visible, regular
+file owned by the Mac user, up to 64 MiB. It rejects links, aliases,
+promises, folders and names containing colons or path separators.
+The [launcher](../tools/file_drop.py) reads the file on the Mac.
+It writes the contents to a private temporary file in the Linux home,
+syncs and compares the data, then uses Linux rename with
+`RENAME_NOREPLACE` and syncs the directory. The result belongs to the
+Linux account with mode 0600. The Mac file descriptor, metadata and
+extended attributes stay on the Mac. If a transfer is interrupted, check
+the Linux home for a new file or a hidden `.linxnu-` file before retrying.
+The [transfer check](../tests/finder_drop.py) covers a binary file,
+an existing name, rejected requests and a fresh read-only mount.
+
 Setup gets the verified build inputs and builds a reader before asking
 for the partition. Before compiling the desktop, the reader checks 184
 installed graphics files against all three profiles. These include Niri,

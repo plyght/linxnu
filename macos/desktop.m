@@ -4,6 +4,7 @@
 #import "winit.h"
 #import "channel.h"
 #import "file_promise.m"
+#import "file_drop.m"
 #import "../wayland/server.h"
 #import "../gpu/bridge.h"
 #include <errno.h>
@@ -25,6 +26,9 @@ enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
     int _fd;
     BOOL _retry, _hidden;
     LXFileRequests *_exports;
+    LXFileDrop *_drops;
+    CALayer *_dropStatus;
+    BOOL _dropHint;
     NSEvent *_press;
     BOOL _armed;
 }
@@ -32,6 +36,8 @@ enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
 @property (nonatomic) int clipboardNotice;
 - (void)connect:(int)socket;
 - (BOOL)exportFiles:(int)socket;
+- (BOOL)receiveFiles:(int)socket;
+- (void)stopReceiving;
 - (void)disconnect;
 - (int)send:(uint16_t)kind code:(uint16_t)code value:(int32_t)value;
 - (void)focus;
@@ -91,6 +97,7 @@ static int checkClipboardShortcuts(void) {
     else [NSCursor unhide];
 }
 - (void)disconnect {
+    [self stopReceiving];
     [self cursor:NO];
     [_exports cancel];
     _exports = nil;
@@ -244,6 +251,70 @@ static int checkClipboardShortcuts(void) {
     }];
     return _exports != nil;
 }
+- (void)dropMessage:(NSString *)text seconds:(unsigned)seconds {
+    [_dropStatus removeFromSuperlayer];
+    _dropStatus = nil;
+    if (!text) return;
+    CALayer *box = [CALayer layer];
+    box.frame = CGRectMake(floor((NSWidth(self.bounds)-288)/2),22,288,36);
+    box.autoresizingMask = kCALayerMinXMargin | kCALayerMaxXMargin | kCALayerMaxYMargin;
+    box.backgroundColor = [NSColor colorWithCalibratedWhite:0.08 alpha:0.94].CGColor;
+    box.cornerRadius = 10;
+    CATextLayer *label = [CATextLayer layer];
+    label.frame = CGRectMake(8,8,272,18);
+    label.contentsScale = self.window.backingScaleFactor;
+    label.alignmentMode = kCAAlignmentCenter;
+    label.font = (__bridge CFStringRef)[NSFont systemFontOfSize:13 weight:NSFontWeightMedium].fontName;
+    label.fontSize = 13;
+    label.foregroundColor = NSColor.whiteColor.CGColor;
+    label.string = text;
+    [box addSublayer:label];
+    [self.layer addSublayer:box];
+    _dropStatus = box;
+    if (seconds) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (self->_dropStatus == box) [self dropMessage:nil seconds:0];
+    });
+}
+- (BOOL)receiveFiles:(int)socket {
+    __weak LXSeat *seat = self;
+    _drops = [[LXFileDrop alloc] initWithSocket:socket completed:^(char status, NSString *name) {
+        (void)name;
+        NSString *text = status == 'S' ? @"Copied to your Linux home" :
+                         status == 'C' ? @"That name is already in your Linux home" :
+                         status == 'F' ? @"Check your Linux home for the file" : @"Could not copy to your Linux home";
+        [seat dropMessage:text seconds:status == 'S' ? 3 : 6];
+    }];
+    if (!_drops) return NO;
+    [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    return YES;
+}
+- (void)stopReceiving {
+    if (!_drops) return;
+    [self unregisterDraggedTypes];
+    [_drops cancel];
+    _drops = nil;
+    [self dropMessage:nil seconds:0];
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    if (_fd < 0 || ![_drops accepts:sender]) return NSDragOperationNone;
+    [self cursor:NO];
+    _dropHint = YES;
+    [self dropMessage:@"Copy to your Linux home" seconds:0];
+    return NSDragOperationCopy;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    if (_dropHint) [self dropMessage:nil seconds:0];
+    _dropHint = NO;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    _dropHint = NO;
+    if (_fd < 0 || ![_drops perform:sender]) {
+        [self dropMessage:@"Could not copy to your Linux home" seconds:4];
+        return NO;
+    }
+    [self dropMessage:@"Copying to your Linux home…" seconds:0];
+    return YES;
+}
 - (void)mouseDown:(NSEvent *)event {
     [_exports cancel];
     _armed = NO;
@@ -365,7 +436,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
     char _reportedScale;
-    int _reply, _argc, _notice, _reportedMillihertz, _exportSocket;
+    int _reply, _argc, _notice, _reportedMillihertz, _exportSocket, _dropSocket;
     char **_argv;
 }
 @property (nonatomic, readonly) int status;
@@ -407,6 +478,13 @@ static int present(void *context, const struct lx_frame *frame) {
         argc -= 2;
         argv += 2;
     }
+    _dropSocket = -1;
+    if (argc >= 3 && !strcmp(argv[2],"--drop-fd")) {
+        if (_check || argc < 4 || (_dropSocket = desktop_socket(argv[3],SOCK_DGRAM)) < 0 ||
+            _dropSocket == _exportSocket) return nil;
+        argc -= 2;
+        argv += 2;
+    }
     _argc = argc-1;
     _argv = argv+1;
     _notice = -1;
@@ -418,7 +496,7 @@ static int present(void *context, const struct lx_frame *frame) {
         _argc -= 2;
         _argv += 2;
     }
-    if ((_verifyDrawable || _clipboard || _exportSocket >= 0) && _notice < 0) return nil;
+    if ((_verifyDrawable || _clipboard || _exportSocket >= 0 || _dropSocket >= 0) && _notice < 0) return nil;
     _released = dispatch_semaphore_create(0);
     _metrics = [LXMetrics new];
     return self;
@@ -433,6 +511,7 @@ static int present(void *context, const struct lx_frame *frame) {
             _delivery.hidden,_delivery.cancelled,_delivery.bypassed);
     [_view disconnect];
     if (_exportSocket >= 0) { close(_exportSocket); _exportSocket = -1; }
+    if (_dropSocket >= 0) { close(_dropSocket); _dropSocket = -1; }
     if (_notice >= 0) { close(_notice); _notice = -1; }
     _status = status;
     _running = NO;
@@ -696,6 +775,7 @@ static int present(void *context, const struct lx_frame *frame) {
 - (void)closeSession {
     if (_closing || !_running) return;
     _closing = YES;
+    [_view stopReceiving];
     _view.clipboardNotice = -1;
     [_view blur];
     if (_pending.image) {
@@ -714,6 +794,7 @@ static int present(void *context, const struct lx_frame *frame) {
         do n = send(_notice,"C",1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
         if (n == 1) {
             _requestedClose = YES;
+            [_view stopReceiving];
             _view.clipboardNotice = -1;
             [_view blur];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{
@@ -775,6 +856,11 @@ static int present(void *context, const struct lx_frame *frame) {
         int fd = _exportSocket;
         _exportSocket = -1;
         if (![_view exportFiles:fd]) { [self finish:1]; return; }
+    }
+    if (_dropSocket >= 0) {
+        int fd = _dropSocket;
+        _dropSocket = -1;
+        if (![_view receiveFiles:fd]) { [self finish:1]; return; }
     }
     if (_clipboard) _view.clipboardNotice = _notice;
     _running = YES;

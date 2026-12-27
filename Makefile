@@ -252,7 +252,12 @@ build/test-file-promise: tests/file_promise.m macos/file_promise.m macos/channel
 	$(MAC_CC) -fobjc-arc -fblocks tests/file_promise.m -framework Cocoa -o build/test-file-promise
 mac-file-promise-check: build/test-file-promise
 	./build/test-file-promise
-mac-check: mac-playback-check mac-file-promise-check
+.PHONY: mac-file-drop-check
+build/test-file-drop: tests/file_drop.m macos/file_drop.m macos/channel.h wayland/server.h | build
+	$(MAC_CC) -fobjc-arc -fblocks tests/file_drop.m -framework Cocoa -o build/test-file-drop
+mac-file-drop-check: build/test-file-drop
+	./build/test-file-drop
+mac-check: mac-playback-check mac-file-promise-check mac-file-drop-check
 mac-partition: mac-media-inspect build/pasteboard build/playback
 	test -s build/kernel.s && test -s build/persistence.s && test -s build/keymap.xkb
 	python3 -B loader/pond.py --fetch
@@ -829,7 +834,7 @@ mac-x11-check: mac-selected-desktop check-display-bus
 .PHONY: arm-gnome-check mac-gnome-check arm-gtk-runtime mac-gtk-runtime
 arm-gnome-check mac-gnome-check: SELECTED_COMMANDS = --installed-apps nautilus gnome-text-editor sqlite3
 arm-gnome-check mac-gnome-check: GTK_TEST = tests/gnome_session.py
-mac-file-manager-check: build/test-file-promise
+mac-file-manager-check: build/test-file-promise build/test-file-drop
 arm-file-manager-check mac-file-manager-check: SELECTED_COMMANDS = --installed-apps pcmanfm l3afpad
 arm-file-manager-check mac-file-manager-check: GTK_TEST = tests/file_manager.py
 arm-gtk-check mac-gtk-check: GTK_TEST = tests/gtk_editor.py

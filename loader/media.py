@@ -573,7 +573,8 @@ def run_desktop(root, args, cwd, report):
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user),
                              extra=args.extra, network=args.network, discover=args.installed_apps,
-                             timing=args.timing, x11=args.x11_app, audio=args.audio, drag_out=args.drag_out) as state:
+                             timing=args.timing, x11=args.x11_app, audio=args.audio, drag_out=args.drag_out,
+                             drag_in=args.drag_in) as state:
         run_window(state)
 
 
@@ -732,6 +733,7 @@ def main():
                         help="With --pond, measure frame timing locally and print the results on close")
     parser.add_argument("--clipboard", action="store_true", help="Transfer plain text with Command+Shift+V or C")
     parser.add_argument("--audio", action="store_true", help="Allow supported Linux programs to play stereo audio")
+    parser.add_argument("--drag-in", action="store_true", help="Copy one Finder file into the writable Linux home")
     parser.add_argument("--drag-out", action="store_true", help="Drag one file from the Linux home to Finder")
     parser.add_argument("--network", action="store_true",
                         help="With --pond, allow Linux commands and apps to make outgoing TCP connections "
@@ -767,6 +769,8 @@ def main():
         parser.error("--network requires --pond")
     if args.audio and not args.pond:
         parser.error("--audio requires --pond")
+    if args.drag_in and not (args.pond and args.read_write):
+        parser.error("--drag-in requires --pond --read-write")
     if args.drag_out and not args.pond:
         parser.error("--drag-out requires --pond")
     if args.timing and not args.pond:
