@@ -49,13 +49,16 @@ def requirements():
 
 
 def compare(root_fd):
-    profiles = requirements()
+    return compare_profiles(requirements(), lambda path, targets: measure(root_fd, path, targets))
+
+
+def compare_profiles(profiles, lookup):
     results = {name: {"Missing": [], "Different": [], "Could not verify": []} for name in profiles}
     paths = sorted(profiles["arch"])
     for path in paths:
         targets = {spec[path][1] for spec in profiles.values()} - {None}
         try:
-            observed = measure(root_fd, path, targets)
+            observed = lookup(path, targets)
         except ValueError:
             for failures in results.values():
                 failures["Could not verify"].append(path)

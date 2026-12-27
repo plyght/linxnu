@@ -158,7 +158,21 @@ def check_setup_kit():
     print("PASS rejected redirected, non-regular and wrong-digest setup kits before staging")
 
 
+def check_graphics_profiles():
+    from desktop_inputs import graphics
+
+    for index, (name, spec) in enumerate(graphics().items(), 1):
+        records = b"".join(bytes([index if target else 0]) + bytes.fromhex(checksum)
+                           for _, (checksum, target) in sorted(spec.items()))
+        peer, client = socket.socketpair()
+        with peer, client:
+            peer.sendall(len(records).to_bytes(8, "little") + records)
+            require(check_desktop_programs(Files(client)) == name, f"Wrong profile for {name} graphics inputs")
+    print("PASS identified all three pinned desktop profiles from their graphics fingerprints")
+
+
 def offline():
+    check_graphics_profiles()
     check_handoff()
     check_library_cache()
     check_setup_kit()
@@ -298,6 +312,36 @@ def installed_launchers(command):
     print("PASS selected an installed Wayland app and terminal editor alongside required commands read-only")
 
 
+def check_graphics_aliases(command, path):
+    from pond import library_member
+
+    library = Path("/usr/lib/libQt6QuickShapes.so.6")
+    target = library_member(library)
+    resource = "/usr/lib/qt6/qml/QtQuick/Shapes/qmldir"
+
+    def update(*edits):
+        subprocess.run(["debugfs", "-w", "-f", "-", path.name], input=("\n".join(edits) + "\n").encode(),
+                       cwd=path.parent, capture_output=True, check=True, timeout=30)
+        return digest(path)
+
+    before = update(f"link {library} {target}", f"unlink {library}", f"symlink {library} {target.name}")
+    with root_image(path) as image, mounted(command, image) as files:
+        require(check_desktop_programs(files) == PROFILE, "Setup rejected the signed Qt library alias")
+    require(files.released and digest(path) == before, "Graphics check changed the mounted root")
+    before = update(f"link {target} {target}.other", f"unlink {library}", f"symlink {library} {target.name}.other",
+                    f"unlink {resource}")
+    with root_image(path) as image:
+        try:
+            installation(mounted(command, image), 1, ())
+        except DesktopMismatch as error:
+            require(str(library) in str(error) and resource in str(error) and ".other" not in str(error),
+                    "Setup did not identify the unmatched library and missing Qt data")
+        else:
+            raise AssertionError("Setup accepted a different library link and missing graphics data")
+    require(digest(path) == before, "Setup changed the rejected root")
+    print("PASS accepted a versioned Qt library, refused a different link to the same bytes and a missing QML index")
+
+
 def images(command):
     require(command, "Missing inspection command")
     installed_launchers(command)
@@ -307,7 +351,8 @@ def images(command):
             before = digest(path)
             with mounted(command, image) as files:
                 check_summary(files)
-                check_desktop_programs(files, PROFILE)
+                if os.environ.get("POND_SOURCE"):
+                    require(check_desktop_programs(files) == PROFILE, "Wrong graphical file profile")
             if PROFILE != "aurora-262":
                 try:
                     prepare_libraries(mounted(command, image))
@@ -320,9 +365,18 @@ def images(command):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "mismatch.img"
         shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)
+        if os.environ.get("POND_SOURCE"):
+            check_graphics_aliases(command, path)
+            shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)
         change(path, "lib/libinput.so.10")
         with root_image(path) as image, mounted(command, image) as files:
             require(matching_profile(files) is None, "Suggested a build for a changed input library")
+            try:
+                check_desktop_programs(files)
+            except DesktopMismatch as error:
+                require("/usr/lib/libinput.so.10" in str(error), "Missing incompatible library path")
+            else:
+                raise AssertionError("Setup accepted changed libinput")
         print("PASS changed libinput matched no desktop profile")
         for name in ("niri", "quickshell"):
             shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)

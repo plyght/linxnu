@@ -217,14 +217,16 @@ control characters, multiline text and lines over 4,095 UTF-16 units.
 Neither Mac shortcut sends Return. Only transfer text you want to share.
 
 Setup gets the verified build inputs and builds a reader before asking
-for the partition. It checks the available commands and six libraries to
-select the profile. Before compiling the desktop it checks both installed
-Niri and Quickshell executables against that profile and names any that
-differ. On Aurora 262 it also checks the installed libsystemd
-and libudev files against their pinned hashes and links. After releasing
-the partition it caches those libraries and the prepared command code on
-the Mac, compiles the desktop and checks Metal. It then reopens the same
-partition read-only to verify the installed files and the user's home.
+for the partition. Before compiling the desktop, the reader checks 184
+installed graphics files against all three profiles. These include Niri,
+Quickshell, their libraries, Qt plugins and keyboard data. The check returns
+file fingerprints and status codes for fixed package paths. Setup lists
+missing, different or unreadable paths from the closest profile. It
+prepares Bash separately from the installation. On Aurora 262 it also
+checks libsystemd and libudev against their pinned hashes and links.
+After releasing the partition it caches those libraries and the prepared
+command code on the Mac, compiles the desktop and checks Metal. It then
+reopens the partition read-only to verify the files and the user's home.
 macOS may request authorization for both reads. Setup stops on a mismatch
 in any required program. It never installs packages on Linux.
 

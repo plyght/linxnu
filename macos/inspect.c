@@ -6,10 +6,10 @@
 #include <time.h>
 
 enum {
-    OPENAT = 56, CLOSE = 57, DENTS = 61, PREAD = 67, STATX = 291, OPENAT2 = 437, CWD = -100,
+    OPENAT = 56, CLOSE = 57, DENTS = 61, PREAD = 67, READLINKAT = 78, FSTAT = 80, STATX = 291, OPENAT2 = 437, CWD = -100,
     DIRECTORY = 0200000, NONBLOCK = 04000, NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, IN_ROOT = 16,
     EMPTY_PATH = 0x1000, BASIC = 0x7ff, MAX_FILE = 32 << 20, MAX_TOTAL = 512 << 20,
-    PATH_ONLY = 010000000, MAX_DESKTOP = 16384, MAX_ENTRIES = 512, MAX_STEM = 63
+    PATH_ONLY = 010000000, NOFOLLOW = 0400000, MAX_DESKTOP = 16384, MAX_ENTRIES = 512, MAX_STEM = 63
 };
 
 static unsigned long long now(void) {
@@ -81,6 +81,79 @@ static long child(syscall_fn invoke, long dir, const char *name, long flags) {
     long args[6] = {dir, (long)name, (long)how, sizeof how};
     long fd = invoke(OPENAT2, args);
     return fd == -40 || fd == -18 || fd == -20 ? -13 : fd;
+}
+
+enum { GRAPHICS_FILES = 184, GRAPHICS_PROFILES = 3, MISSING = 4, UNVERIFIED = 5 };
+extern const char *const lx_graphics[GRAPHICS_FILES][1 + GRAPHICS_PROFILES];
+extern void digest(const unsigned char *, size_t, unsigned char *) __asm__("_linxnu_root_digest");
+
+static long graphics_path(syscall_fn invoke, long root, const char *const *row, uint8_t *status) {
+    long fd = child(invoke, root, row[0], PATH_ONLY);
+    if (fd != -13) return fd;
+    static const char xkb[] = "/usr/share/X11/xkb";
+    int keyboard = !strncmp(row[0], xkb, sizeof xkb - 1) && row[0][sizeof xkb - 1] == '/';
+    const char *link = keyboard ? xkb : row[0];
+    fd = child(invoke, root, link, PATH_ONLY | NOFOLLOW);
+    if (fd < 0) return fd;
+    char name[96];
+    long args[6] = {fd, (long)"", (long)name, sizeof name}, close_args[6] = {fd};
+    long length = invoke(READLINKAT, args);
+    if (invoke(CLOSE, close_args)) return -1;
+    if (length <= 0 || length >= (long)sizeof name) return -13;
+    name[length] = 0;
+    for (unsigned i = 1; i <= GRAPHICS_PROFILES; ++i) {
+        if (!row[i]) continue;
+        const char *expected = keyboard ? "/usr/share/xkeyboard-config-2" : strrchr(row[i], '/') + 1;
+        if (!strcmp(name, expected)) {
+            *status = (uint8_t)i;
+            return child(invoke, root, row[i], PATH_ONLY);
+        }
+    }
+    return -13;
+}
+
+static int graphics_file(syscall_fn invoke, long root, const char *const *row, uint8_t *data,
+                         uint8_t *result, uint64_t *remaining) {
+    long fd = graphics_path(invoke, root, row, result);
+    if (fd < 0) {
+        *result = fd == -2 ? MISSING : UNVERIFIED;
+        return fd == -1 ? -1 : 0;
+    }
+    uint64_t info[16] = {0}, current[16] = {0};
+    long query[6] = {fd, (long)info}, close_args[6] = {fd};
+    int failed = invoke(FSTAT, query) != 0;
+    if (invoke(CLOSE, close_args) || failed) return -1;
+    uint64_t size = info[6];
+    if ((info[2] & 0176000) != 0100000 || !size || size > MAX_FILE || size > *remaining) {
+        *result = UNVERIFIED;
+        return 0;
+    }
+    fd = child(invoke, root, row[*result], NONBLOCK);
+    if (fd < 0) return -1;
+    query[0] = close_args[0] = fd;
+    query[1] = (long)current;
+    long read_args[6] = {fd, (long)data, (long)size};
+    failed = invoke(FSTAT, query) || info[0] != current[0] || info[1] != current[1] ||
+             info[2] != current[2] || size != current[6] || invoke(PREAD, read_args) != (long)size;
+    if (invoke(CLOSE, close_args) || failed) return -1;
+    *remaining -= size;
+    digest(data, size, result + 1);
+    return 0;
+}
+
+static int graphics(syscall_fn invoke, long root, uint64_t *available) {
+    uint8_t result[GRAPHICS_FILES][33] = {{0}};
+    uint8_t *data = malloc(MAX_FILE);
+    if (!data) return -1;
+    size_t i = 0;
+    for (; i < GRAPHICS_FILES; ++i) {
+        if (graphics_file(invoke, root, lx_graphics[i], data, result[i], available)) break;
+    }
+    free(data);
+    int64_t length = sizeof result;
+    if (i != GRAPHICS_FILES || fwrite(&length, 1, sizeof length, stdout) != sizeof length ||
+        fwrite(result, 1, sizeof result, stdout) != sizeof result) return -1;
+    return fflush(stdout);
 }
 
 static int desktop_stat(syscall_fn invoke, long fd, uint64_t *inode) {
@@ -207,7 +280,7 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
     long root = invoke(OPENAT, dir);
     if (root < 0) return -1;
     int result = -1;
-    int scanned = 0, listed = 0;
+    int scanned = 0, listed = 0, checked = 0;
     uint64_t available = MAX_TOTAL;
     for (size_t i = 0; i < 4096; ++i) {
         char path[256];
@@ -220,6 +293,11 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
         if (length >= sizeof path || fread(path, 1, length, stdin) != length ||
             memchr(path, 0, length)) break;
         path[length] = 0;
+        if (!strcmp(path, "/usr/share/linxnu-graphics")) {
+            if (checked || graphics(invoke, root, &available)) break;
+            checked = 1;
+            continue;
+        }
         if (!strcmp(path, "/usr/share/applications")) {
             if (listed) break;
             listed = 1;

@@ -200,7 +200,10 @@ DURABILITY_LKL ?= $(CURDIR)/vendor/linux-durability
 MAC_CC = xcrun clang -arch arm64 -mmacosx-version-min=14 -O2 -Wall -Wextra -Werror
 MAC_SH = macos/shell.c macos/address.c macos/ash_entry.S
 MAC_VOLUME = macos/storage.c core/partition.c lab/btrfs.c
-INSPECT = -DLINXNU_ROOT macos/inspect.c $(MAC_VOLUME)
+build/desktop-inputs.c: $(wildcard loader/*.py loader/*.json) | build
+	python3 -ISB loader/desktop_inputs.py > $@
+arm-inspect mac-inspect mac-media-inspect mac-media-fixture-inspect mac-direct mac-check: build/desktop-inputs.c
+INSPECT = -DLINXNU_ROOT macos/inspect.c build/desktop-inputs.c $(MAC_VOLUME)
 .PHONY: arm-inspect mac-inspect
 arm-inspect: build/ref-root.o
 	$(ARM_CC) $(INSPECT) build/ref-root.o -o build/ref-inspect
