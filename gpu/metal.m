@@ -18,6 +18,7 @@
 #include <unistd.h>
 #endif
 #ifdef LINXNU_WINIT
+#include <dispatch/dispatch.h>
 #include "../macos/events.h"
 #endif
 #include "bind.h"
@@ -419,6 +420,11 @@ static EGLSync import_fence(EGLDisplay display, id<MTLCommandBuffer> command) {
     [command addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.status != MTLCommandBufferStatusCompleted && event.signaledValue < value)
             event.signaledValue = value;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            @autoreleasepool {
+                desktop_wayland_progress();
+            }
+        });
     }];
     return fence;
 }
@@ -439,7 +445,7 @@ static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommand
         return finish_immediate(command) && !lx_metal_required();
     }
     void *task = (__bridge_retained void *)command;
-    if (!desktop_wayland_defer(peer,task,import_ready,finish_import))
+    if (!desktop_wayland_defer_replies(peer,task,import_ready,finish_import))
         return finish_immediate((__bridge_transfer id<MTLCommandBuffer>)task) && !lx_metal_required();
     ++deferred;
     return 1;

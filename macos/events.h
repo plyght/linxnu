@@ -85,6 +85,8 @@ struct desktop_pixels {
     int first;
 };
 int desktop_wayland_defer(unsigned long, void *, int (*)(void *), int (*)(void *));
+int desktop_wayland_defer_replies(unsigned long, void *, int (*)(void *), int (*)(void *));
+int desktop_wayland_progress(void);
 int desktop_wayland_reap(void);
 int desktop_wayland_complete(unsigned long);
 int desktop_wayland_frame(const void *);

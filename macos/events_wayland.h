@@ -80,36 +80,84 @@ struct upload_map {
 static struct upload_map uploads[MAX_MAPS];
 static pthread_mutex_t delivery_lock = PTHREAD_MUTEX_INITIALIZER;
 enum { MAX_DELIVERIES = 8 };
+enum delivery_action { DRAIN, PRESENT, SIGNALED };
+struct held_reply {
+    int fd;
+    size_t length;
+    unsigned char bytes[4096];
+};
 struct delivery {
     word peer;
     void *task;
     int (*ready)(void *);
     int (*finish)(void *);
+    int buffer;
+    struct held_reply *reply;
 };
 static struct {
     struct delivery items[MAX_DELIVERIES];
     unsigned count, peak, pressure, retired, pending;
+    unsigned buffered, sent, callbacks, disconnected;
 } delivery;
 
-static int finish_deliveries(word peer, int wait) {
+static void send_held(struct held_reply *reply, int ok) {
+    if (!reply) return;
+    size_t offset = 0;
+    unsigned retries = 0;
+    while (ok && offset < reply->length) {
+        ssize_t n = send(reply->fd, reply->bytes + offset, reply->length - offset, MSG_DONTWAIT | send_flags());
+        if (n < 0 && retries++ < 4) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                struct pollfd socket = {reply->fd, POLLOUT, 0};
+                if (poll(&socket, 1, 0) == 1 && socket.revents == POLLOUT) continue;
+            }
+        }
+        if (n <= 0) {
+            ++delivery.disconnected;
+            ok = 0;
+            break;
+        }
+        offset += (size_t)n;
+    }
+    if (offset == reply->length) ++delivery.sent;
+    if (!ok) shutdown(reply->fd, SHUT_RDWR);
+    close(reply->fd);
+    free(reply);
+}
+
+static int finish_deliveries(word peer, enum delivery_action action) {
     int ok = 1;
     unsigned keep = 0;
     for (unsigned i = 0; i < delivery.count; ++i) {
         struct delivery item = delivery.items[i];
         int selected = !peer || peer == item.peer;
-        if (!wait && item.task) {
-            for (unsigned j = 0; j < keep; ++j)
-                if (delivery.items[j].peer == item.peer) selected = 0;
+        int failed = 0;
+        for (unsigned j = 0; j < keep; ++j) {
+            if (delivery.items[j].peer != item.peer) continue;
+            if (!delivery.items[j].task) failed = 1;
+            if (action != DRAIN) selected = 0;
+        }
+        if (failed && item.reply) {
+            send_held(item.reply, 0);
+            item.reply = NULL;
+        }
+        if (action == SIGNALED && !item.buffer) selected = 0;
+        if (action != DRAIN && item.task) {
             if (!selected || !item.ready(item.task)) {
-                ++delivery.pending;
+                if (action == PRESENT) ++delivery.pending;
                 selected = 0;
             }
         }
         if (selected) {
-            if (item.task && item.finish(item.task)) {
-                if (!wait) ++delivery.retired;
+            int success = item.task && item.finish(item.task);
+            send_held(item.reply, success);
+            if (success) {
+                if (action == PRESENT) ++delivery.retired;
+                if (action == SIGNALED) ++delivery.callbacks;
                 continue;
             }
+            item.reply = NULL;
             item.task = NULL;
             ok = 0;
         }
@@ -119,7 +167,7 @@ static int finish_deliveries(word peer, int wait) {
     return ok;
 }
 
-int desktop_wayland_defer(word peer, void *task, int (*ready)(void *), int (*finish)(void *)) {
+static int defer_delivery(word peer, void *task, int (*ready)(void *), int (*finish)(void *), int buffer) {
     if (!peer || !task || !ready || !finish) return 0;
     pthread_mutex_lock(&delivery_lock);
     int ok = 1;
@@ -127,26 +175,108 @@ int desktop_wayland_defer(word peer, void *task, int (*ready)(void *), int (*fin
         if (!delivery.items[i].task || delivery.items[i].task == task) ok = 0;
     if (ok && delivery.count == MAX_DELIVERIES) {
         ++delivery.pressure;
-        ok = finish_deliveries(delivery.items[0].peer, 1);
+        ok = finish_deliveries(delivery.items[0].peer, DRAIN);
     }
     if (ok) {
-        delivery.items[delivery.count++] = (struct delivery){peer, task, ready, finish};
+        delivery.items[delivery.count++] = (struct delivery){peer, task, ready, finish, buffer, NULL};
         if (delivery.count > delivery.peak) delivery.peak = delivery.count;
     }
     pthread_mutex_unlock(&delivery_lock);
     return ok;
 }
 
+int desktop_wayland_defer(word peer, void *task, int (*ready)(void *), int (*finish)(void *)) {
+    return defer_delivery(peer, task, ready, finish, 0);
+}
+
+int desktop_wayland_defer_replies(word peer, void *task, int (*ready)(void *), int (*finish)(void *)) {
+    return defer_delivery(peer, task, ready, finish, 1);
+}
+
+static size_t hold_reply(struct delivery *item, int fd, const struct iovec *vec, size_t count) {
+    struct held_reply *reply = item->reply;
+    size_t size = 0, available = sizeof reply->bytes - (reply ? reply->length : 0);
+    for (size_t i = 0; i < count; ++i) {
+        if (vec[i].iov_len > available - size) return 0;
+        size += vec[i].iov_len;
+    }
+    if (!size) return 0;
+    if (!reply) {
+        struct pollfd socket = {fd, POLLOUT, 0};
+        if (poll(&socket, 1, 0) != 1 || socket.revents != POLLOUT) return 0;
+        int capacity;
+        socklen_t length = sizeof capacity;
+        if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &capacity, &length) ||
+            length != sizeof capacity || capacity < (int)sizeof reply->bytes) return 0;
+#ifdef SO_NWRITE
+        int pending;
+        length = sizeof pending;
+        if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, &pending, &length) || length != sizeof pending || pending)
+            return 0;
+#elif defined(TIOCOUTQ)
+        int pending;
+        if (ioctl(fd, TIOCOUTQ, &pending) || pending) return 0;
+#endif
+        int pin = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (pin < 0) return 0;
+        reply = malloc(sizeof *reply);
+        if (!reply) {
+            close(pin);
+            return 0;
+        }
+        reply->fd = pin;
+        reply->length = 0;
+        item->reply = reply;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!vec[i].iov_len) continue;
+        memcpy(reply->bytes + reply->length, vec[i].iov_base, vec[i].iov_len);
+        reply->length += vec[i].iov_len;
+    }
+    ++delivery.buffered;
+    return size;
+}
+
+static long wayland_reply(word peer, int fd, const struct iovec *vec, size_t count) {
+    pthread_mutex_lock(&delivery_lock);
+    struct delivery *last = NULL, *batch = NULL;
+    int eligible = 1;
+    for (unsigned i = 0; i < delivery.count; ++i) {
+        if (delivery.items[i].peer != peer) continue;
+        last = &delivery.items[i];
+        if (last->reply) batch = last;
+        if (!last->buffer || !last->task) eligible = 0;
+    }
+    long held = 0;
+    if (last && eligible && !last->ready(last->task)) {
+        held = (long)hold_reply(batch ? batch : last, fd, vec, count);
+        if (held && batch && batch != last) {
+            last->reply = batch->reply;
+            batch->reply = NULL;
+        }
+    }
+    if (last && !held && !finish_deliveries(peer, DRAIN)) held = -5;
+    pthread_mutex_unlock(&delivery_lock);
+    return held;
+}
+
+int desktop_wayland_progress(void) {
+    pthread_mutex_lock(&delivery_lock);
+    int ok = finish_deliveries(0, SIGNALED);
+    pthread_mutex_unlock(&delivery_lock);
+    return ok;
+}
+
 int desktop_wayland_reap(void) {
     pthread_mutex_lock(&delivery_lock);
-    int ok = finish_deliveries(0, 0);
+    int ok = finish_deliveries(0, PRESENT);
     pthread_mutex_unlock(&delivery_lock);
     return ok;
 }
 
 int desktop_wayland_complete(word peer) {
     pthread_mutex_lock(&delivery_lock);
-    int ok = finish_deliveries(peer, 1);
+    int ok = finish_deliveries(peer, DRAIN);
     pthread_mutex_unlock(&delivery_lock);
     return ok;
 }
@@ -172,10 +302,13 @@ static void display_reset(void) {
 #endif
 #ifdef LINXNU_WINIT
     pthread_mutex_lock(&delivery_lock);
-    finish_deliveries(0, 1);
+    finish_deliveries(0, DRAIN);
     if (delivery.peak)
         fprintf(stderr, "Wayland import queue %u peak pending, %u capacity drains, %u ready at present, %u pending at present\n",
                 delivery.peak, delivery.pressure, delivery.retired, delivery.pending);
+    if (delivery.peak)
+        fprintf(stderr, "Wayland replies %u buffered, %u batches sent, %u imports retired by callback, %u closed peers\n",
+                delivery.buffered, delivery.sent, delivery.callbacks, delivery.disconnected);
     memset(&delivery, 0, sizeof delivery);
     pthread_mutex_unlock(&delivery_lock);
     pthread_mutex_lock(&ticket_lock);
@@ -1048,7 +1181,10 @@ static int prepare_keymap(struct object *target) {
 
 static long transmit(struct object *o, struct msghdr *msg, const struct rights *rights) {
 #ifdef LINXNU_WINIT
-    if (o->client && !desktop_wayland_complete(o->client)) return -5;
+    if (o->client && !rights->count) {
+        long held = wayland_reply(o->client, o->handle, msg->msg_iov, msg->msg_iovlen);
+        if (held) return held;
+    } else if (o->client && !desktop_wayland_complete(o->client)) return -5;
 #endif
     union control_buffer control = {0};
     int count = rights->count;

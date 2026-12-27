@@ -135,6 +135,9 @@ static void peer_closed(word);
 static void backing_closed(struct object *);
 static long backing_control(struct object *, const word *);
 static long backing_io(struct object *, struct request *, int);
+#ifdef LINXNU_WINIT
+static long wayland_reply(word, int, const struct iovec *, size_t);
+#endif
 
 static long failure(int error) {
     switch (error) {
@@ -1339,7 +1342,10 @@ static long stream_io(struct object *o, struct request *req, int receive) {
     if (o->resolver && !receive) return name_query(o, req);
 #endif
 #ifdef LINXNU_WINIT
-    if (!receive && o->client && !desktop_wayland_complete(o->client)) return -5;
+    if (!receive && o->client) {
+        long held = wayland_reply(o->client, o->handle, req->vec, req->count);
+        if (held) return held;
+    }
 #endif
     struct msghdr msg = {.msg_iov = req->vec, .msg_iovlen = req->count};
     ssize_t rc;

@@ -19,6 +19,8 @@ static struct {
     struct iovec vec;
     char indicator;
     union packet control;
+    unsigned char reply[4096];
+    struct iovec parts[2];
 } io;
 
 static int valid(word ptr, word length, int write) {
@@ -61,6 +63,15 @@ static int deliver(int peer, int receiver, int fd) {
     return fd;
 }
 
+static int receive_fd(int peer) {
+    assert(recvmsg(peer, &io.msg, MSG_DONTWAIT) == 1 && !io.msg.msg_flags);
+    struct cmsghdr *c = CMSG_FIRSTHDR(&io.msg);
+    assert(c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(int)));
+    int forwarded;
+    memcpy(&forwarded, CMSG_DATA(c), sizeof forwarded);
+    return forwarded;
+}
+
 static void selection(int first, int receiver, int second, int other) {
     int ends[2];
     assert(!pipe(ends));
@@ -75,11 +86,7 @@ static void selection(int first, int receiver, int second, int other) {
     char value;
     assert(read(ends[0], &value, 1) == 1 && value == 'P');
     assert(CALL(211, other, (word)&io.msg, MSG_DONTWAIT) == 1);
-    assert(recvmsg(second, &io.msg, MSG_DONTWAIT) == 1 && !io.msg.msg_flags);
-    struct cmsghdr *c = CMSG_FIRSTHDR(&io.msg);
-    assert(c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(int)));
-    int forwarded;
-    memcpy(&forwarded, CMSG_DATA(c), sizeof forwarded);
+    int forwarded = receive_fd(second);
     assert(write(forwarded, "T", 1) == 1 && !close(forwarded));
     assert(read(ends[0], &value, 1) == 1 && value == 'T');
     assert(!close(ends[0]));
@@ -104,13 +111,18 @@ static int read_ready(void *context) {
     return context != busy;
 }
 
+static int finish_read(void *context) {
+    struct pending *task = context;
+    ++task->checks;
+    task->order = ++completed;
+    return task->bytes[0] == task->value && task->bytes[BYTES - 1] == task->value;
+}
+
 static int read_finished(void *context) {
     struct pending *task = context;
     char byte;
     assert(recv(task->reader, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
-    ++task->checks;
-    task->order = ++completed;
-    return task->bytes[0] == task->value && task->bytes[BYTES - 1] == task->value;
+    return finish_read(context);
 }
 
 static void queued(struct desktop_pixels left, struct desktop_pixels right,
@@ -159,6 +171,112 @@ static void queued(struct desktop_pixels left, struct desktop_pixels right,
     puts("PASS concurrent Wayland imports, ordered peer releases and bounded queue drains");
 }
 
+static void buffered(struct desktop_pixels left, struct desktop_pixels right,
+                     int peer, int receiver, int second, int other) {
+    struct pending a = {left.alias, peer, 0, 43, 0};
+    struct pending b = {right.alias, second, 0, 27, 0};
+    unsigned char received[sizeof io.reply];
+    busy = &a;
+    assert(desktop_wayland_defer_replies(left.peer, &a, read_ready, read_finished));
+    io.indicator = 'a';
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1);
+    io.indicator = 'b';
+    assert(CALL(211, receiver, (word)&io.msg, MSG_DONTWAIT) == 1);
+    io.indicator = 'c';
+    busy = &b;
+    assert(desktop_wayland_defer_replies(right.peer, &b, read_ready, read_finished));
+    assert(CALL(64, other, (word)&io.indicator, 1) == 1);
+    assert(!a.checks && !b.checks);
+    assert(recv(second, received, sizeof received, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    busy = &a;
+    assert(desktop_wayland_progress() && b.checks == 1 && !a.checks);
+    assert(recv(second, received, sizeof received, MSG_DONTWAIT) == 1 && received[0] == 'c');
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    busy = NULL;
+    assert(desktop_wayland_progress() && a.checks == 1 && b.order < a.order);
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == 2 && !memcmp(received, "ab", 2));
+    assert(desktop_wayland_progress() && a.checks == 1 && b.checks == 1);
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+    busy = &a;
+    assert(desktop_wayland_defer_replies(left.peer, &a, read_ready, read_finished));
+    memset(io.reply, 'x', sizeof io.reply);
+    io.reply[0] = 'y';
+    io.parts[0] = (struct iovec){io.reply + 1, sizeof io.reply - 1};
+    io.parts[1] = (struct iovec){io.reply, 1};
+    io.msg = (struct msghdr){.msg_iov = io.parts, .msg_iovlen = 2};
+    assert(CALL(211, receiver, (word)&io.msg, MSG_DONTWAIT) == sizeof io.reply && a.checks == 1);
+    memset(io.reply, 0, sizeof io.reply);
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    assert(desktop_wayland_complete(left.peer) && a.checks == 2);
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == sizeof received);
+    memset(io.reply, 'x', sizeof io.reply);
+    io.reply[sizeof io.reply - 1] = 'y';
+    assert(!memcmp(received, io.reply, sizeof received));
+    busy = NULL;
+    assert(desktop_wayland_defer(left.peer, &a, read_ready, read_finished));
+    assert(desktop_wayland_progress() && a.checks == 2);
+    assert(desktop_wayland_complete(left.peer) && a.checks == 3);
+
+    struct pending c = a;
+    busy = &a;
+    assert(desktop_wayland_defer_replies(left.peer, &a, read_ready, read_finished));
+    io.indicator = 'd';
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1);
+    busy = &c;
+    assert(desktop_wayland_defer_replies(left.peer, &c, read_ready, read_finished));
+    io.indicator = 'e';
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1);
+    assert(desktop_wayland_progress() && a.checks == 4 && c.checks == 3);
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    busy = NULL;
+    assert(desktop_wayland_progress() && c.checks == 4 && a.order < c.order);
+    assert(recv(peer, received, sizeof received, MSG_DONTWAIT) == 2 && !memcmp(received, "de", 2));
+
+    int ends[2];
+    assert(!pipe(ends) && !fcntl(ends[1], F_SETFL, O_NONBLOCK));
+    int writer = deliver(peer, receiver, ends[1]);
+    assert(writer >= 0 && !close(ends[1]));
+    busy = &a;
+    assert(desktop_wayland_defer_replies(left.peer, &a, read_ready, read_finished));
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1 && a.checks == 4);
+    assert(CALL(211, receiver, (word)&io.msg, MSG_DONTWAIT) == 1 && a.checks == 5);
+    assert(recv(peer, received, 1, MSG_DONTWAIT) == 1 && received[0] == 'P');
+    int forwarded = receive_fd(peer);
+    assert(!close(forwarded) && !CALL(57, writer) && !close(ends[0]));
+    busy = NULL;
+    io.indicator = 'r';
+    io.msg = (struct msghdr){.msg_iov = &io.vec, .msg_iovlen = 1};
+    puts("PASS Wayland replies preserve copied bytes and peer order until import completion");
+}
+
+static void backpressure(struct desktop_pixels frame, int peer, int receiver) {
+    struct pending task = {frame.alias, peer, 0, 43, 0};
+    io.parts[0] = (struct iovec){io.reply, sizeof io.reply};
+    io.msg = (struct msghdr){.msg_iov = io.parts, .msg_iovlen = 1};
+    size_t sent = 0;
+    for (;;) {
+        long n = CALL(211, receiver, (word)&io.msg, MSG_DONTWAIT);
+        if (n == -11) break;
+        assert(n > 0 && sent < 16 << 20);
+        sent += (size_t)n;
+    }
+    assert(sent);
+    busy = &task;
+    assert(desktop_wayland_defer_replies(frame.peer, &task, read_ready, finish_read));
+    assert(CALL(211, receiver, (word)&io.msg, MSG_DONTWAIT) == -11 && task.checks == 1);
+    while (sent) {
+        ssize_t n = recv(peer, io.reply, sizeof io.reply, MSG_DONTWAIT);
+        assert(n > 0 && (size_t)n <= sent);
+        sent -= (size_t)n;
+    }
+    io.msg = (struct msghdr){.msg_iov = &io.vec, .msg_iovlen = 1};
+    busy = NULL;
+    assert(desktop_wayland_progress() && desktop_wayland_complete(0));
+    assert(recv(peer, io.reply, sizeof io.reply, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    puts("PASS full Wayland socket applies backpressure without accepting a deferred reply");
+}
+
 static struct desktop_pixels registered_frame(int peer, int receiver) {
     int frame = desktop_wayland_frame_pool(peer, SPAN);
     assert(frame >= 0);
@@ -179,6 +297,8 @@ static void ordered(struct desktop_pixels view, int peer, int receiver, int seco
     io.vec = (struct iovec){&io.indicator, 1};
     io.msg = (struct msghdr){.msg_iov = &io.vec, .msg_iovlen = 1};
     queued(view, right, peer, receiver, second, other);
+    buffered(view, right, peer, receiver, second, other);
+    backpressure(view, peer, receiver);
     assert(!desktop_wayland_defer(0, &task, read_ready, read_finished));
     assert(desktop_wayland_defer(view.peer, &task, read_ready, read_finished));
     assert(!desktop_wayland_defer(view.peer, &task, read_ready, read_finished));
@@ -231,6 +351,31 @@ static void shutdown_pending(void) {
     assert(!munmap(frame.alias, frame.span) && !close(peer));
     assert(desktop_wayland_complete(0));
     puts("PASS Wayland shutdown completed remaining frame reads before disconnect");
+}
+
+static void interrupted_reply(int failed) {
+    int server = start();
+    int peer = desktop_listener_connect(DESKTOP_WAYLAND, 0);
+    int receiver = CALL(202, server);
+    assert(peer >= 0 && receiver >= 0);
+    struct desktop_pixels frame = registered_frame(peer, receiver);
+    struct pending a = {frame.alias, peer, 0, 28, 0}, b = {frame.alias, peer, 0, 27, 0};
+    if (failed) assert(desktop_wayland_defer_replies(frame.peer, &a, read_ready, read_finished));
+    busy = &b;
+    assert(desktop_wayland_defer_replies(frame.peer, &b, read_ready, finish_read));
+    assert(CALL(64, receiver, (word)&io.indicator, 1) == 1 && !a.checks && !b.checks);
+    if (failed) {
+        assert(!desktop_wayland_progress() && a.checks == 1 && !b.checks);
+        assert(!recv(peer, io.reply, sizeof io.reply, MSG_DONTWAIT));
+    }
+    desktop_wayland_disconnect(peer);
+    busy = NULL;
+    assert(desktop_wayland_progress() == !failed);
+    assert(desktop_wayland_complete(0) == !failed && b.checks == 1 && a.checks == failed);
+    desktop_events_reset();
+    assert(desktop_wayland_complete(0) && !munmap(frame.alias, frame.span));
+    puts(failed ? "PASS failed import canceled a later buffered reply" :
+                  "PASS disconnected Wayland peer released its deferred reply");
 }
 
 int main(void) {
@@ -290,5 +435,7 @@ int main(void) {
     assert(desktop_wayland_complete(0));
     puts("PASS Wayland frame ticket, mapping extent, lifetime and peer release ordering");
     shutdown_pending();
+    interrupted_reply(0);
+    interrupted_reply(1);
 }
 #endif
