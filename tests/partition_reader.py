@@ -26,8 +26,9 @@ from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
 from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, mounted, reader
-from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, inspection_report,
-                   library_target, prepare_libraries, report_lines, unprivileged)
+from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, check_desktop_programs,
+                   desktop_root, inspection_report, installation, library_target, prepare_libraries, report_lines,
+                   unprivileged)
 
 VOLUMES = ("ext4", "btrfs-16")
 FIXTURE = BUILD / "fixture-inspect"
@@ -215,6 +216,7 @@ def images(command):
             before = digest(path)
             with mounted(command, image) as files:
                 check_summary(files)
+                check_desktop_programs(files, PROFILE)
             if PROFILE != "aurora-262":
                 try:
                     prepare_libraries(mounted(command, image))
@@ -231,6 +233,20 @@ def images(command):
         with root_image(path) as image, mounted(command, image) as files:
             require(matching_profile(files) is None, "Suggested a build for a changed input library")
         print("PASS changed libinput matched no desktop profile")
+        for name in ("niri", "quickshell"):
+            shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)
+            change(path, "bin/" + name)
+            before = digest(path)
+            with root_image(path) as image:
+                try:
+                    installation(mounted(command, image), 1, ())
+                except DesktopMismatch as error:
+                    require(f"/usr/bin/{name}" in str(error) and PROFILE in str(error),
+                            "Setup did not identify the incompatible desktop program and build")
+                else:
+                    raise AssertionError(f"Setup accepted a changed {name} binary")
+            require(digest(path) == before, "Setup changed the rejected Linux root")
+        print("PASS setup rejected changed Niri and Quickshell before preparing commands")
 
 
 def probe(binary, fd, selection):

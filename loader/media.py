@@ -11,9 +11,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from desktop_packages import BASE_CACHE, BASE_INPUTS, BASE_LIBS, base_libraries, cache_libraries, matching_profile, regular
+from desktop_packages import (BASE_CACHE, BASE_INPUTS, BASE_LIBS, PROGRAMS, base_libraries, cache_libraries,
+                              desktop_packages, matching_profile, regular)
 from elf import MAX_IMAGES, NAME, require
-from installed import MissingPythonPackage, reader
+from installed import MissingPythonPackage, ReaderError, reader
 from access import interactive, open_partition, unprivileged
 from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
@@ -199,17 +200,36 @@ def setup_reader(args):
     build_tools("arch", "mac-media-inspect")
 
 
+def check_desktop_programs(files, profile):
+    _, expected, _ = desktop_packages(profile)
+    mismatches = []
+    for path in PROGRAMS.values():
+        size, digest = expected[path]
+        try:
+            data = files.read(path)
+        except ReaderError:
+            raise
+        except ValueError as error:
+            raise DesktopMismatch(f"Could not verify /{path} for the {profile} desktop build.") from error
+        if data is None or len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            mismatches.append("/" + path.as_posix())
+    if mismatches:
+        raise DesktopMismatch(f"The {profile} desktop build does not match "
+                              + ", ".join(mismatches) + ". Leave Linux unchanged.")
+
+
 def installation(source, limit, required, *, linux=False):
     from desktop import AURORA_INDEX, INDEXES, INDEX_PATH
 
     with source as files:
         inventory = files.inventory()
-        missing = [name for name in ("bash", "niri", "quickshell") if name not in inventory]
+        missing = [name for name in ("bash", *PROGRAMS) if name not in inventory]
         if missing:
             raise DesktopMismatch("Missing eligible desktop programs: " + ", ".join(missing) + ".")
         profile = matching_profile(files)
         if not profile:
             raise DesktopMismatch("No desktop build matches all six installed libraries. Leave Linux unchanged.")
+        check_desktop_programs(files, profile)
         index = INDEX_PATH
         if profile == "aurora" and not os.path.lexists(index):
             index = AURORA_INDEX
