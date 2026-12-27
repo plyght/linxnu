@@ -498,17 +498,31 @@ executes them through a second read-only claim and compares every byte of the
 GPT disk after detach. [The Apple silicon run](https://github.com/plyght/linxnu/actions/runs/52114665428/job/161146999430)
 matched 99 desktop inputs, ran Bash 5.3.20 and cat, and released both claims.
 
-With the `desktop-index` artifact in `build` too, `LINXNU_DESKTOP_PACKAGES=aurora make mac-aurora-edit`
-runs that check and prepares an independent disposable installation.
-The initializer checks the whole image hash and accepts only an anonymous
-file owned by the test user. It adds a locked account, group, home and one
-document. An isolated test build can write to the second partition of the
-temporary 4096-byte-sector disk image. Vim edits the document. A second
-process reads it before Vim quits. After flush, unmount and reattachment,
-Bash and cat check the same document. The check compares permissions,
-the inode and all bytes outside the partition. Neither target accepts
-device arguments. Only pushes marked `[aurora]` run this job because the
-installer download is 3.4 GB.
+Pushes marked `[aurora]` run the [three-runner test](../.github/workflows/check.yml).
+Each runner checks the 3.4 GB installer download. On Linux,
+`make aurora-prepare` boots Aurora's 16 KiB kernel in QEMU on an anonymous
+copy of the verified root. [The test init](../tests/aurora_boot.c) supplies
+an unencrypted setup journal on a temporary boot filesystem, runs Aurora’s
+installed first-boot program in desktop mode and verifies it finished.
+It creates a locked test account and home, writes one document as that
+account and unmounts both subvolumes.
+
+On Apple silicon, `make mac-aurora-edit` checks that the original,
+unfinished installation still refuses a writable session. It attaches
+the completed installation as the second partition of a disposable disk
+with 4096-byte sectors. Vim writes the document on that partition. A second
+process checks the same inode before Vim closes. After flush, unmount,
+detach and reattachment, Bash and cat check the contents, permissions and
+identity. The test compares all bytes outside the partition. On Linux,
+`make aurora-readback` boots that edited installation read-only and
+checks the document again. Both Linux jobs run an offline Btrfs check
+including data checksums.
+
+[The test transport](../tests/aurora_blocks.py) passes changed blocks
+of the disposable fixture between runners. Each recipient matches the
+whole filesystem against the previous job’s digest before mounting it.
+Only the test runners need this transfer. The Mac desktop uses the
+selected partition in place.
 
 A disposable installation from that build kept the original files and
 added missing desktop packages and a test account. Its minimal settings
@@ -623,9 +637,12 @@ draining the oldest client's queue. When ANGLE accepts the Metal shared
 event, Niri checks which imports have finished at presentation. The GPU
 waits on the shared event before sampling those textures. Niri can submit
 the frame with imports still in flight. It checks completion before
-replying to the client that owns each source buffer. The import log
-reports queue depth, capacity drains, ready and pending counts at
-presentation, CPU waits and GPU time. A pending import can appear in
+returning each source buffer. For a writable socket with no queued
+bytes, Niri can hold up to 4096 bytes of replies per client. The Metal
+completion callback releases these in order. Larger replies and messages
+carrying file descriptors still wait for the client's imports. The logs
+report buffered replies, completion counts, queue depth, capacity drains,
+CPU waits and GPU time. A pending import can appear in
 more than one check. A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.

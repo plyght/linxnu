@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import os
 import shutil
 import socket
@@ -11,6 +12,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from aurora_partition import ROOT_SIZE, attached, media_handles, reader, require, run, table
+from aurora_cycle import EDITED, PREPARED, receive, send
+from aurora_payload import ROOT_SHA256
 from attached import device_pair
 from interactive import exchange
 from partition_mount import USER, boundary, device_handles, owner, statfs
@@ -34,8 +37,12 @@ def initialize(image, path, uid):
             shutil.copyfileobj(source, disk, 1 << 20)
         disk.flush()
         fd = disk.fileno()
-        subprocess.run(["build/aurora-account"], env=dict(os.environ, LINXNU_SAMPLE_FD=str(fd),
+        subprocess.run(["build/aurora-pending"], env=dict(os.environ, LINXNU_SAMPLE_FD=str(fd),
                        LINXNU_DURABILITY="write"), pass_fds=(fd,), timeout=360, check=True)
+        disk.seek(0)
+        require(hashlib.file_digest(disk, "sha256").hexdigest() == ROOT_SHA256, "Pending Aurora install changed")
+    with tempfile.TemporaryFile(dir=path.parent) as disk:
+        receive(image, PREPARED, disk)
         table(disk, path, 4096, selected=uid.bytes_le)
     path.chmod(0o600)
     require(path.stat().st_size == ROOT_SIZE + (3 << 20), "Unexpected disposable disk size")
@@ -134,7 +141,14 @@ def roundtrip(image, path, work):
         log = os.pread(errors.fileno(), 16384, 0)
         require(log.count(RELEASED) == 1 and log.count(b"PASS btrfs unmounted, ") == 1, "Read-only release failed")
     require(not os.listdir(work) and boundary(path) == edges, "Disposable disk boundaries changed")
-    print("PASS clean writable release, reattachment and unchanged bytes outside the Aurora partition")
+    print("PASS clean writable release, reattachment and unchanged bytes outside the Aurora partition", flush=True)
+    with path.open("rb") as source, tempfile.TemporaryFile(dir=path.parent) as disk:
+        source.seek(2 << 20)
+        for _ in range(ROOT_SIZE >> 20):
+            chunk = source.read(1 << 20)
+            require(len(chunk) == 1 << 20 and disk.write(chunk) == len(chunk), "Incomplete test partition")
+        disk.flush()
+        send(image, disk, EDITED)
 
 
 if __name__ == "__main__":

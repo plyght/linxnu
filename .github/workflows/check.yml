@@ -240,9 +240,34 @@ jobs:
             build/root-index.json
             build/roots/*.json
           retention-days: 7
+  aurora-prepare:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[aurora]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      volume: ${{ steps.prepare.outputs.volume }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm liblzo2-2
+      - name: Run Aurora first boot on the verified disposable installer
+        id: prepare
+        run: |
+          . tools/fixtures.sh
+          make aurora-prepare
+          echo "volume=$(cat build/aurora-prepared.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: aurora-prepared
+          path: build/aurora-prepared.blocks
+          if-no-files-found: error
+          retention-days: 1
   aurora-edit:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[aurora]')
-    needs: [linux-root, desktop-index]
+    needs: [linux-root, desktop-index, aurora-prepare]
+    outputs:
+      volume: ${{ steps.edit.outputs.volume }}
     runs-on: macos-26
     timeout-minutes: 30
     env:
@@ -259,8 +284,42 @@ jobs:
         with:
           name: desktop-index
           path: build
-      - name: Check the signed installer then edit a disposable Aurora home in Vim and reattach it
-        run: make mac-aurora-edit
+      - uses: actions/download-artifact@v7
+        with:
+          name: aurora-prepared
+          path: build
+      - name: Check the pending installer then edit the provisioned home in Vim and reattach it
+        id: edit
+        env:
+          LINXNU_FIXTURE_SHA256: ${{ needs.aurora-prepare.outputs.volume }}
+        run: |
+          make mac-aurora-edit
+          echo "volume=$(cat build/aurora-edited.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: aurora-edited
+          path: build/aurora-edited.blocks
+          if-no-files-found: error
+          retention-days: 1
+  aurora-readback:
+    needs: aurora-edit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: aurora-edited
+          path: build
+      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm liblzo2-2
+      - name: Boot Aurora read-only to check the Mac edit and run an offline Btrfs check
+        env:
+          LINXNU_FIXTURE_SHA256: ${{ needs.aurora-edit.outputs.volume }}
+        run: |
+          . tools/fixtures.sh
+          make aurora-readback
   root:
     needs: [linux-root, programs]
     strategy:

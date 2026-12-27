@@ -277,9 +277,11 @@ mac-partition: mac-media-inspect build/pasteboard build/playback
 mac-media-fixture-inspect:
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
 .PHONY: mac-aurora-read mac-aurora-commands
-.PHONY: mac-aurora-edit mac-aurora-editor
+.PHONY: mac-aurora-edit mac-aurora-editor aurora-prepare aurora-readback
+aurora-prepare aurora-readback: build/aurora-boot-init
+	python3 -B tests/aurora_cycle.py $(@:aurora-%=%)
 mac-aurora-edit: mac-media-fixture-inspect
-	$(MAC_CC) -Wformat=2 -Wstrict-prototypes -DLINXNU_ROOT -DLINXNU_PERSISTENCE -DLINXNU_SESSION_CONFIG tests/aurora_account.c $(MAC_VOLUME) build/persistence.s -o build/aurora-account
+	$(MAC_CC) -Wformat=2 -Wstrict-prototypes -DLINXNU_ROOT -DLINXNU_PERSISTENCE -DLINXNU_SESSION_CONFIG tests/aurora_pending.c $(MAC_VOLUME) build/persistence.s -o build/aurora-pending
 	python3 -B tests/aurora_edit.py
 AURORA_COMMANDS = $(AURORA_WORK).s $(call selected_adapters,$(AURORA_WORK)/edit)
 AURORA_SERVICE = $(subst build/session-config.s,$(AURORA_WORK)/config.s,$(SESSION_ROOT)) $(AURORA_COMMANDS)

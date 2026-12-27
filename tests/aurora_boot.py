@@ -88,7 +88,9 @@ def initramfs(directory, init, kernel=MODULES.name):
     return archive
 
 
-def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=False):
+def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=False, provision=False):
+    require(not provision or (writable and not gnome and not vim and kernel == "7.4.0-aurora22"),
+            "Provisioning needs the writable Aurora test installer")
     require(not vim or not (gnome or writable), "The Vim document check needs an independent read-only boot")
     info = init.lstat()
     require(stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= 4 << 20, "Build the ARM64 test init first")
@@ -100,6 +102,12 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=Fals
         image = directory / "initrd"
         image.write_bytes(initramfs(directory, executable, kernel))
         mode = ("gnome-" if gnome else "vim-" if vim else "") + ("write" if writable else "read")
+        if provision:
+            from aurora_payload import ROOT_SHA256
+            with open(f"/proc/self/fd/{disk}", "rb") as installation:
+                require(hashlib.file_digest(installation, "sha256").hexdigest() == ROOT_SHA256,
+                        "Provisioning requires the unchanged Aurora installer")
+            mode = "provision"
         drive = f"if=none,id=one,file=/proc/self/fd/{disk},format=raw,readonly=" + ("off" if writable else "on")
         command = [
             "qemu-system-aarch64", "-nodefaults", "-machine", "virt,gic-version=3", "-cpu", "max",
@@ -112,13 +120,18 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=Fals
         result = subprocess.run(command, pass_fds=(disk,), stdin=subprocess.DEVNULL, timeout=150,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines = result.stdout.splitlines()
-    if vim:
+    if provision:
+        marker = b"PASS Aurora completed first boot and prepared the test home"
+    elif vim:
         marker = b"PASS Aurora Bash read the Vim edit"
     elif gnome:
         marker = b"PASS Aurora Bash created the GNOME document" if writable else b"PASS Aurora Bash read the GNOME edit"
     else:
         marker = (b"PASS Aurora Bash edited the desktop document" if writable else
                   b"PASS Aurora Bash read the returned document")
+    for line in lines:
+        if line.startswith(b"FAIL "):
+            print(line.decode("ascii", errors="replace")[:144], file=sys.stderr)
     require(not result.returncode and lines.count(marker) == 1 and lines.count(b"PASS Aurora unmounted home and root") == 1
             and not any(line.startswith(b"FAIL ") or b"Kernel panic" in line for line in lines),
             "Aurora did not verify the installed documents and close cleanly")

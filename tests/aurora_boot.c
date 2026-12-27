@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/fs.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -71,12 +72,49 @@ static void document(const char *path, const char *expected, mode_t mode) {
          read(fd, data, n) == (ssize_t)n && !memcmp(data, expected, n) && !close(fd), "home file data or ownership");
 }
 
+static _Noreturn void install(void) {
+    if (unshare(CLONE_NEWNS) || mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL) ||
+        mount("/dev", "/root/dev", NULL, MS_BIND, NULL) ||
+        mount("/proc", "/root/proc", NULL, MS_BIND, NULL) ||
+        mount("/sys", "/root/sys", NULL, MS_BIND, NULL) ||
+        mount("tmpfs", "/root/run", "tmpfs", MS_NODEV | MS_NOSUID, "mode=755") ||
+        mount("tmpfs", "/root/tmp", "tmpfs", MS_NODEV | MS_NOSUID, "mode=1777") ||
+        mount("tmpfs", "/root/boot", "tmpfs", MS_NODEV | MS_NOSUID, "mode=700") ||
+        chroot("/root") || chdir("/")) {
+        perror("Aurora first boot mounts");
+        _exit(112);
+    }
+    umask(077);
+    char *const env[] = {"PATH=/usr/bin:/bin", "HOME=/root", "USER=root", "LC_ALL=C", NULL};
+    execle("/usr/bin/bash", "bash", "--noprofile", "--norc", "-eu", "-c",
+           "state=/var/lib/aurora/firstboot\n"
+           "test -f \"$state/pending\"; test ! -L \"$state/pending\"; test ! -e \"$state/desktop\"\n"
+           "test ! -e /home/linxnu; test ! -L /home/linxnu\n"
+           "mkdir /boot/omarchy\n"
+           "printf 'format=1\\nphase=declined\\n' > /boot/omarchy/encrypt.state\n"
+           "/usr/lib/aurora/aurora-firstboot --attempt desktop\n"
+           "test ! -e \"$state/pending\"; test ! -L \"$state/pending\"\n"
+           "test \"$(cat \"$state/desktop\")\" = desktop\n"
+           "groupadd -g 1101 linxnu\n"
+           "useradd -M -N -l -u 1100 -g 1101 -d /home/linxnu -s /usr/bin/bash linxnu\n"
+           "test \"$(id -u linxnu)\" = 1100; test \"$(id -G linxnu)\" = 1101\n"
+           "[[ $(passwd -S linxnu) == 'linxnu L '* ]]\n"
+           "mkdir -m 0700 /home/linxnu; chown 1100:1101 /home/linxnu\n",
+           "aurora-provision", (char *)NULL, env);
+    _exit(113);
+}
+
 static _Noreturn void shell(const char *mode) {
     if (chroot("/root") || chdir("/home/linxnu") || setgroups(0, NULL) || setgid(1101) || setuid(1100)) _exit(110);
     umask(077);
     char *const env[] = {"PATH=/usr/bin:/bin", "HOME=/home/linxnu", "USER=linxnu", "LC_ALL=C", NULL};
     execle("/usr/bin/bash", "bash", "--noprofile", "--norc", "-eu", "-c",
            "test \"$UID\" = 1100; test \"$PWD\" = /home/linxnu\n"
+           "if [ \"$1\" = provision ]; then\n"
+           "  set -o noclobber\n"
+           "  echo 'existing home document' > installed-note\n"
+           "  exit 0\n"
+           "fi\n"
            "if [ \"$1\" = vim-read ]; then\n"
            "  test \"$(cat installed-note)\" = 'edited in Aurora Vim'\n"
            "  exit 0\n"
@@ -109,13 +147,25 @@ int main(int argc, char **argv) {
     if (getpid() != 1 || argc != 2) return 1;
     int gnome = !strncmp(argv[1], "gnome-", 6);
     int vim = !strcmp(argv[1], "vim-read");
+    int provision = !strcmp(argv[1], "provision");
     const char *mode = argv[1] + (gnome ? 6 : vim ? 4 : 0);
-    if ((strcmp(mode, "read") && strcmp(mode, "write")) ||
-        uname(&kernel) || (strcmp(kernel.release, "7.3.0-1-100-ARCH") && strcmp(kernel.release, "7.4.0-aurora22")) ||
+    if ((!provision && strcmp(mode, "read") && strcmp(mode, "write")) ||
+        uname(&kernel) || strcmp(kernel.machine, "aarch64") ||
+        (strcmp(kernel.release, "7.4.0-aurora22") && (provision || strcmp(kernel.release, "7.3.0-1-100-ARCH"))) ||
         sysconf(_SC_PAGESIZE) != 16384) return 1;
     setbuf(stdout, NULL);
     int writable = !strcmp(mode, "write");
-    filesystem(writable);
+    filesystem(provision || writable);
+    int status;
+    if (provision) {
+        pid_t child = fork();
+        need(child >= 0, "first boot fork");
+        if (!child) install();
+        need(waitpid(child, &status, 0) == child && !status, "Aurora first boot");
+        struct stat home;
+        need(!lstat("/root/home/linxnu", &home) && home.st_mode == (S_IFDIR | 0700) &&
+             home.st_uid == 1100 && home.st_gid == 1101, "first boot account home");
+    }
     const char *note = "/root/home/linxnu/shift-note.txt", *other = "/root/home/linxnu/boot-note.txt";
     const char *editor = "/root/home/linxnu/notes.txt";
     if (writable) {
@@ -126,8 +176,13 @@ int main(int argc, char **argv) {
     pid_t pid = fork();
     need(pid >= 0, "fork");
     if (!pid) shell(argv[1]);
-    int status;
     need(waitpid(pid, &status, 0) == pid && status == 0, "installed Bash");
+    if (provision) {
+        document("/root/home/linxnu/installed-note", "existing home document\n", 0600);
+        sync();
+        puts("PASS Aurora completed first boot and prepared the test home");
+        finish(1);
+    }
     if (vim) {
         document("/root/home/linxnu/installed-note", "edited in Aurora Vim\n", 0600);
         puts("PASS Aurora Bash read the Vim edit");
