@@ -630,13 +630,14 @@ schemas. To request both on a matching test installation, include
 `--installed-apps --require gnome-text-editor --require nautilus` at
 setup and `--installed-apps` at launch. The `arm-gnome-check` and
 `mac-gnome-check` targets use the same disposable GTK installation as
-the PCManFM test below. Nautilus renames a document and a second Linux
-process checks that its device and inode stayed the same. The test then
-launches Text Editor with the new path, types into its window and checks
-the saved contents both immediately and after a read-only remount.
-It also verifies permissions and ownership. This sequence opens Text
-Editor directly through the session launcher. Double-clicking a document
-in Nautilus remains unverified.
+the PCManFM test below. The test sets the disposable account's
+`text/plain` association to `org.gnome.TextEditor.desktop` and renames
+a document in Nautilus. A second Linux process checks that the device
+and inode stayed the same. Pressing Enter in Nautilus opens the renamed
+file in Text Editor alongside the original window. The test types into
+the editor, saves, verifies the contents while both windows are open,
+then checks contents, permissions and ownership after a read-only remount.
+Setup and launch leave the user's file associations intact.
 
 Nautilus reported missing services for indexing and network locations,
 and its tag database failed to initialize. Read-only homes can also
@@ -684,9 +685,12 @@ instance socket under the Linux account's runtime path. Two launches can
 open separate file managers. A writable home permits changes to existing
 files and directories as soon as the Linux application makes them.
 
-For the tested libfm 1.4.1 build, select a text document and press Enter.
-The Linux MIME database must select `l3afpad %f` and both desktop entries
-must be present in Apps. The launcher accepts one absolute path up to
+For the tested libfm 1.4.1 and [Nautilus 51.2](https://github.com/GNOME/nautilus/blob/51.2/src/nautilus-program-choosing.c#L139-L212)
+builds, select one local text document and press Enter. The Linux MIME
+database must select `l3afpad.desktop` with `l3afpad %f` or
+`org.gnome.TextEditor.desktop` with `gnome-text-editor %U`. Both the
+file manager and the editor must be present in Apps as Wayland programs.
+The launcher accepts one absolute path up to
 1,232 UTF-8 bytes, checks for a regular file and passes the path as one
 argument. It starts the editor on the existing Linux session. This avoids
 forking a multithreaded GTK process. The Linux mount keeps its noexec

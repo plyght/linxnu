@@ -19,14 +19,17 @@ from media import MountRecord, PREPARED, writable_root
 INITIAL = b"Afternoon notes\n"
 
 
-def document(peer, name=b"notes.txt"):
+def document(peer, name=b"notes.txt", *, saving=False):
     fd, _ = filesystem_request(peer, 56, CWD, 0, body=name + b"\0")
     if fd == -2:
         return None
     require(fd >= 0, "Cannot open the Linux document")
     try:
         info = call(peer, 80, fd)
-        require(struct.unpack_from("<4I", info, 16) == (0o100644, 1, 1100, 1101), "Wrong document permissions")
+        fields = struct.unpack_from("<4I", info, 16)
+        if saving and fields == (0o100644, 0, 1100, 1101):
+            return document(peer, name)
+        require(fields == (0o100644, 1, 1100, 1101), f"Wrong document mode, links, uid or gid {fields}")
         count, data = filesystem_request(peer, 63, fd, 128, limit=128)
         require(count == len(data), "Document read failed")
         return data

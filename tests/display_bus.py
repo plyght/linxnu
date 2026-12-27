@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from applications import document_command
+from applications import document_command, document_handlers
 from private_bus import SessionBus
 
 
@@ -45,23 +45,36 @@ class DisplayBus(unittest.TestCase):
         desktop = object()
         name = "/home/user/May's notes $1 (1).txt"
         path = name.encode()
-        self.assertEqual(shlex.split(document_command(path).decode()), ["exec", "/usr/bin/l3afpad", name])
-        for invalid in (b"", b".", b"/", b"notes.txt", b"/a/../b", b"/a//b", b"/bad\0x", b"/a\nb",
-                        b"/\xff", b"/" + b"x" * 1232):
-            self.assertIsNone(document_command(invalid))
-        key, = struct.unpack("<i", path[:4])
+        entries = {name: b"exec /usr/bin/" + name.encode("ascii")
+                   for name in ("nautilus", "pcmanfm", "l3afpad", "gnome-text-editor")}
+        handlers = {b"L": "l3afpad", b"G": "gnome-text-editor"}
+        self.assertEqual(document_handlers(entries, ()), handlers)
+        self.assertEqual(document_handlers(entries, ("gnome-text-editor",)), {b"L": "l3afpad"})
+        self.assertFalse(document_handlers(entries, ("nautilus", "pcmanfm")))
+        self.assertFalse(document_handlers({"nautilus": entries["nautilus"], "l3afpad": b"false"}, ()))
+        self.assertIsNone(document_command(path, "bash"))
+        for editor in handlers.values():
+            self.assertEqual(shlex.split(document_command(path, editor).decode()), ["exec", "/usr/bin/" + editor, name])
+            for invalid in (b"", b".", b"/", b"notes.txt", b"/a/../b", b"/a//b", b"/bad\0x", b"/a\nb",
+                            b"/\xff", b"/" + b"x" * 1232):
+                self.assertIsNone(document_command(invalid, editor))
         with self.bus.documents(desktop) as documents:
             documents.settimeout(1)
-            self.request(256, key, tail=path[4:], desktop=object())
-            self.assertFalse(select.select([documents], [], [], 0)[0])
-            stream = self.request(256, key, tail=path[4:], desktop=desktop)
-            data, fds, flags, _ = socket.recv_fds(documents, 1232, 1)
-            self.assertEqual(len(fds), 1)
-            with socket.socket(fileno=fds[0]) as peer:
-                self.assertFalse(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
-                self.assertEqual(data, path)
-                peer.sendall(b"O")
-                self.assertEqual(stream.recv(1), b"O")
+            for packet in (b"L" + path, b"G" + path, b"G/" + b"n" * 1231):
+                key, = struct.unpack("<i", packet[:4])
+                self.request(256, key, tail=packet[4:], desktop=object())
+                self.assertFalse(select.select([documents], [], [], 0)[0])
+                stream = self.request(256, key, tail=packet[4:], desktop=desktop)
+                data, fds, flags, _ = socket.recv_fds(documents, 1233, 1)
+                self.assertEqual(len(fds), 1)
+                with socket.socket(fileno=fds[0]) as peer:
+                    self.assertFalse(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+                    self.assertEqual(data, packet)
+                    peer.sendall(b"O")
+                    self.assertEqual(stream.recv(1), b"O")
+            for packet in (b"X" + path, b"Lbad", b"G/" + b"n" * 1232):
+                with self.assertRaises(ValueError):
+                    self.request(256, struct.unpack("<i", packet[:4])[0], tail=packet[4:], desktop=desktop)
             with self.assertRaises(ValueError):
                 self.request(256, key, tail=path[4:], desktop=None)
         self.assertIsNone(self.bus.document_target)

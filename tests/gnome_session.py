@@ -1,15 +1,17 @@
+import json
 import os
 import sys
 import time
 from pathlib import Path
 
 from desktop_commands import KEYS, WIDTH, require, send_input, type_line
-from desktop_session import SIZE
+from desktop_session import HEIGHT, SIZE
 from app_menu import click
-from applications import Application, discovered_menu, fork_connection, menu_commands
+from applications import Application, discovered_menu, fork_connection, menu, menu_commands
 from editor_session import INITIAL, control, document, run
 from file_manager import REVISED, inode
 from gtk_editor import UPDATED
+from shared_root import CWD, call
 from x11_apps import running
 
 FILE_LABEL = (68, 185, 78, 22)
@@ -39,14 +41,18 @@ def wait_text(app, frames, area, description, previous=b""):
     raise AssertionError(f"GTK did not display {description}")
 
 
-def focused(app, session, client, title):
+def focused(app, session, client, title, browser=None):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline and running(app):
         windows = session.request("Windows")["Windows"]
-        if len(windows) == 1:
-            window = windows[0]
+        if len(windows) != (1 if browser is None else 2):
+            continue
+        if browser is not None and not any(w["id"] == browser and w["app_id"] == "org.gnome.Nautilus" and
+                                           not w["is_focused"] for w in windows):
+            continue
+        for window in windows:
             if window["is_focused"] and window["app_id"] == client and title in (window["title"] or ""):
-                return window["id"]
+                return window
     raise AssertionError(f"{client} did not focus {title!r}")
 
 
@@ -63,7 +69,7 @@ def rename(app, session, frames, peer):
     window = focused(app, session, "org.gnome.Nautilus", "Home")
     require(document(peer) == INITIAL and document(peer, REVISED) is None, "Unexpected Linux home contents")
     original = inode(peer, b"notes.txt")
-    wait_text(app, frames, FILE_LABEL, "the notes.txt label")
+    label = wait_text(app, frames, FILE_LABEL, "the notes.txt label")
     click(session, 100, 131)
     time.sleep(0.6)
     send_input(session.seat, ((1, 60, 1), (1, 60, 0)))
@@ -75,31 +81,47 @@ def rename(app, session, frames, peer):
         require(time.monotonic() < deadline and running(app), "Nautilus did not rename the document")
     require(document(peer) is None and inode(peer, REVISED) == original, "Nautilus changed the file identity")
     print("PASS second Linux process saw the original inode renamed in Nautilus", flush=True)
-    close(app, session, window)
+    wait_text(app, frames, FILE_LABEL, "the revised.txt label", label)
+    return window["id"]
 
 
-def edit(app, session, frames, peer):
-    window = focused(app, session, "org.gnome.TextEditor", REVISED.decode())
+def open_document(app, session, browser):
+    require(focused(app, session, "org.gnome.Nautilus", "Home")["id"] == browser,
+            "Original Nautilus window closed after rename")
+    click(session, 100, 131)
+    send_input(session.seat, ((1, 28, 1), (1, 28, 0)))
+    editor = focused(app, session, "org.gnome.TextEditor", REVISED.decode(), browser)
+    require(editor["layout"]["pos_in_scrolling_layout"] == [2, 1], "Editor did not open next to Nautilus")
+    print("PASS Enter in Nautilus opened revised.txt in GNOME Text Editor", flush=True)
+    return editor
+
+
+def edit(app, session, frames, peer, window):
+    width, height = window["layout"]["window_size"]
+    gap = (HEIGHT - height) // 2
+    offset = WIDTH - width - 2 * gap
+    x, y, w, h = FIRST_LINE
+    area = (x + offset, y, w, h)
+    require(offset >= WIDTH // 3 and x + offset + w <= WIDTH, "Unexpected GNOME editor geometry")
     require(document(peer, REVISED) == INITIAL, "Missing the renamed document")
-    original = wait_text(app, frames, FIRST_LINE, "the original document")
-    click(session, 112, 84)
+    original = wait_text(app, frames, area, "the original document")
+    click(session, 112 + offset, 84)
     control(session.seat, "a")
     for char in UPDATED.removesuffix(b"\n").decode():
         code = KEYS[char]
         send_input(session.seat, ((1, code, 1), (1, code, 0)))
         time.sleep(0.075)
-    wait_text(app, frames, FIRST_LINE, "the edited document", original)
+    wait_text(app, frames, area, "the edited document", original)
     deadline = time.monotonic() + 30
     for delay in (3, 6, 21):
         control(session.seat, "s")
         retry = min(deadline, time.monotonic() + delay)
         while time.monotonic() < retry and running(app):
-            if document(peer, REVISED) == UPDATED:
+            if document(peer, REVISED, saving=True) == UPDATED:
                 require(document(peer) is None, "Editor restored the old filename")
                 print("PASS second Linux process read the exact GNOME Text Editor save", flush=True)
-                close(app, session, window)
                 return
-        require(app.process.poll() is None, "GNOME Text Editor closed during the edit")
+        require(app.process.poll() is None, "Nautilus closed during the edit")
     raise AssertionError("GNOME Text Editor did not save the edited document")
 
 
@@ -109,15 +131,31 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
     for name in ("nautilus", "gnome-text-editor"):
         require(name in names and name not in x11 and commands.get(name) == b"exec /usr/bin/" + name.encode(),
                 f"Missing native Wayland {name} in Apps")
-    with fork_connection(root.shell) as peer:
+    with fork_connection(root.shell) as peer, menu(
+            names, bash, root, cwd, errors, bus, session, writable=True, extra=extra, x11=x11) as panel:
         peer.settimeout(30)
+        require(panel is not None, "Missing GNOME application menu")
+        panel.settimeout(10)
+        with panel.makefile("rb") as stream:
+            entries = json.loads(stream.readline(65537))
+        visible = {item if isinstance(item, str) else item[0] for item in entries}
+        require({"nautilus", "gnome-text-editor"} <= visible, "Missing GNOME document handlers in Apps")
+        association = b"[Default Applications]\ntext/plain=org.gnome.TextEditor.desktop;\n"
+        call(peer, 34, CWD, 0o700, body=b".config\0")
+        call(peer, 56, CWD, 0o301, 0o600, b".config/mimeapps.list\0")
+        call(peer, 64, body=association, expected=len(association))
+        call(peer, 57)
         files = Application(commands["nautilus"], bash, root.shell, cwd, errors, bus, session)
         with files.stack:
-            rename(files, session, frames, peer)
-        line = commands["gnome-text-editor"] + b" /home/linxnu/" + REVISED
-        editor = Application(line, bash, root.shell, cwd, errors, bus, session)
-        with editor.stack:
-            edit(editor, session, frames, peer)
+            browser = rename(files, session, frames, peer)
+            editor = open_document(files, session, browser)
+            edit(files, session, frames, peer, editor)
+            require(focused(files, session, "org.gnome.TextEditor", REVISED.decode(), browser)["id"] == editor["id"],
+                    "The original editor lost focus or closed during the save")
+            session.request({"Action": {"CloseWindow": {"id": editor["id"]}}})
+            require(focused(files, session, "org.gnome.Nautilus", "Home")["id"] == browser,
+                    "Closing the editor affected Nautilus")
+            close(files, session, browser)
     return {b"notes.txt": None, REVISED: UPDATED}
 
 

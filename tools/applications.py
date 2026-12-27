@@ -23,6 +23,7 @@ TERMINAL = TERMINAL_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
 XTERM = (TERMINAL_ENV + b"SHELL=/usr/bin/bash exec /usr/bin/xterm -ut -xrm '*ptyHandshake: false' "
          b"-tm 'quit ^- susp ^-' -tn xterm-256color -fn fixed -geometry 80x40+0+0 -e " + INTERACTIVE)
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
+DOCUMENT_EDITORS = {b"L": "l3afpad", b"G": "gnome-text-editor"}
 GNOME_LAUNCHERS = {
     "org.gnome.Nautilus": ("nautilus", "--new-window", "%U"),
     "org.gnome.TextEditor": ("gnome-text-editor", "%U"),
@@ -471,8 +472,16 @@ def close_windows(session, apps):
                 stack.callback(app.stack.close)
 
 
-def document_command(path):
-    if (not path.startswith(b"/") or len(path) > 1232 or
+def document_handlers(entries, x11):
+    graphical = {name for name, line in entries.items()
+                 if name not in x11 and line == b"exec /usr/bin/" + name.encode("ascii")}
+    if graphical.isdisjoint({"pcmanfm", "nautilus"}):
+        return {}
+    return {tag: name for tag, name in DOCUMENT_EDITORS.items() if name in graphical}
+
+
+def document_command(path, editor):
+    if (editor not in DOCUMENT_EDITORS.values() or not path.startswith(b"/") or len(path) > 1232 or
             any(part in (b"", b".", b"..") for part in path[1:].split(b"/"))):
         return None
     try:
@@ -481,13 +490,14 @@ def document_command(path):
         return None
     if not name.isprintable():
         return None
-    return b"exec /usr/bin/l3afpad " + shlex.quote(name).encode("utf-8")
+    return b"exec /usr/bin/" + editor.encode("ascii") + b" " + shlex.quote(name).encode("utf-8")
 
 
-def open_document(channel, apps, command, root, cwd, errors, bus, session):
-    path, files, flags, _ = socket.recv_fds(channel, 1232, 1)
+def open_document(channel, handlers, apps, command, root, cwd, errors, bus, session):
+    packet, files, flags, _ = socket.recv_fds(channel, 1233, 1)
     try:
-        line = document_command(path)
+        path = packet[1:]
+        line = document_command(path, handlers.get(packet[:1]))
         if not line or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(files) != 1 or len(apps) >= 8:
             return
         with socket.socket(fileno=files[0]) as peer:
@@ -518,6 +528,7 @@ def open_document(channel, apps, command, root, cwd, errors, bus, session):
 def serve(control, entries, command, root, cwd, errors, bus, session, x11=(), documents=None):
     buffer = b""
     apps = []
+    handlers = document_handlers(entries, x11)
     try:
         while True:
             sockets = [control, *(stream for app in apps for stream in app.streams() if stream.fileno() >= 0)]
@@ -526,7 +537,7 @@ def serve(control, entries, command, root, cwd, errors, bus, session, x11=(), do
             ready = select.select(sockets, [], [], 0.25 if apps else None)[0]
             apps = [app for app in apps if app.service(ready)]
             if documents in ready:
-                open_document(documents, apps, command, root, cwd, errors, bus, session)
+                open_document(documents, handlers, apps, command, root, cwd, errors, bus, session)
             if control in ready:
                 try:
                     data = control.recv(512)
@@ -567,11 +578,10 @@ def menu(names, command, root, cwd, errors, bus, session, *, writable=False, ext
                     visible[name] = keywords[name]
         options = [[name, terms] if terms else name for name, terms in visible.items()]
         parent.sendall(json.dumps(options, separators=(",", ":")).encode("ascii") + b"\n")
-        handlers = {"pcmanfm", "l3afpad"}
-        supported = (handlers <= visible.keys() and not handlers.intersection(x11) and
-                     all(entries[name] == b"exec /usr/bin/" + name.encode() for name in handlers))
+        commands = {name: entries[name] for name in visible}
+        supported = document_handlers(commands, x11)
         with bus.documents(session) if supported else contextlib.nullcontext() as documents:
-            worker = pool.submit(serve, parent, {name: entries[name] for name in visible}, command, channel,
+            worker = pool.submit(serve, parent, commands, command, channel,
                                  cwd, errors, bus, session, x11, documents)
             try:
                 yield panel

@@ -38,7 +38,7 @@ def edit(root, session, bus, cwd, errors, frames, bash, report):
         type_line(session.seat, "new line", interval=0.025)
         control(session.seat, "xs")
         deadline = time.monotonic() + 20
-        while document(peer) != UPDATED:
+        while document(peer, saving=True) != UPDATED:
             require(time.monotonic() < deadline and running(app), "Xedit did not save the expected text")
         require(app.client is not None and app.client.process.poll() is None, "Xedit closed during the edit")
         require(document(peer, b"notes.txt~") == INITIAL, "The original document backup changed")

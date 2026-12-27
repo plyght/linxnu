@@ -448,8 +448,8 @@ class DesktopSelection:
             print("Selected Vulkan")
         if gtk_icons.prepare(self.bundle.objects, self.bundle.programs):
             print("Selected GTK icons")
-        if fm_launch.prepare(self.bundle.objects, self.bundle.programs):
-            print("Selected file manager")
+        for manager in fm_launch.prepare(self.bundle.objects, self.bundle.programs):
+            print("Selected", manager)
         if alsa.prepare(self.bundle.objects, self.bundle.programs):
             print("Selected ALSA playback")
         self.bundle.write(self.files, path)

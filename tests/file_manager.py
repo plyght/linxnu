@@ -141,7 +141,7 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         type_line(session.seat, "edited in linux", interval=0.035)
         control(session.seat, "s")
         deadline = time.monotonic() + 25
-        while document(peer, REVISED) != UPDATED:
+        while document(peer, REVISED, saving=True) != UPDATED:
             require(time.monotonic() < deadline and running(app), "Editor did not update the renamed document")
         print("PASS opening the renamed file in PCManFM started L3afpad and edited the mounted document", flush=True)
         session.request({"Action": {"CloseWindow": {"id": editor}}})

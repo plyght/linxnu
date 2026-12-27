@@ -51,18 +51,19 @@ int desktop_audio_open(void) {
     return -19;
 }
 
-int desktop_open_document(const char *path) {
-    if (requests < 3 || !(services & SESSION_WAYLAND) || !path || *path != '/') return 0;
+int desktop_open_document(const char *path, enum document_editor editor) {
+    if (requests < 3 || !(services & SESSION_WAYLAND) || !path || *path != '/' ||
+        (editor != DOCUMENT_L3AFPAD && editor != DOCUMENT_GNOME)) return 0;
     struct {
         int32_t pid, service;
-        char name[1232];
-    } request = {getpid(), SESSION_DOCUMENT, {0}};
+        char editor, name[1232];
+    } request = {getpid(), SESSION_DOCUMENT, (char)editor, {0}};
     size_t length = strnlen(path, sizeof request.name + 1);
     if (length > sizeof request.name) return 0;
     memcpy(request.name, path, length);
     int pair[2];
     if (pair_create(pair)) return 0;
-    int sent = desktop_rights(requests, &request, 8 + length, pair[1], -1);
+    int sent = desktop_rights(requests, &request, 9 + length, pair[1], -1);
     close(pair[1]);
     int opened = sent && lx_pool_reply(pair[0], 'O', NULL);
     close(pair[0]);

@@ -41,7 +41,7 @@ def edit(root, session, bus, cwd, errors, frames, bash, report):
         type_line(session.seat, "edited in linux", interval=0.035)
         control(session.seat, "s")
         deadline = time.monotonic() + 25
-        while document(peer) != UPDATED:
+        while document(peer, saving=True) != UPDATED:
             require(time.monotonic() < deadline and running(app), "GTK did not update the mounted file")
         require(app.process.poll() is None, "GTK closed during the edit")
         print("PASS another Linux process read the GTK edit while the application was open", flush=True)

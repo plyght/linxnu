@@ -226,8 +226,9 @@ MEDIA_FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework DiskArb
 MEDIA_LIBS = build/root.s $(MEDIA_FRAMEWORKS)
 MEDIA_RW_CHECK = $(filter-out %.s %.S,$(MEDIA_ROOT)) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE
 MEDIA_RW = $(MEDIA_ROOT) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
-selected_adapters = $$(awk '/^Selected GTK icons$$/ { gtk=1 } /^Selected file manager$$/ { fm=1 } /^Selected ALSA playback$$/ { pcm=1 } \
-                           END { if (gtk) print "macos/gtk_icons.c"; if (fm) print "macos/fm_launch.c"; if (pcm) print "macos/pcm.c" }' $(1).log)
+selected_adapters = $$(awk '/^Selected GTK icons$$/ { gtk=1 } /^Selected file manager$$/ { fm=1 } /^Selected Nautilus$$/ { files=1 } /^Selected ALSA playback$$/ { pcm=1 } \
+                           END { if (gtk) print "macos/gtk_icons.c"; if (fm) print "-DLINXNU_LIBFM"; if (files) print "-DLINXNU_NAUTILUS"; \
+                                 if (fm || files) print "macos/fm_launch.c"; if (pcm) print "macos/pcm.c" }' $(1).log)
 MEDIA_COMMANDS = build/media-selected.s $(call selected_adapters,build/media-selected)
 MEDIA_SELECTED = $(SESSION_ROOT) $(MEDIA_SUPPORT) $(MEDIA_COMMANDS)
 MEDIA_SELECTED_RW = $(MEDIA_SELECTED) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)

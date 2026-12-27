@@ -208,7 +208,7 @@ class SessionBus:
 
     def receive(self, channel, leader, desktop=None, members=None, process=None):
         try:
-            packet, files, flags, _ = socket.recv_fds(channel, 8 + 1232, 2)
+            packet, files, flags, _ = socket.recv_fds(channel, 9 + 1232, 2)
         except ConnectionResetError:
             if process is None:
                 raise
@@ -222,7 +222,8 @@ class SessionBus:
                 if self.network is not True or desktop is None or not 12 <= len(packet) - 8 <= 1232:
                     raise ValueError("Invalid desktop hostname request")
             elif service == 256:
-                if desktop is None or not 1 <= len(packet) - 8 <= 1232:
+                if (desktop is None or not 1 <= len(packet) - 9 <= 1232 or
+                        packet[8:10] not in (b"L/", b"G/")):
                     raise ValueError("Invalid desktop document request")
             elif service in (32, 64):
                 if desktop is None or len(packet) != 12:
