@@ -88,6 +88,7 @@ def scroll(session, root, bus, cwd, errors, bash, qs, stream):
     require((mode["width"], mode["height"]) == (1024, 768), "Expected the fixed terminal test output")
     prefix = TERMINAL.replace(b"max-shm-pool-size-mb=0 ", b"max-shm-pool-size-mb=32 ")
     require(prefix != TERMINAL, "Expected the adaptive terminal options")
+    prefix = prefix.replace(b"--config=/dev/null ", b"--config=/tmp/missing-foot.ini ")
     command = (prefix + b"/usr/bin/bash --noprofile --norc -c '"
                b'printf "\\n%.0s" {1..85}; printf "\\033[48;2;0;255;0m%32s\\033[m\\n\\033[48;2;255;0;255m%32s\\033[m" x x; '
                b"for i in 1 2 3 4; do read -r || exit 2; done'\n")
@@ -126,9 +127,10 @@ def scroll(session, root, bus, cwd, errors, bash, qs, stream):
         client.settimeout(10)
         with client.makefile("rb") as stream:
             log = stream.read(16384)
+        require(b"/tmp/missing-foot.ini: failed to open" in log, "Foot did not print the startup notification")
         require(b"FALLOC_FL_PUNCH_HOLE" not in log and b"failed to trim SHM" not in log,
                 "Foot could not discard shared pages")
-        print(f"PASS Foot scrolled three {height}-pixel rows using a 32 MiB pool", flush=True)
+        print(f"PASS Foot printed a startup warning and scrolled three {height}-pixel rows using a 32 MiB pool", flush=True)
 
 
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, writer=None):

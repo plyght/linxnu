@@ -106,6 +106,10 @@ extern unsigned char app_begin[] __asm__("_app_code_begin");
 extern unsigned char app_end[] __asm__("_app_code_end");
 #endif
 
+static int status_flags(int kind) {
+    return kind == PIPE_END || kind == TERMINAL || kind == SLAVE;
+}
+
 static long error_code(void) {
     switch (errno) {
     case EINTR: return -4;
@@ -766,7 +770,7 @@ static long terminal_read_ready(int fd) {
 #endif
 
 static long local_transfer(struct handle h, int reading, unsigned char *data, size_t n) {
-    if (h.local == PIPE_END) {
+    if (status_flags(h.local)) {
         int flags = fcntl(h.fd, F_GETFL);
         if (flags < 0) return error_code();
         if (flags & O_NONBLOCK) {
@@ -1054,10 +1058,10 @@ long session_call(const slot *r) {
         if (y == 0 || y == 1030) return duplicate(x, z, 0, y == 1030);
         if (y == 1) return h.cloexec;
         if (y == 2) { files[x].cloexec = z & 1; return 0; }
-        if ((y == 3 && h.local) || (y == 4 && h.local == PIPE_END)) {
+        if ((y == 3 && h.local) || (y == 4 && status_flags(h.local))) {
             int flags = fcntl(h.fd, F_GETFL);
             if (flags < 0) return error_code();
-            if (y == 3) return (flags & 3) | (h.local == PIPE_END && (flags & O_NONBLOCK) ? LINUX_NONBLOCK : 0);
+            if (y == 3) return (flags & 3) | (status_flags(h.local) && (flags & O_NONBLOCK) ? LINUX_NONBLOCK : 0);
             if (z & ~(slot)(LINUX_NONBLOCK | 131072 | 3)) return -22;
             flags = (flags & ~O_NONBLOCK) | (z & LINUX_NONBLOCK ? O_NONBLOCK : 0);
             return fcntl(h.fd, F_SETFL, flags) ? error_code() : 0;
