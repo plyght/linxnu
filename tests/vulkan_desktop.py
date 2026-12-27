@@ -1,5 +1,6 @@
 import os
 import re
+import select
 import sys
 import tempfile
 import time
@@ -15,23 +16,34 @@ MIN_CUBE_FRAMES = 12
 
 def command(channel, line, active=None):
     channel.sendall(line + b"; echo command-exited=$?\n")
-    if active is not None:
-        active()
     answer = bytearray()
     deadline = time.monotonic() + 90
-    while not re.search(rb"command-exited=\d+\n$", answer):
-        require(len(answer) < 131072 and time.monotonic() < deadline, "Incomplete Vulkan command")
-        block = channel.recv(16384)
-        require(block, "Vulkan command stream closed early")
+    finished = re.compile(rb"command-exited=\d+\n$")
+
+    def progress():
+        require(len(answer) < 131072 and time.monotonic() < deadline, f"Incomplete {line!r} command")
+        block = channel.recv(min(16384, 131072 - len(answer)))
+        require(block, f"{line!r} stream closed early {answer[-600:]!r}")
         answer.extend(block)
+
+    def running():
+        while select.select([channel], [], [], 0)[0]:
+            progress()
+            require(not finished.search(answer), f"{line!r} exited before rendering {answer[-600:]!r}")
+
+    if active is not None:
+        active(running)
+    while not finished.search(answer):
+        progress()
     require(answer.endswith(b"command-exited=0\n"), f"{line!r} failed {answer[-600:]!r}")
     return bytes(answer)
 
 
-def drawing(session, frames, niri):
+def drawing(session, frames, niri, running):
     deadline = time.monotonic() + 60
     samples = set()
-    for frame in captures(frames, niri, fresh=True, latest=True):
+    for frame in captures(frames, niri, fresh=True, latest=True, check=running):
+        running()
         require(time.monotonic() < deadline, f"Only {len(samples)} distinct Vulkan cube images reached Niri")
         region = b"".join(frame[4 * (WIDTH * y + 64):4 * (WIDTH * y + 456)] for y in range(150, 610, 3))
         if region.count(b"\xff\xff\xff\xff") < 20:
@@ -48,15 +60,24 @@ def drawing(session, frames, niri):
             return
 
 
-def linked(session, frames, niri):
+def closed(session, frames, niri, background):
+    deadline = time.monotonic() + 15
+    for frame in captures(frames, niri, latest=True):
+        if frame.count(background) > WIDTH * HEIGHT - 1024 and session.request("Windows")["Windows"] == []:
+            return
+        require(time.monotonic() < deadline, "Previous Vulkan window still present")
+
+
+def linked(session, frames, niri, running):
     app = None
     for index in range(3):
         if index:
             send_input(session.seat, ((1, 87, 1), (1, 87, 0)))
-        stream = captures(frames, niri, fresh=True, latest=True)
+        stream = captures(frames, niri, fresh=True, latest=True, check=running)
         widths = set()
         deadline = time.monotonic() + 60
         for frame in stream:
+            running()
             require(time.monotonic() < deadline, "Missing a moving Vulkan triangle after configure")
             width = triangle(frame)
             if width is None:
@@ -92,21 +113,25 @@ def run(path, *args):
                     daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
                     compositor, cwd, None, frames, errors, root=root) as (session, niri):
                 stream = captures(frames, niri)
-                dismiss(session, stream, next(stream))
+                background = dismiss(session, stream, next(stream))[:4]
                 with command_stream(bash, root, cwd, errors, bus=bus, compositor=session) as (channel, shell):
                     channel.settimeout(90)
                     info = command(channel, b"vulkaninfo --summary")
                     require(b"Vulkan Instance Version:" in info and b"VK_KHR_wayland_surface" in info and
                             b"deviceName" in info, "No Vulkan device or Wayland extension")
-                    cube = command(channel, b"vkcube --wsi wayland", lambda: drawing(session, frames, niri))
+                    cube = command(channel, b"vkcube --wsi wayland", lambda live: drawing(session, frames, niri, live))
                     require(b"Selected GPU" in cube, "Vulkan device not selected")
-                    result = command(channel, b"weston-simple-vulkan", lambda: linked(session, frames, niri))
+                    closed(session, frames, niri, background)
+                    result = command(channel, b"weston-simple-vulkan", lambda live: linked(session, frames, niri, live))
                     require(b"simple-vulkan exiting" in result, "Weston did not close the Vulkan window")
+                    closed(session, frames, niri, background)
                     channel.sendall(b'test "$USER:$PWD" = linxnu:/home/linxnu && exit 32; exit 33\n')
                     require(shell.wait(timeout=30) == 32 and niri.poll() is None, "Bash or Niri stopped after Vulkan")
         finally:
             log = os.pread(errors.fileno(), 1 << 20, 0)
             sys.stderr.buffer.write(log[:16384])
+            if len(log) > 16384:
+                sys.stderr.buffer.write(log[max(16384, len(log) - 4096):])
         device, other = re.findall(rb"Vulkan rendering on ([^\r\n]+)", log)
         require(device == other and device in info and device in cube, "Vulkan device changed between clients")
         cube_counts, triangle_counts = re.findall(rb"Wayland Vulkan (\d+) submitted, (\d+) released at ", log)
