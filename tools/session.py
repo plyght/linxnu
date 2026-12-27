@@ -271,7 +271,7 @@ def root_service(command, source, cwd, errors, *, user=None, preflight=None):
             control, remote = socket.socketpair()
             clients.enter_context(control)
             probe_fds.append(services.enter_context(remote).fileno())
-            args.extend(("--preflight", *map(str, probe_fds)))
+            args.extend(("--mount-session", *map(str, probe_fds)))
         args.extend(("--root-service", *map(str, fds)))
         if preflight is not None:
             fds.extend(probe_fds)
@@ -293,8 +293,6 @@ def root_service(command, source, cwd, errors, *, user=None, preflight=None):
                     preflight(probe)
                     checks.close()
                     control.sendall(b"W")
-                    control.shutdown(socket.SHUT_WR)
-                    control.close()
                     if session_owner(root, user) != identity:
                         raise ValueError("The Linux account changed while mounting")
                 yield root

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { CWD = -100, DIRECTORY = 0200000, CLOEXEC_LINUX = 02000000 };
@@ -47,6 +48,8 @@ static struct {
 static struct {
     long uid, gid;
     slot type, root_id, home_id, inode;
+    int owner, dirty, reported;
+    long volume, deadline;
 } checked;
 #endif
 
@@ -889,6 +892,39 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     }
 }
 
+#ifdef LINXNU_SESSION_RW
+static int modified(const struct packet *p) {
+    switch (p->nr) {
+    case 34: case 35: case 36: case 37: case 38: case 45: case 46: case 52:
+    case 53: case 54: case 55: case 64: case 68: case 88: case 276: case 452:
+        return 1;
+    case 56:
+        return !!(p->arg[1] & (64 | 512));
+    default:
+        return 0;
+    }
+}
+
+static int writeback_wait(int *timeout) {
+    if (!checked.dirty) return 0;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return -1;
+    long now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (!checked.deadline) checked.deadline = now + 2000;
+    if (now < checked.deadline) {
+        *timeout = (int)(checked.deadline - now);
+        return 0;
+    }
+    if (single(267, checked.volume)) return -1;
+    checked.dirty = checked.deadline = 0;
+    if (!checked.reported) {
+        fputs("Linux background syncfs complete\n", stderr);
+        checked.reported = 1;
+    }
+    return 0;
+}
+#endif
+
 static int serve(struct peer *s) {
     const size_t header = offsetof(struct packet, bytes);
     if (!s->packet && !(s->packet = malloc(sizeof *s->packet))) return -1;
@@ -905,6 +941,9 @@ static int serve(struct peer *s) {
         }
         struct reply reply = {0};
         reply.result = handle(s, s->packet, &reply.size, s->received - 1);
+#ifdef LINXNU_SESSION_RW
+        if (checked.uid && reply.result >= 0 && modified(s->packet)) checked.dirty = 1;
+#endif
         if (s->received && reply.result < 0) close(s->received - 1);
         s->received = 0;
         if (watches && signal_watches(s->packet->nr == 63)) return -1;
@@ -922,8 +961,13 @@ static int serve(struct peer *s) {
     return 0;
 }
 
+static int end_peers(int status) {
+    for (int i = 0; i < SESSION_PEERS; ++i) discard(&peers[i]);
+    return status;
+}
+
 static int poll_peers(void) {
-    struct pollfd watches[SESSION_PEERS];
+    struct pollfd watches[SESSION_PEERS + 1];
     for (;;) {
         int count = 0;
         for (int i = 0; i < SESSION_PEERS; ++i) {
@@ -931,19 +975,28 @@ static int poll_peers(void) {
             if (peers[i].channel >= 0) count++;
         }
         if (!count) return 0;
-        int rc = poll(watches, SESSION_PEERS, -1);
-        if (rc < 0 && errno == EINTR) continue;
-        if (rc < 0) {
-            for (int i = 0; i < SESSION_PEERS; ++i) discard(&peers[i]);
-            return -1;
+        int timeout = -1, size = SESSION_PEERS;
+#ifdef LINXNU_SESSION_RW
+        if (checked.uid) {
+            if (writeback_wait(&timeout)) return end_peers(-1);
+            watches[size++] = (struct pollfd){checked.owner, POLLIN, 0};
         }
+#endif
+        int rc = poll(watches, size, timeout);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) return end_peers(-1);
+        if (!rc) continue;
+#ifdef LINXNU_SESSION_RW
+        if (checked.uid && watches[SESSION_PEERS].revents) {
+            char byte;
+            ssize_t n = session_receive(checked.owner, &byte, 1, NULL, MSG_DONTWAIT);
+            return end_peers(n == 0 ? 0 : -1);
+        }
+#endif
         for (int i = 0; i < SESSION_PEERS; ++i)
             if (watches[i].revents && peers[i].channel == watches[i].fd && serve(&peers[i]) < 0) {
                 discard(&peers[i]);
-                if (signal_watches(0)) {
-                    for (int j = 0; j < SESSION_PEERS; ++j) discard(&peers[j]);
-                    return -1;
-                }
+                if (signal_watches(0)) return end_peers(-1);
             }
     }
 }
@@ -1198,9 +1251,11 @@ static int prepare_test_home(struct runtime *fs) {
            bound[6] != account.uid || bound[7] != account.gid;
 }
 #elif defined(LINXNU_SESSION_RW)
-int session_approve_mount(void) {
+int session_approve_mount(int owner) {
+    struct pollfd live = {owner, POLLIN, 0};
     if (!account.uid || !account.gid || checked.uid || !checked.type || watches ||
-        single(GETEUID, 0) || single(177, 0)) return -1;
+        single(GETEUID, 0) || single(177, 0) || owner < 3 || poll(&live, 1, 0)) return -1;
+    checked.owner = owner;
     checked.uid = account.uid;
     checked.gid = account.gid;
     account.uid = account.gid = 0;
@@ -1337,8 +1392,14 @@ static int runtime_session(int (*child)(int), const int *channels) {
 #endif
 #ifdef LINXNU_SESSION_RW
     if (!status && verify_root()) status = -1;
+    checked.volume = -1;
+    if (!status && checked.uid && (checked.volume = open_linux(CWD, "/", DIRECTORY, 0)) < 0) status = -1;
 #endif
     if (single(UMASK, mask) >= 0 && !status) result = serve_processes(child, channels);
+#ifdef LINXNU_SESSION_RW
+    if (checked.volume >= 0 && close_linux(checked.volume)) result = -1;
+    if (checked.uid && close(checked.owner)) result = -1;
+#endif
 #ifdef LINXNU_SESSION_USER
     if (enter && (single(SETRESUID, 0) || single(SETRESGID, 0))) result = -1;
 #endif

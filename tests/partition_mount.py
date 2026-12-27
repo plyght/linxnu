@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -37,6 +38,7 @@ DOCUMENT = HOME + b"/original\0"
 COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original && echo ordinary > new-note'
 FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
 INSTALLED = ("bash", "cat", "foot", "mg", "weston-simple-egl")
+BACKGROUND = b"Linux background syncfs complete\n"
 
 
 def offline_mount_status():
@@ -165,7 +167,7 @@ def prepare(image, source, command, work, errors):
     with shared_root(command, image, work, errors, user=USER) as root:
         owner(root)
         call(root.shell, 56, CWD, 0o301, 0o600, DOCUMENT)
-        call(root.shell, 64, body=b"before\n", expected=7)
+        call(root.shell, 64, body=b"staged\n", expected=7)
         call(root.shell, 57)
 
 
@@ -226,6 +228,37 @@ def file_sync(root):
     call(channel, 267, expected=-9)
 
 
+@contextlib.contextmanager
+def open_document(mount, errors):
+    with contextlib.ExitStack() as stack:
+        root = stack.enter_context(mount)
+        with fork_connection(root.shell) as peer:
+            peer.settimeout(10)
+            call(peer, 56, CWD, 2, body=DOCUMENT)
+            require(call(peer, 67, 0, 256, expected=7) == b"staged\n", "Wrong original file")
+            require(BACKGROUND not in os.pread(errors.fileno(), 1 << 20, 0), "Unexpected flush before editing")
+            call(peer, 68, 0, body=b"before\n", expected=7)
+            deadline = time.monotonic() + 15
+            while BACKGROUND not in os.pread(errors.fileno(), 1 << 20, 0):
+                require(time.monotonic() < deadline, "Linux did not flush the edited file while idle")
+                time.sleep(0.05)
+            yield root
+            expected = FILES[b"original"]
+            require(call(peer, 67, 0, 256, expected=len(expected)) == expected,
+                    "The open file did not reflect Bash edits")
+            guard = threading.Timer(20, peer.close)
+            guard.daemon = True
+            guard.start()
+            try:
+                stack.close()
+            finally:
+                guard.cancel()
+                guard.join()
+            require(peer.fileno() >= 0 and peer.recv(1) == b"", "Open Linux client held the mount after shutdown")
+            require(os.pread(errors.fileno(), 1 << 20, 0).count(BACKGROUND) == 1, "Unexpected writeback report count")
+            print("PASS idle writeback and clean shutdown with another client holding the edited file open", flush=True)
+
+
 def linux(kind, prefix, source):
     def binary(name, write=False):
         wrapper = ["/usr/bin/env", "LINXNU_DURABILITY=write"] if write else []
@@ -243,8 +276,9 @@ def linux(kind, prefix, source):
         require(digest(image.fileno()) == before, "Rejected mount changed a Linux block")
         report = {}
         try:
-            with writable_root(root_handles(image), work, errors, USER, report, record, foot=True, service=command,
-                               compositor=binary("root-winit"), panel=binary("root-qs")) as root:
+            mount = writable_root(root_handles(image), work, errors, USER, report, record, foot=True, service=command,
+                                  compositor=binary("root-winit"), panel=binary("root-qs"))
+            with open_document(mount, errors) as root:
                 before_clients(root, report)
                 file_sync(root)
                 with command_stream(binary("ref-desktop-root"), root, work, errors) as (terminal, shell):
@@ -404,8 +438,9 @@ def device(kind, *, selected=False):
             selection = target(uid, length, sector, *nodes)
             report = {}
             try:
-                with writable_root(device_handles(selection), work, errors, USER, report, record, egl=selected,
-                                   service=writer) as root:
+                mount = writable_root(device_handles(selection), work, errors, USER, report, record, egl=selected,
+                                      service=writer)
+                with open_document(mount, errors) as root:
                     before_clients(root, report)
                     file_sync(root)
                     if selected:

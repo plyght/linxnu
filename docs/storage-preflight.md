@@ -208,15 +208,22 @@ document in Pond and created a ninth file before launching
 app was open. After shutdown, the checksum check passed and both readers
 found all nine files in the original home subvolume.
 
-To build with `LINXNU_DESKTOP_PACKAGES=aurora-262`, start from the verified
-installer's regular `root.img` file. After preparing `build/root.s` on macOS,
-run `make mac-inspect` and then
+To build with `LINXNU_DESKTOP_PACKAGES=aurora-262` from an existing
+installation, prepare `build/root.s` on macOS, run `make mac-media-inspect`,
+then run `python3 -B loader/media.py --aurora-libs --authorize-read` from
+the project directory. Enter the Linux partition UUID locally. This reads
+only the three pinned libraries and their aliases under a read-only claim.
+The local cache is updated after clean unmount, claim release and a final
+partition identity check. No installer image is required for this path.
+
+If you already have the verified installer's regular `root.img` file,
+use `make mac-inspect` and
 `python3 -B loader/installed.py --aurora-libs path/to/root.img`.
 On Linux use `make arm-inspect` and add
 `--reader build/ref-inspect --runner qemu-aarch64` to the Python command.
-Omit the runner on ARM64. This checks the library names, sizes and pinned
-digests for libsystemd, libudev and the image viewer's libjpeg. Only
-after clean unmount does it cache those files in `build/aurora-262/`.
+Omit the runner on ARM64. Both paths check the library names, sizes and
+pinned digests for libsystemd, libudev and the image viewer's libjpeg
+before caching those files in `build/aurora-262/`.
 Run the same command again to add libjpeg to an older two-file cache.
 Each build directory needs these inputs. A different version stops the
 import.
@@ -339,9 +346,27 @@ ownership or gives the desktop Linux root access. Supplementary groups
 are dropped. The supported app set still depends on this build.
 The block backend bounds requests to the child and checks the live claim.
 It uses synchronous writes and handles Linux flush and FUA requests with
-`fsync` and `DKIOCSYNCHRONIZECACHE`. On normal close Linux calls
+`fsync` and `DKIOCSYNCHRONIZECACHE`. After a file or directory change,
+the Linux service schedules `syncfs` for two seconds later, including
+when no clients send further requests. Another edit does not postpone
+the deadline. Busy I/O can delay completion. Applications that need a
+durability guarantee should still check their own `fsync` results.
+
+The launcher keeps a private connection to the filesystem service for
+the duration of the writable mount. On disconnect, the service stops
+taking requests and closes any files still held by other clients.
+On normal close and after losing the launcher, Linux calls
 `syncfs`, unmounts home and root, and requests a final device flush.
 The service closes the device before releasing the claim.
+
+On the disposable Aurora filesystem, an open file edit advanced the
+Btrfs generation after 2.08 seconds without another client request.
+The test then stopped the launcher abruptly after a second edit and
+kept another file connection open. The service disconnected it, unmounted
+and exited. A new read-only mount found the second edit and an independent
+checksum check passed. The marker still blocked a new writer. This covers
+loss of the launcher while the service survives. It does not cover
+termination of the filesystem service itself or power loss.
 
 The claim worker listens for [macOS power events](https://developer.apple.com/library/archive/qa/qa1340/_index.html).
 Before acknowledging sleep it waits for any current read, write or flush

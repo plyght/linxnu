@@ -23,10 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import AUTHOPEN, received
 from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
-from desktop_packages import AURORA, PROFILE, WAYLAND_SERVER, matching_profile
+from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, desktop_root, inspection_report,
-                   report_lines, unprivileged)
+                   library_target, prepare_libraries, report_lines, unprivileged)
 
 VOLUMES = ("ext4", "btrfs-16")
 FIXTURE = BUILD / "fixture-inspect"
@@ -91,8 +91,51 @@ def check_handoff():
         print("macOS authopen executable available" if os.access(AUTHOPEN, os.X_OK) else "macOS authopen unavailable")
 
 
+def check_library_cache():
+    command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--aurora-libs"]
+    for options in (("--inspect",), ("--prepare-commands", "4"), ("--check-desktop",), ("--desktop",),
+                    ("--read-write",), ("--selected",), ("--require", "cat"), ("--user", "linxnu"),
+                    ("--pond-sidebar",), ("--foot",), ("root.img",)):
+        result = subprocess.run([*command, *options], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        require(result.returncode == 2 and not result.stdout, "Unexpected Aurora library options accepted")
+
+    def refused_target():
+        try:
+            library_target()
+        except DesktopMismatch:
+            return
+        raise AssertionError("Unexpected Aurora cache target accepted")
+
+    with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as cleanup:
+        cleanup.callback(os.chdir, Path.cwd())
+        os.chdir(folder)
+        destination = Path("other")
+        destination.mkdir()
+        BASE_CACHE.parent.symlink_to(destination.resolve())
+        refused_target()
+        BASE_CACHE.parent.unlink()
+        BASE_CACHE.parent.mkdir()
+        BASE_CACHE.symlink_to(destination.resolve())
+        refused_target()
+        BASE_CACHE.unlink()
+        BASE_CACHE.mkdir()
+        library_target()
+        for name, size, _ in BASE_INPUTS.values():
+            member = BASE_CACHE / name
+            member.symlink_to((destination / name).absolute())
+            refused_target()
+            member.unlink()
+            member.write_bytes(bytes(size))
+            refused_target()
+            require(member.read_bytes() == bytes(size), "Changed an existing cache entry")
+            member.unlink()
+        require(not list(destination.iterdir()), "Library cache followed a link")
+    print("PASS Aurora library preparation rejected incompatible options, redirects and wrong library contents")
+
+
 def offline():
     check_handoff()
+    check_library_cache()
     for sector in (512, 4096):
         uid = uuid4()
         valid = (uid, "disk0", "disk0s4", 2 << 40, sector, 2 << 20, 512 << 30, "ARM64 root")
@@ -140,6 +183,13 @@ def images(command):
             before = digest(path)
             with mounted(command, image) as files:
                 check_summary(files)
+            if PROFILE != "aurora-262":
+                try:
+                    prepare_libraries(mounted(command, image))
+                except DesktopMismatch as error:
+                    require("installed libraries" in str(error), "Unexpected Aurora library check failure")
+                else:
+                    raise AssertionError("Accepted libraries from a different desktop profile")
             require(digest(path) == before, "Image changed during inspection")
         print(f"PASS {kind} resolved desktop dependencies without executing installed programs")
     with tempfile.TemporaryDirectory() as folder:

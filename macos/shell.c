@@ -706,10 +706,12 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
     if (control >= 0) {
         char byte;
         int accepted = !session_server(linux_call, run_processes, preflight) &&
-                       session_receive(control, &byte, 1, NULL, 0) == 1 && byte == 'W' &&
-                       !session_receive(control, &byte, 1, NULL, 0);
+                       session_receive(control, &byte, 1, NULL, 0) == 1 && byte == 'W';
         preflight[DESKTOP_PEERS] = -1;
-        if (close(control) || !accepted || session_approve_mount()) return 1;
+        if (!accepted || session_approve_mount(control)) {
+            close(control);
+            return 1;
+        }
         fputs("PASS Linux read-only preflight complete\n", stderr);
         return 0;
     }
@@ -1069,7 +1071,7 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_SESSION_USER
 #ifdef LINXNU_PERSISTENCE
 #ifdef LINXNU_SESSION_RW
-    if (argc != 6 + 2 * DESKTOP_PEERS || strcmp(argv[1], "--preflight")) return 64;
+    if (argc != 6 + 2 * DESKTOP_PEERS || strcmp(argv[1], "--mount-session")) return 64;
     for (int i = 0; i <= DESKTOP_PEERS; ++i) {
         preflight[i] = desktop_channel(argv[i + 2]);
         if (preflight[i] < 0) return 64;

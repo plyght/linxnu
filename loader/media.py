@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from desktop_packages import matching_profile
+from desktop_packages import BASE_CACHE, BASE_INPUTS, base_libraries, cache_libraries, matching_profile, regular
 from elf import MAX_IMAGES, NAME, require
 from installed import reader
 from access import interactive, open_partition, unprivileged
@@ -100,11 +100,41 @@ def inspection_report(files):
     return result
 
 
-def inspect(uid, *, authorize=False):
+@contextlib.contextmanager
+def inspection(uid, *, authorize=False):
     with selected(uid, authorize=authorize) as (fd, selection), reader(
             [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED) as files:
-        result = inspection_report(files)
-    return result
+        yield files
+
+
+def inspect(uid, *, authorize=False):
+    with inspection(uid, authorize=authorize) as files:
+        return inspection_report(files)
+
+
+def library_target():
+    if (BASE_CACHE.parent.is_symlink() or BASE_CACHE.is_symlink() or
+            (BASE_CACHE.exists() and not BASE_CACHE.is_dir())):
+        raise DesktopMismatch("Expected a local build/aurora-262 directory.")
+    for member, size, digest in BASE_INPUTS.values():
+        path = BASE_CACHE / member
+        if os.path.lexists(path):
+            try:
+                regular(path, size, digest)
+            except (OSError, ValueError) as error:
+                raise DesktopMismatch("Unexpected file in build/aurora-262. The cache was left unchanged.") from error
+
+
+def prepare_libraries(source):
+    library_target()
+    with source as files:
+        try:
+            libraries = base_libraries(files)
+        except ValueError as error:
+            raise DesktopMismatch("The three installed libraries do not match the Aurora 262 build.") from error
+    require(files.released, "Incomplete partition release")
+    cache_libraries(libraries)
+    return ["Verified libsystemd, libudev and libjpeg in build/aurora-262. No installed programs were started."]
 
 
 def write_commands(commands, stem="media-selected"):
@@ -398,7 +428,7 @@ def report_lines(report, *, account=False):
 
 
 def check_tools(args):
-    programs = ["media-inspect"] if args.inspect or args.prepare_commands else [
+    programs = ["media-inspect"] if args.inspect or args.aurora_libs or args.prepare_commands else [
         service_name(args), "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
     if args.desktop:
         programs.extend(["dbus-daemon", desktop_runner(args.app_egl, args.selected, True)])
@@ -412,6 +442,8 @@ def main():
     parser = argparse.ArgumentParser(description="Read one unmounted internal Linux GPT PARTUUID from standard input")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect", action="store_true", help="Resolve dependencies without starting programs")
+    mode.add_argument("--aurora-libs", action="store_true",
+                      help="Verify the three pinned Aurora 262 libraries read-only and cache them after release")
     mode.add_argument("--prepare-commands", type=int, metavar="COUNT",
                       help="Prepare up to COUNT commands from the unmounted, read-only partition")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
@@ -443,7 +475,7 @@ def main():
     elif args.require:
         parser.error("--require needs --prepare-commands")
     if (not args.desktop and (args.window or args.app_egl or args.metal_buffers)) or (
-            (args.inspect or args.prepare_commands) and (
+            (args.inspect or args.aurora_libs or args.prepare_commands) and (
                 args.selected or args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
         parser.error("Use --window, --app-egl and --metal-buffers with --desktop. "
                      "Use account, panel and terminal options to check or start a desktop.")
@@ -460,8 +492,8 @@ def main():
             parser.error("Partition authorization requires a foreground macOS terminal and a regular user account.")
         with metal_buffers(args.metal_buffers, selected=args.selected, partition=True):
             check_tools(args)
-            if args.prepare_commands and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
-                raise DesktopMismatch("Run command preparation from the project directory with a local build folder.")
+            if (args.prepare_commands or args.aurora_libs) and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
+                raise DesktopMismatch("Run preparation from the project directory with a local build folder.")
             if args.read_write:
                 print("Experimental read/write mount. macOS may ask for access. Use only a backed-up partition "
                       "after a full Linux shutdown, with no hibernation or other disk tools running. "
@@ -469,7 +501,9 @@ def main():
             elif args.authorize_read:
                 print("Enter the Linux partition UUID. macOS may request approval for read-only access.", file=sys.stderr)
             uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
-            if args.prepare_commands:
+            if args.aurora_libs:
+                result = prepare_libraries(inspection(uid, authorize=args.authorize_read))
+            elif args.prepare_commands:
                 result = prepare_commands(uid, args)
             else:
                 result = inspect(uid, authorize=args.authorize_read) if args.inspect else desktop(uid, args)
