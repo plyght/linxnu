@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from applications import FOOT, available, menu
+from pond_settings import preferences
 from private_bus import session_bus
 from pty_bridge import terminal_stream
 from session import client_env, command_stream, desktop, root_image, session_owner, shared_root
@@ -126,18 +127,23 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
     if terminal and foot:
         raise ValueError("Choose one terminal")
     connection = terminal_stream if terminal else command_stream
-    with menu(applications, bash, root, cwd, errors, bus, session, writable=writable) as apps, \
+    with preferences(root, sidebar="--pond-sidebar" in panel, writable=writable) as settings, \
+            menu(applications, bash, root, cwd, errors, bus, session, writable=writable) as apps, \
             connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \
             session.connection() as events:
         channels = {"niri": events}
         if apps is not None:
             channels["apps"] = apps
+        if settings is not None:
+            channels["preferences"] = settings
         if not foot:
             channels["terminal" if terminal else "shell"] = client
         with session.application(panel, shell=True, channels=channels, bus=bus) as qs:
             events.close()
             if apps is not None:
                 apps.close()
+            if settings is not None:
+                settings.close()
             if foot:
                 client.sendall(FOOT + b"\nexit $?\n")
                 client.shutdown(socket.SHUT_WR)

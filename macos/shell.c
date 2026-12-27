@@ -35,7 +35,7 @@ static int qt_terminal;
 #ifdef LINXNU_QT_EGL
 static int qt_sidebar;
 #endif
-static int qt_streams[STREAM_COUNT] = {-1, -1, -1, -1, -1};
+static int qt_streams[STREAM_COUNT] = {-1, -1, -1, -1, -1, -1};
 #endif
 #if defined(LINXNU_WINIT) || defined(LINXNU_QT)
 #include "disposition.h"
@@ -974,10 +974,11 @@ int main(int argc, char **argv) {
         argv += 2;
         while (argc >= 2 && (!strcmp(argv[1], "--niri-fd") || !strcmp(argv[1], "--actions-fd") ||
                              !strcmp(argv[1], "--shell-fd") || !strcmp(argv[1], "--apps-fd") ||
-                             !strcmp(argv[1], "--terminal-fd"))) {
+                             !strcmp(argv[1], "--preferences-fd") || !strcmp(argv[1], "--terminal-fd"))) {
             if (!strcmp(argv[1], "--terminal-fd")) qt_terminal = 1;
             int i = !strcmp(argv[1], "--niri-fd") ? STREAM_NIRI :
                     !strcmp(argv[1], "--actions-fd") ? STREAM_ACTIONS :
+                    !strcmp(argv[1], "--preferences-fd") ? STREAM_PREFERENCES :
                     !strcmp(argv[1], "--apps-fd") ? STREAM_APPS : STREAM_SHELL;
             int fd = argc < 3 ? -1 : desktop_channel(argv[2]);
             if (fd < 0 || fd == qt_control || fd == bus_fd || qt_streams[i] >= 0) return 64;
@@ -987,6 +988,9 @@ int main(int argc, char **argv) {
             argv += 2;
         }
         if (qt_streams[STREAM_ACTIONS] >= 0 && qt_streams[STREAM_NIRI] < 0) return 64;
+#if !defined(LINXNU_POND) || !defined(LINXNU_QT_ROOT) || !defined(LINXNU_QT_EGL)
+        if (qt_streams[STREAM_PREFERENCES] >= 0) return 64;
+#endif
     }
 #ifdef LINXNU_QT_EGL
     if (qt_sidebar && qt_streams[STREAM_ACTIONS] < 0) return 64;
@@ -1032,6 +1036,9 @@ int main(int argc, char **argv) {
     if (argc != 3 || strcmp(argv[1], "--config") || strcmp(argv[2], "config.kdl")) return 64;
 #elif defined(LINXNU_QT_ROOT)
     if (argc != 2 || strcmp(argv[1], "--no-color")) return 64;
+#if defined(LINXNU_POND) && defined(LINXNU_QT_EGL)
+    if (qt_streams[STREAM_PREFERENCES] >= 0 && (!qt_sidebar || root_fd < 0)) return 64;
+#endif
 #else
     if (argc >= 2 && !strcmp(argv[1], "--ram-file")) {
         if (argc < 4 || strcmp(argv[3], "--")) return 64;

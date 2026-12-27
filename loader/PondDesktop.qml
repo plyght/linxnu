@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import "calendar" as Calendar
 import "minimap" as Minimap
@@ -7,6 +8,63 @@ import "wallpaper/desktop" as Wallpaper
 
 ShellRoot {
     NiriEvents { id: events }
+
+    Socket {
+        id: preferences
+        property bool ready: false
+        property bool canWrite: false
+        property bool pending: false
+        property bool writeFailed: false
+        property bool confirmed: false
+        path: Quickshell.env("LINXNU_PREFERENCES") || ""
+        connected: path.length > 0
+        onConnectedChanged: {
+            if (!connected) {
+                if (pending) {
+                    format.checked = confirmed
+                    writeFailed = true
+                }
+                pending = false
+                ready = false
+                canWrite = false
+            }
+        }
+        parser: SplitParser {
+            onRead: line => preferences.accept(line)
+        }
+
+        function accept(line) {
+            let next
+            try {
+                next = JSON.parse(line)
+            } catch (error) {
+                connected = false
+                return
+            }
+            if ((ready && !pending) || !next || !Object.keys(Theme.schemes).includes(next.theme)
+                    || (next.timeFormat !== undefined && !["12", "24"].includes(next.timeFormat))
+                    || typeof next.writable !== "boolean"
+                    || (next.error !== undefined && typeof next.error !== "boolean")) {
+                connected = false
+                return
+            }
+            Theme.name = next.theme
+            confirmed = next.timeFormat === "12"
+            writeFailed = next.error === true || (pending && format.checked !== confirmed)
+            format.checked = confirmed
+            canWrite = next.writable
+            ready = true
+            pending = false
+        }
+
+        function changeClock(hour12) {
+            if (!connected || !ready || !canWrite || pending)
+                return
+            pending = true
+            write(hour12 ? "12\n" : "24\n")
+            flush()
+        }
+    }
 
     Wallpaper.Window {
         screen: sidebar.screen
@@ -123,11 +181,13 @@ ShellRoot {
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.sidebarForeground
                     font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    text: "12-hour"
+                    font.pixelSize: preferences.writeFailed ? 11 : 13
+                    text: preferences.writeFailed ? "12-hour\nWrite failed" : "12-hour"
                 }
                 ClockSwitch {
                     id: format
+                    enabled: !preferences.pending && (!preferences.connected || preferences.ready)
+                    onToggled: preferences.changeClock(checked)
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.sidebarRowHorizontalPadding
                     anchors.verticalCenter: parent.verticalCenter

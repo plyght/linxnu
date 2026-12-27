@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from attached import Rejected, attached, device_pair, diagnostic, require
+from app_menu import click
 from applications import fork_connection
 from desktop_commands import type_line
 from durability import check_filesystem, digest
@@ -19,6 +20,7 @@ from foot import focused
 from launcher import check_log, check_timing, close_window, wait_window
 from launch import metal_buffers, mounted_workstation, running
 from metal_desktop import check as check_transfers
+from pond_settings import Preferences, Unavailable
 from pond_sidebar import BASE
 from shared_root import CWD, HEADER, REPLY, call, read
 from session import (client_env, command_stream, media_handles, root_handles, root_service, selection_bytes,
@@ -35,6 +37,7 @@ BUILD = Path("build").resolve()
 USER = "linxnu"
 HOME = b"/home/linxnu"
 DOCUMENT = HOME + b"/original\0"
+CLOCK = HOME + b"/.config/pond-interface/datetime.json\0"
 COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original && echo ordinary > new-note'
 FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
 INSTALLED = ("bash", "cat", "foot", "mg", "weston-simple-egl")
@@ -228,6 +231,52 @@ def file_sync(root):
     call(channel, 267, expected=-9)
 
 
+def clock_value(channel, expected):
+    data = b'{"timeFormat":"' + expected + b'"}\n'
+    call(channel, 56, CWD, 0, body=CLOCK)
+    try:
+        meta = call(channel, 80)
+        mode, links, uid, gid = struct.unpack_from("<4I", meta, 16)
+        require((mode, links, uid, gid) == (0o100600, 1, 1100, 1101), "Wrong clock file owner or permissions")
+        return call(channel, 63, 0, 128, expected=len(data)) == data
+    finally:
+        call(channel, 57)
+
+
+def prepare_clock(root):
+    with fork_connection(root.shell) as peer:
+        state = Preferences(peer, 1100, True)
+        require(state.readable and state.original is None and state.clock == "12", "Unexpected initial Pond setting")
+        state.update(b"12")
+        require(clock_value(root.shell, b"12"), "Missing clock setting")
+        current = Preferences(peer, 1100, True)
+        state.update(b"24")
+        require(clock_value(root.shell, b"24") and current.original[0] == state.original[0],
+                "Pond did not update the existing Linux file")
+        for stale in (current, Preferences(peer, 1100, False)):
+            try:
+                stale.update(b"12")
+            except Unavailable:
+                pass
+            else:
+                raise Rejected("Stale or read-only setting accepted")
+        backup = HOME + b"/clock-test\0"
+        call(root.shell, 276, CWD, CWD, 1, body=CLOCK + backup)
+        for number in (36, 37):
+            call(root.shell, number, CWD, CWD, body=backup + CLOCK)
+            require(not Preferences(peer, 1100, True).readable, "Linked clock setting accepted during startup")
+            try:
+                state.update(b"12")
+            except Unavailable:
+                pass
+            else:
+                raise Rejected("Linked setting accepted during update")
+            call(root.shell, 35, CWD, body=CLOCK)
+        call(root.shell, 276, CWD, CWD, 1, body=backup + CLOCK)
+        require(clock_value(root.shell, b"24"), "A rejected change reached the clock file")
+        print("PASS clock changed in place, read-only, stale, symlink and hardlink changes refused", flush=True)
+
+
 @contextlib.contextmanager
 def open_document(mount, errors):
     with contextlib.ExitStack() as stack:
@@ -281,6 +330,7 @@ def linux(kind, prefix, source):
             with open_document(mount, errors) as root:
                 before_clients(root, report)
                 file_sync(root)
+                prepare_clock(root)
                 with command_stream(binary("ref-desktop-root"), root, work, errors) as (terminal, shell):
                     terminal.settimeout(45)
                     terminal.sendall((COMMAND + " && cat original new-note && exit 0; exit 1\n").encode("ascii"))
@@ -298,6 +348,7 @@ def linux(kind, prefix, source):
                 image.close()
                 with shared_root(binary("ref-session-root"), check, work, errors, user=USER) as root:
                     contents(root)
+                    require(clock_value(root.shell, b"24"), "Linux clock setting did not persist")
                 require(not os.listdir(work) and digest(check.fileno()) == after and disk_digest(source) == first,
                         "A read-only remount or the original fixture changed")
         except Exception:
@@ -393,6 +444,13 @@ def edit_in_pond(state, original, observer):
                 "Pond or the desktop stopped during animation")
     session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
     require(focused(session, panel, shell, "org.quickshell", 1)["id"] == original["id"], "Bash window changed")
+    scale = session.request("Outputs")["Outputs"]["winit"]["logical"]["scale"]
+    require(scale in (1, 2), "Unexpected display scale")
+    click(session, int(126 * scale), int(305 * scale))
+    deadline = time.monotonic() + 10
+    while not clock_value(observer, b"12"):
+        require(time.monotonic() < deadline and running(*state), "Pond switch did not change the Linux setting")
+    print("PASS a live Linux process read the new clock format after a Pond click", flush=True)
     close_window(state)
     print("PASS AppKit requested shutdown with Bash and Pond still open", flush=True)
 
@@ -445,6 +503,7 @@ def device(kind, *, selected=False):
                     file_sync(root)
                     if selected:
                         require(set(report) == set(INSTALLED), "Wrong command selection")
+                        prepare_clock(root)
                     refused(writer, device_handles(selection), work, stage=b"claim")
                     peer = fork_connection(root.shell) if selected else contextlib.nullcontext()
                     with peer as observer, mounted_workstation(
@@ -481,6 +540,8 @@ def device(kind, *, selected=False):
             selection = target(uid, length, sector, parent, partition)
             with root_service([BUILD / (prefix + "-root")], media_handles(fd, selection), work, log, user=USER) as root:
                 contents(root)
+                if selected:
+                    require(clock_value(root.shell, b"12"), "Pond setting did not survive reattachment")
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
         require(after == disk_digest(image) and not os.listdir(work) and first == disk_digest(source),
                 "Readback changed the device or the original fixture")

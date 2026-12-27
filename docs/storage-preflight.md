@@ -316,6 +316,22 @@ In this mode, the editor in the Apps menu opens `$HOME/linxnu-note`.
 Mg creates the file only when you write it. Opening it again reads the
 existing Linux file. The read-only demo keeps its scratch note in `/tmp`.
 
+With `--pond-sidebar`, the sidebar reads the signed-in user's
+[theme](https://github.com/bflycomputer/pond-interface/blob/7438954f7788082409d0ceb2b57d25d84a77cb7c/shell/Theme.qml)
+and [clock format](https://github.com/bflycomputer/pond-interface/blob/7438954f7788082409d0ceb2b57d25d84a77cb7c/shell/settings/system/DateTime.qml)
+from `$HOME/.config/pond-interface/{theme,datetime}.json` at launch.
+It defaults to daylight and 12-hour time. On a writable mount, clicking
+the clock switch updates the two digits in the existing Linux file
+or creates it if needed. The panel checks ownership and refuses links,
+unrecognized clock files and changes since its last read. It waits for
+Linux to sync and reread the value. On a read-only mount the switch
+affects only the running panel. The greeter settings stay unchanged.
+
+On the disposable Aurora filesystem, the calendar used the installed
+Wisteria theme. A separate client read the new 24-hour setting while
+the desktop was open. A fresh read-only mount found the same value,
+and `btrfs check --readonly --check-data-csum` passed.
+
 The launcher opens only the selected partition with synchronous read/write
 access. If the user lacks permission, [authopen](https://keith.github.io/xcode-man-pages/authopen.1.html)
 can ask macOS for that specific handle. It uses numeric open flags without
@@ -401,7 +417,7 @@ uses unlinked Linux filesystems so independent filesystem tools can inspect
 them after shutdown. `make mac-media-selected-check POND_SOURCE=build/pond`
 prepares five installed commands from a disposable Btrfs attachment.
 It checks the fullscreen Pond sidebar, Bash and an animated GLES client
-on Metal, reads both documents from another process while the session
-is running, then closes the AppKit window with Bash still open and
-verifies both files after reattachment. These tests use no internal disk
+on Metal, reads both documents and a clock change from another process
+while the session is running, then closes the AppKit window with Bash
+still open and verifies all three files after reattachment. These tests use no internal disk
 or authorization dialog.

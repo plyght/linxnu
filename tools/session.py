@@ -130,11 +130,13 @@ class SharedRoot(NamedTuple):
     shell: socket.socket
 
 
-def filesystem_request(source, number, arg=0, *, peer=None, limit=0):
+def filesystem_request(source, number, arg=0, second=0, third=0, *, peer=None, limit=0, body=b""):
+    if len(body) > 32768 or not 0 <= limit <= 32768 or (peer is not None and body):
+        raise ValueError("Invalid filesystem request")
     timeout = source.gettimeout()
     try:
         source.settimeout(30)
-        packet = struct.pack("<7Q", number, arg, 0, 0, 0, 0, 0)
+        packet = struct.pack("<QqQQQQQ", number, arg, second, third, 0, 0, len(body)) + body
         count = 0
         if peer is not None:
             count = socket.send_fds(source, [packet], [peer.fileno()])
@@ -422,9 +424,12 @@ class Desktop:
     def application(self, command, shell=False, channels=None, *, bus=None):
         if bus is not None and not shell:
             raise ValueError("Expected a Quickshell session bus client")
-        if channels and (not shell or set(channels) - {"niri", "shell", "terminal", "apps"} or
+        if channels and (not shell or set(channels) - {"niri", "shell", "terminal", "apps", "preferences"} or
                          {"shell", "terminal"} <= set(channels)):
             raise ValueError("Expected private Quickshell channels")
+        if channels and "preferences" in channels and (
+                self.root is None or "--pond-sidebar" not in command or "niri" not in channels):
+            raise ValueError("Pond preferences require a mounted sidebar")
         display, allocator = self.wayland()
         with display, allocator, contextlib.ExitStack() as stack:
             allocator.setblocking(True)
