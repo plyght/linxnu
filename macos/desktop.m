@@ -20,7 +20,7 @@ enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
 @interface LXSeat : NSView {
     NSTrackingArea *_area;
     struct lx_keyboard _keyboard;
-    struct lx_key_event _events[QUEUE_SIZE];
+    struct lx_key_event _events[QUEUE_SIZE], _redraw;
     unsigned _read, _count, _buttons;
     int _fd;
     BOOL _retry, _hidden;
@@ -99,6 +99,7 @@ static int checkClipboardShortcuts(void) {
     _fd = -1;
     _clipboardNotice = -1;
     _count = 0;
+    _redraw.type = 0;
 }
 - (void)flush {
     while (_count) {
@@ -118,6 +119,10 @@ static int checkClipboardShortcuts(void) {
         if (n != sizeof *event) { [self disconnect]; return; }
         _read = (_read+1)%QUEUE_SIZE;
         --_count;
+        if (_redraw.type) {
+            _events[(_read+_count++)%QUEUE_SIZE] = _redraw;
+            _redraw.type = 0;
+        }
     }
 }
 - (int)send:(uint16_t)kind code:(uint16_t)code value:(int32_t)value {
@@ -125,11 +130,15 @@ static int checkClipboardShortcuts(void) {
     struct timespec time;
     if (clock_gettime(CLOCK_MONOTONIC,&time)) return 0;
     struct lx_key_event event = {time.tv_sec,time.tv_nsec/1000,kind,code,value};
-    if (_count && (kind == LX_ABSOLUTE || kind == LX_RESIZE || kind == LX_REFRESH)) {
+    if (_count && (kind == LX_ABSOLUTE || kind == LX_RESIZE || kind == LX_REFRESH || kind == LX_REDRAW)) {
         struct lx_key_event *tail = &_events[(_read+_count-1)%QUEUE_SIZE];
         if (tail->type == kind) { *tail = event; return 1; }
     }
-    if (_count == QUEUE_SIZE) return 0;
+    if (_count == QUEUE_SIZE) {
+        if (kind != LX_REDRAW) return 0;
+        _redraw = event;
+        return 1;
+    }
     _events[(_read+_count++)%QUEUE_SIZE] = event;
     [self flush];
     return _fd >= 0;
@@ -493,8 +502,8 @@ static int present(void *context, const struct lx_frame *frame) {
     fprintf(stderr,"AppKit entered fullscreen at %.0fx%.0f\n",_requested.width,_requested.height);
 }
 - (void)windowDidExitFullScreen:(NSNotification *)notification { _entered = NO; [self resize]; }
-- (void)windowDidBecomeKey:(NSNotification *)notification { [_view focus]; }
-- (void)windowDidResignKey:(NSNotification *)notification { [_view blur]; }
+- (void)windowDidBecomeKey:(NSNotification *)notification { if (!_check) [_view focus]; }
+- (void)windowDidResignKey:(NSNotification *)notification { if (!_check) [_view blur]; }
 - (void)releaseImage:(int)result {
     _reply = result;
     dispatch_semaphore_signal(_released);
@@ -533,6 +542,9 @@ static int present(void *context, const struct lx_frame *frame) {
     } else {
         [self refreshMillihertz];
         [self resize];
+        BOOL requested = !_closing && [_view send:LX_REDRAW code:0 value:0];
+        if (_check && _didHide && requested)
+            fputs("AppKit requested a Linux redraw after restoring the window\n",stderr);
         if (!_check && !_closing && [_window isKeyWindow]) [_view focus];
         if (!_closing && (_pending.image || _pacing)) _link.paused = NO;
     }
@@ -626,7 +638,6 @@ static int present(void *context, const struct lx_frame *frame) {
         if (!_delivery.offscreen) { [self checkCompletedSize:_view.viewport matched:_matched]; return; }
         if (![_window isVisible]) [_window makeKeyAndOrderFront:nil];
         [self updateVisibility];
-        [_view send:LX_ABSOLUTE code:73 value:93];
     }
     [self releaseImage:_closing];
 }

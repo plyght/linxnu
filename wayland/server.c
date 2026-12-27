@@ -75,7 +75,7 @@ struct session {
     uint32_t pointer, entered, width, height, buttons, cursor_buffer;
     int leaving;
     uint8_t down[256];
-    int focused, fullscreen, offered_fullscreen, resizing;
+    int focused, fullscreen, offered_fullscreen, resizing, redraw;
     uint32_t millihertz, requested_rate;
     uint64_t offered_size;
     struct buffer pending;
@@ -370,6 +370,7 @@ static uint64_t requested(const struct session *s) {
 
 static int configure(struct session *s) {
     if (s->configure) return 0;
+    s->redraw = 0;
     uint32_t cfg[5] = {0};
     uint64_t prior_size = s->offered_size;
     s->offered_size = requested(s);
@@ -404,7 +405,7 @@ static int configure(struct session *s) {
 static int reconfigure(struct session *s) {
     if (s->closing || s->configure) return 1;
     if (s->offered_size != requested(s) || s->offered_fullscreen != s->fullscreen ||
-        s->millihertz != s->requested_rate || s->resizing) return configure(s);
+        s->millihertz != s->requested_rate || s->resizing || s->redraw) return configure(s);
     return 1;
 }
 
@@ -501,6 +502,11 @@ static int input_event(struct session *s, struct lx_key_event key) {
     if (key.type == LX_RESIZE) {
         if ((key.code || key.value) && !lx_request_size(s->output->targets,key.code,(uint32_t)key.value))
             return 0;
+        return reconfigure(s);
+    }
+    if (key.type == LX_REDRAW) {
+        if (key.code || key.value) return 0;
+        s->redraw = 1;
         return reconfigure(s);
     }
     if (key.type == LX_REFRESH) {

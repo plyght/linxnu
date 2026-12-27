@@ -73,6 +73,8 @@ def metal_report(log, eager, timing, summary=None):
     require(f"Niri display server=0 frames={completed + hidden}\n".encode() in log, "Niri and Metal frame counts differ")
     if not timing:
         require(hidden > 0, "Missing hidden-window test")
+        require(b"AppKit requested a Linux redraw after restoring the window" in log,
+                "Missing redraw request when the hidden window returned")
     submitted, shown, dropped, pending, idle, timeouts = fields(
         rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks (\d+), no drawable (\d+)$")
     rows = re.findall(rb"^Metal drawable (\d+) (?:presented ([1-9]\d*) us|(dropped|unreported))$", log, re.MULTILINE)
@@ -210,6 +212,23 @@ def refresh(session, read_mode):
         print(f"PASS live Niri IPC and wl_output refresh change at 1024x768 to {rate} mHz")
 
 
+def redraw(session, niri, frames, offset, read_mode):
+    deadline = time.monotonic() + 15
+    while True:
+        time.sleep(0.4)
+        if os.fstat(frames.fileno()).st_size == offset:
+            break
+        require(time.monotonic() < deadline, "Niri did not become idle")
+        offset = frame(frames, niri, offset, (1024, 768))
+    output = session.request("Outputs")
+    windows = session.request("Windows")
+    session.seat.sendall(struct.pack("<qqHHi", int(time.monotonic()), 0, 9, 0, 0))
+    frame(frames, niri, offset, (1024, 768))
+    require(read_mode(9) is None and session.request("Outputs") == output, "Redraw changed the display mode")
+    require(session.request("Windows") == windows, "Redraw changed the window layout or focus")
+    print("PASS idle Niri redrew the same output without pointer motion or a mode change")
+
+
 def resize(command, rate, image=None):
     config = CONFIG + b"animations { off; }\n" if image is None else None
     sizes = ((1024, 768), (960, 640), (720, 480), (1024, 768))
@@ -231,6 +250,8 @@ def resize(command, rate, image=None):
                     print(f"PASS Niri IPC and wl_output mode {w}x{h} at {rate} mHz")
                 if image is None and rate == 60000:
                     refresh(session, read_mode)
+                if image is None and rate == 120000:
+                    redraw(session, niri, frames, offset, read_mode)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)

@@ -162,6 +162,15 @@ static void mode_packet(uint32_t rate, int resizing) {
     assert(request(&seat, seat.role, 4, packet + words-1, 1) && commit(&seat));
 }
 
+static void redraw_packet(void) {
+    uint32_t packet[8];
+    assert(recv(client, packet, sizeof packet, MSG_WAITALL) == sizeof packet);
+    assert(packet[0] == seat.top && packet[1] == (20u << 16));
+    assert(packet[2] == 1024 && packet[3] == 768 && !packet[4]);
+    assert(packet[5] == seat.role && packet[6] == (12u << 16) && packet[7] == seat.configure);
+    assert(seat.configure && request(&seat, seat.role, 4, packet + 7, 1) && commit(&seat));
+}
+
 static void rates(struct lx_output *output) {
     _Atomic(uint32_t) rate = 60000;
     struct lx_exchange targets = {0};
@@ -184,9 +193,20 @@ static void rates(struct lx_output *output) {
     assert(rate == 90000);
     mode_packet(90000, 0);
     assert(!seat.configure && !seat.resizing && rate_event(0, 90000));
+    struct lx_key_event redraw = {.type = LX_REDRAW};
+    assert(!input_event(&seat, (struct lx_key_event){.type = LX_REDRAW, .value = 1}));
+    assert(!input_event(&seat, (struct lx_key_event){.type = LX_REDRAW, .code = 1}));
+    assert(!seat.configure && input_event(&seat, redraw) && seat.configure && !seat.redraw);
+    uint32_t first = seat.configure;
+    assert(input_event(&seat, redraw) && input_event(&seat, redraw) && seat.redraw && seat.configure == first);
+    redraw_packet();
+    assert(!seat.redraw && seat.configure && seat.configure != first);
+    redraw_packet();
+    assert(!seat.configure && !seat.resizing && !seat.redraw && rate == 90000);
     char unused;
     assert(recv(client, &unused, 1, MSG_DONTWAIT) == -1 && (errno == EWOULDBLOCK || errno == EAGAIN));
     output->targets = NULL;
+    puts("PASS redraw requests coalesce during pending configuration without changing the output mode");
     puts("PASS live refresh changes, queued rates, mode delivery to both Wayland versions and invalid requests");
 }
 
