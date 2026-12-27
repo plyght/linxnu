@@ -76,7 +76,7 @@ def network(channel, output):
             client.settimeout(15)
             return client
 
-        with connect(f"exec 3<>/dev/tcp/127.0.0.1/{port} && printf 'pond\\n' >&3 && "
+        with connect(f"exec 3<>/dev/tcp/localhost/{port} && printf 'pond\\n' >&3 && "
                      "IFS= read -r -u 3 reply && exec 3>&- && echo \"$reply\"") as client:
             with client.makefile("rb") as request:
                 require(request.readline(16) == b"pond\n", "Wrong Bash request")
@@ -96,7 +96,8 @@ def network(channel, output):
                     and b"\r\nUser-Agent: curl/" in request, "Wrong curl request")
             client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nHello Linux!")
         require(output.readline(128) == b"Hello Linux!\n", "Missing HTTP response on the mounted desktop")
-    print("PASS installed Bash used TCP and curl verified a local HTTPS server under the desktop account", flush=True)
+    print("PASS installed Bash resolved localhost and curl verified a local HTTPS server under the desktop account",
+          flush=True)
 
 
 def exercise(cwd, image, frames, errors, compositor, bash, daemon):

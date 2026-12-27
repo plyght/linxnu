@@ -443,6 +443,7 @@ long ash_syscall(const word *r) {
     if (command_requests >= 0 && !command_events) {
         switch (r[8]) {
         case 19: case 20: case 74: case 85: case 198: case 199:
+        case 203: case 204: case 205: case 206: case 207: case 208: case 209: case 210:
             if (!desktop_events_start()) return -24;
             desktop_command_requests(command_requests, broker_pid, command_services);
             command_events = 1;

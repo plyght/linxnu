@@ -200,6 +200,10 @@ static int connected_tcp(int fd) {
            !getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &size) && kind == SOCK_STREAM;
 }
 
+int session_tcp_handle(int fd) {
+    return allocated(fd) && files[fd].local == TCP_STREAM ? files[fd].fd : -1;
+}
+
 long session_tcp_duplicate(int host, int dest, int cloexec) {
     if (channel < 3 || dest < 0 || dest >= SESSION_MAX || !connected_tcp(host)) return -9;
     int copy = fcntl(host, F_DUPFD_CLOEXEC, 3);

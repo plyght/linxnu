@@ -64,6 +64,9 @@ struct object {
     word frame_peer;
 #endif
     int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe, domain;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    int resolver, report_errors;
+#endif
     struct node *node;
     char address[108], peer[108];
 };
@@ -331,8 +334,10 @@ void desktop_events_reset(void) {
 #ifdef LINXNU_DESKTOP_COMMANDS
     discard_terminal();
     desktop_command_requests(-1, 0, 0);
-    for (int i = 0; i < COUNT; ++i)
+    for (int i = 0; i < COUNT; ++i) {
         if (objects[i].kind == UNLINKING) session_shm_close((int)objects[i].identity);
+        if (objects[i].resolver) close(objects[i].resolver);
+    }
 #endif
     listeners_stop();
     display_reset();
@@ -572,6 +577,7 @@ static void release(int fd) {
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (o->kind == MASTER && o->identity == terminal.number && !terminal.child) discard_terminal();
         if (o->kind == UNLINKING) session_shm_close((int)o->identity);
+        if (o->resolver) close(o->resolver);
 #endif
         if (o->node) detach(o);
         if (o->client) peer_closed(o->client);
@@ -1227,8 +1233,15 @@ static ssize_t pipe_output(int fd, struct request *req) {
 #endif
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static long name_query(struct object *, struct request *);
+#endif
+
 static long stream_io(struct object *o, struct request *req, int receive) {
     if (!req->total) return 0;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->resolver && !receive) return name_query(o, req);
+#endif
 #ifdef LINXNU_WINIT
     if (!receive && o->client && !desktop_wayland_complete(o->client)) return -5;
 #endif
@@ -1376,6 +1389,12 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
         int value;
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (o->kind == MASTER && r[1] != 0x5421) return master_ioctl(o, r, valid);
+        if (o->domain && r[1] == 0x541b) {
+            if (!valid(r[2], sizeof value, 1)) return -14;
+            if (ioctl(o->handle, FIONREAD, &value)) return failure(errno);
+            memcpy((void *)r[2], &value, sizeof value);
+            return 0;
+        }
 #endif
         if (r[1] != 0x5421) return -25;
         if (!valid(r[2], sizeof value, 0)) return -14;
@@ -1402,6 +1421,15 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
 
 int desktop_events_call(const word *r, thread_range valid, long *result) {
     int fd = (int)r[0];
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (r[8] >= 200 && r[8] <= 210 && fd >= 0 && fd < SESSION_MAX) {
+        int host = session_tcp_handle(fd);
+        if (host >= 0) {
+            *result = redirected_tcp(r, valid, fd, host);
+            return 1;
+        }
+    }
+#endif
     if ((r[8] == 35 || r[8] == 56 || r[8] == 79 || r[8] == 291 || r[8] == 48 || r[8] == 439) &&
         !in_range(fd) && local_path(r, valid, result)) return 1;
     switch (r[8]) {
@@ -1432,6 +1460,14 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         *result = backing_map(r, lookup((int)r[4]));
         break;
     case 73: return poll_many(r, valid, result);
+#ifdef LINXNU_DESKTOP_COMMANDS
+    case 269: {
+        struct object *o = lookup(fd);
+        if (!o || !o->resolver) return 0;
+        *result = name_batch(r, valid, fd, o);
+        break;
+    }
+#endif
     case 74: *result = signal_fd(r, valid); break;
     case 85:
         if ((fd != 0 && fd != 1) || (r[1] & ~(word)(CE | NB))) *result = -22;

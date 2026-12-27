@@ -1,5 +1,6 @@
 import concurrent.futures
 import contextlib
+import errno
 import os
 import re
 import select
@@ -9,6 +10,7 @@ import subprocess
 import threading
 import time
 
+from name_reply import name_reply
 from session import client_env, launch
 
 
@@ -50,6 +52,33 @@ def command_mode(*, has_desktop, network=False):
     return "--network-requests" if network is True else "--desktop-requests"
 
 
+_LOOKUPS = threading.BoundedSemaphore(8)
+
+
+def resolve_name(peer, query):
+    slots = _LOOKUPS
+    if not slots.acquire(blocking=False):
+        return
+    fd = peer.detach()
+
+    def answer():
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM, fileno=fd) as reply:
+                data = name_reply(query)
+                if data:
+                    reply.send(data, socket.MSG_DONTWAIT)
+        except OSError:
+            pass
+        finally:
+            slots.release()
+
+    try:
+        threading.Thread(target=answer, daemon=True).start()
+    except RuntimeError:
+        os.close(fd)
+        slots.release()
+
+
 class SessionBus:
     def __init__(self, control, daemon, identity=None, *, network=False):
         self.control = control
@@ -71,17 +100,20 @@ class SessionBus:
 
     def receive(self, channel, leader, desktop=None, members=None, process=None):
         try:
-            packet, files, flags, _ = socket.recv_fds(channel, 16, 2)
+            packet, files, flags, _ = socket.recv_fds(channel, 8 + 1232, 2)
         except ConnectionResetError:
             if process is None:
                 raise
             process.wait(timeout=2)
             return False
         try:
-            if len(packet) not in (8, 16) or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            if len(packet) < 8 or len(files) != 1 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
                 raise ValueError("Invalid command bus request")
             pid, service = struct.unpack_from("<ii", packet)
-            if len(packet) == 16 and service != 1:
+            if service == 16:
+                if self.network is not True or desktop is None or not 12 <= len(packet) - 8 <= 1232:
+                    raise ValueError("Invalid desktop hostname request")
+            elif len(packet) != 8 and (len(packet) != 16 or service != 1):
                 raise ValueError("Unexpected command identity")
             try:
                 if pid <= 0:
@@ -96,10 +128,19 @@ class SessionBus:
             with socket.socket(fileno=files[0]) as peer:
                 files.clear()
                 peer.set_inheritable(False)
-                if (peer.family != socket.AF_UNIX or peer.type != socket.SOCK_STREAM or
-                        peer.getsockname() or peer.getpeername()):
+                kind = socket.SOCK_DGRAM if service == 16 else socket.SOCK_STREAM
+                try:
+                    anonymous = (peer.family == socket.AF_UNIX and peer.type == kind and
+                                 not peer.getsockname() and not peer.getpeername())
+                except OSError as exc:
+                    if service == 16 and exc.errno in (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
+                        return True
+                    raise
+                if not anonymous:
                     raise ValueError("Expected an anonymous command bus socket")
-                if service == 1:
+                if service == 16:
+                    resolve_name(peer, packet[8:])
+                elif service == 1:
                     owner = struct.unpack_from("<ii", packet, 8) if len(packet) == 16 else None
                     self.accept(pid, peer.fileno(), owner)
                 elif service == 8 and desktop is not None and members is not None:

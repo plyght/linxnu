@@ -39,6 +39,11 @@ endif
 .PHONY: check-discard
 .PHONY: check-mixed-poll check-tcp
 check: check-discard check-mixed-poll check-tcp
+check-tcp: check-names
+.PHONY: check-names
+check-names:
+	python3 -ISB -Werror tests/local_names.py
+	python3 -ISB -Werror tests/name_channel.py
 check-mixed-poll check-tcp: check-%: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DBUNDLE -DSESSION -DLINXNU_THREADS -DLINXNU_DESKTOP_COMMANDS -fvisibility=hidden $(CLIENT_EXEC_LINK) -pthread tests/$(subst -,_,$*).c macos/events.c macos/exchange.c macos/process.c macos/terminal.c -o build/test-$*
 	./build/test-$*

@@ -466,10 +466,12 @@ Use the full spelling of each permission flag.
 
 With curl installed, request `--require curl` at setup. The desktop
 test uses Bash redirection and curl with a temporary certificate for a
-loopback HTTPS server. TLS runs in the Linux library supplied with curl.
-Use numeric addresses or curl's `--resolve` with a known address. The
-adapter does not currently provide DNS, listening sockets or general UDP.
-It leaves the installed resolver and certificate store unchanged.
+loopback HTTPS server. The installed Linux libraries handle TLS. For
+ordinary IPv4 and IPv6 hostname lookups, the adapter answers Linux DNS
+queries through the Mac's system resolver. This can expose queried names
+to the Mac's DNS provider. It leaves the installed resolver and certificate
+store unchanged. Listening sockets, general UDP, custom DNS servers and
+DNS record types other than A and AAAA are unsupported.
 
 The selected command set can contain just Bash and ordinary utilities.
 The compositor and sidebar still use Metal. Include `--require weston-simple-egl`

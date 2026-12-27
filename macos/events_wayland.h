@@ -1154,6 +1154,12 @@ static long message_call(const word *r, thread_range valid, int fd, struct objec
     long rc = vectors(&req, valid, header.vec, header.count);
     if (rc) return rc;
     if (!req.total || req.total > (1 << 20)) return -22;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->resolver && !receive) {
+        if (!accessible(&req, valid, 0)) return -14;
+        return name_query(o, &req);
+    }
+#endif
     struct rights rights = {0};
     if (!receive) {
         rc = outgoing(&header, &rights, o);

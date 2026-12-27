@@ -485,9 +485,54 @@ static int make_local(enum kind kind, int flags, int handle) {
 }
 
 #ifdef LINXNU_DESKTOP_COMMANDS
-static long tcp_open(const word *r) {
+static int network_enabled(void) {
     int access = SESSION_BUS | SESSION_NIRI | SESSION_WAYLAND | SESSION_TCP;
-    if (channel[0] < 0 || requests < 3 || session_pid <= 0 || services != access) return -97;
+    return channel[0] >= 0 && requests >= 3 && session_pid > 0 && services == access;
+}
+
+static long name_socket(const word *r) {
+    if (r[2] && r[2] != 17) return -93;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair)) return failure(errno);
+    int fd = pair[0] < 3 || pair[1] < 3 ? -9 :
+             configure(pair[0]) || configure(pair[1]) ? (int)failure(errno) : make_local(PEER, (int)r[1], pair[0]);
+    if (fd < 0) close_pair(pair);
+    else {
+        struct object *o = lookup(fd);
+        o->domain = (int)r[0];
+        o->resolver = pair[1];
+    }
+    return fd;
+}
+
+static long name_query(struct object *o, struct request *req) {
+    if (!network_enabled() || !o->peer[0]) return -107;
+    if (req->total < 12 || req->total > 1232) return -90;
+    struct {
+        int32_t pid, service;
+        unsigned char query[1232];
+    } record = {.pid = getpid(), .service = SESSION_TCP};
+    transfer(req, 0, 0, record.query, req->total);
+    return desktop_rights(requests, &record, 8 + req->total, o->resolver, -1) ? (long)req->total : -5;
+}
+
+static long name_batch(const word *r, thread_range valid, int fd, struct object *o) {
+    if (r[2] > 2) return -95;
+    for (word i = 0; i < r[2]; ++i) {
+        word header = r[1] + i * 64, result = header + sizeof(struct linux_message);
+        if (header < r[1] || result < header || !valid(result, 4, 1)) return i ? (long)i : -14;
+        word call[9] = {(word)fd, header, r[3], [8] = 211};
+        long rc = message_call(call, valid, fd, o);
+        if (rc < 0) return i ? (long)i : rc;
+        uint32_t n = (uint32_t)rc;
+        memcpy((void *)result, &n, 4);
+    }
+    return (long)r[2];
+}
+
+static long network_open(const word *r) {
+    if (!network_enabled()) return -97;
+    if ((r[1] & ~(word)(CE | NB)) == 2) return name_socket(r);
     if ((r[1] & ~(word)(CE | NB)) != 1 || (r[2] && r[2] != 6)) return -93;
     int domain = r[0] == 2 ? AF_INET : AF_INET6;
     int host = socket(domain, SOCK_STREAM, IPPROTO_TCP);
@@ -566,6 +611,42 @@ static long tcp_result(thread_range valid, word data, word size, const void *sou
     return 0;
 }
 
+static long name_call(const word *r, thread_range valid, int fd, struct object *o) {
+    uint32_t size = o->domain == 2 ? 16 : 28;
+    if (r[8] == 208 || r[8] == 209) {
+        if (!(o->domain == 2 ? !r[1] && r[2] == 11 : r[1] == 41 && r[2] == 25)) return -92;
+        if (r[8] == 209) return tcp_result(valid, r[3], r[4], &o->report_errors, sizeof(int), 1);
+        if (r[4] != sizeof(int)) return -22;
+        if (!valid(r[3], sizeof(int), 0)) return -14;
+        int report;
+        memcpy(&report, (void *)r[3], sizeof report);
+        o->report_errors = !!report;
+        return 0;
+    }
+    if (r[8] == 203) {
+        if (r[2] < size || r[2] > 128) return -22;
+        if (!valid(r[1], size, 0)) return -14;
+        uint16_t fields[2];
+        memcpy(fields, (void *)r[1], sizeof fields);
+        if (fields[0] != o->domain) return -97;
+        if (fields[1] != htons(53)) return -95;
+        if (o->peer[0] && memcmp(o->peer, (void *)r[1], size)) return -106;
+        memcpy(o->peer, (void *)r[1], size);
+        return 0;
+    }
+    if (!o->peer[0]) return -107;
+    if (r[8] == 205) return tcp_result(valid, r[1], r[2], o->peer, size, 0);
+    if (r[8] == 206) return io_wait(r, valid, fd, o);
+    if (r[8] != 207) return -95;
+    word read[9];
+    memcpy(read, r, sizeof read);
+    read[4] = 0;
+    long n = io_wait(read, valid, fd, o);
+    if (n < 0 || !r[4]) return n;
+    long rc = tcp_result(valid, r[4], r[5], o->peer, size, 0);
+    return rc ? rc : n;
+}
+
 static long tcp_name(const word *r, thread_range valid, struct object *o) {
     union tcp_address endpoint = {0};
     socklen_t length = sizeof endpoint;
@@ -633,11 +714,43 @@ static long tcp_call(const word *r, thread_range valid, int fd, struct object *o
     default: return -95;
     }
 }
+
+static long redirected_tcp(const word *r, thread_range valid, int fd, int host) {
+    if (!network_enabled()) return -9;
+    if (r[8] == 203) return -106;
+    if (r[8] == 206 || r[8] == 207) {
+        int reading = r[8] == 207;
+        if (r[4] || (r[3] & ~(reading ? 0x40ul : 0x4040ul))) return -95;
+        if (r[2] > INT_MAX) return -22;
+        if (r[3] & 0x40) {
+            struct request req = {.count = 1, .total = r[2], .vec = {{(void *)r[1], r[2]}}};
+            if (!accessible(&req, valid, reading)) return -14;
+            struct object peer = {.kind = PEER, .handle = host};
+            long n = stream_io(&peer, &req, reading);
+            desktop_session_io(fd, reading, n);
+            return n;
+        }
+        word call[9] = {r[0], r[1], r[2], [8] = reading ? 63 : 64};
+        return session_call(call);
+    }
+    if (r[8] == 210) {
+        if (r[1] > 2) return -22;
+        int how = r[1] == 0 ? SHUT_RD : r[1] == 1 ? SHUT_WR : SHUT_RDWR;
+        if (shutdown(host, how)) return failure(errno);
+        notify();
+        return 0;
+    }
+    union tcp_address address;
+    socklen_t size = sizeof address;
+    if (getsockname(host, &address.address, &size)) return failure(errno);
+    struct object peer = {.kind = PEER, .handle = host, .domain = address.address.sa_family == AF_INET ? 2 : 10};
+    return tcp_call(r, valid, fd, &peer);
+}
 #endif
 
 static long local_create(const word *r, thread_range valid) {
 #ifdef LINXNU_DESKTOP_COMMANDS
-    if (r[8] == 198 && (r[0] == 2 || r[0] == 10)) return tcp_open(r);
+    if (r[8] == 198 && (r[0] == 2 || r[0] == 10)) return network_open(r);
 #endif
     if ((int)r[0] != 1) return -97;
     if (((int)r[1] & ~(CE | NB)) != 1 || (int)r[2]) return -93;
@@ -853,6 +966,7 @@ static long socket_options(const word *r, thread_range valid, struct object *o) 
 static long local_call(const word *r, thread_range valid, int fd, struct object *o) {
     if (!local_socket(o)) return -88;
 #ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->resolver) return name_call(r, valid, fd, o);
     if (o->domain && r[8] != 206 && r[8] != 207 && r[8] != 210) return tcp_call(r, valid, fd, o);
 #endif
     switch (r[8]) {
