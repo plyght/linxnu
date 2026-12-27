@@ -65,7 +65,7 @@ struct object {
 #endif
     int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe, domain;
 #ifdef LINXNU_DESKTOP_COMMANDS
-    int resolver, report_errors;
+    int resolver, report_errors, display_listener;
 #endif
     struct node *node;
     char address[108], peer[108];
@@ -1422,6 +1422,17 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
 int desktop_events_call(const word *r, thread_range valid, long *result) {
     int fd = (int)r[0];
 #ifdef LINXNU_DESKTOP_COMMANDS
+    if (r[8] == 261 && (!r[0] || r[0] == (word)getpid()) && r[1] == 7) {
+        const word limit[2] = {LIMIT, LIMIT};
+        if ((r[2] && !valid(r[2], sizeof limit, 0)) || (r[3] && !valid(r[3], sizeof limit, 1)))
+            *result = -14;
+        else if (r[2] && memcmp((void *)r[2], limit, sizeof limit)) *result = -1;
+        else {
+            if (r[3]) memcpy((void *)r[3], limit, sizeof limit);
+            *result = 0;
+        }
+        return 1;
+    }
     if (r[8] >= 200 && r[8] <= 210 && fd >= 0 && fd < SESSION_MAX) {
         int host = session_tcp_handle(fd);
         if (host >= 0) {

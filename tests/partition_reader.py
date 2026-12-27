@@ -230,8 +230,18 @@ def offline():
                             capture_output=True, timeout=10)
     require(result.returncode == 2 and b"require --user NAME" in result.stderr,
             "Automatic selection skipped the account requirement")
+    result = subprocess.run([*command[:-1], "--setup", "5", "--user", "linxnu", "--authorize-read",
+                             "--x11-app", "xeyes", "--x11-app", "xclock", "--require", "xeyes", "--require", "Xwayland"],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    require(result.returncode == 2 and b"foreground macOS terminal" in result.stderr,
+            "Repeated X11 preparation failed to share its helpers or skipped read authorization")
     for options in (("--inspect",), ("--setup", "--user", "linxnu"), ("--desktop",), ("--check-desktop",),
                     ("--prepare-commands", "24"), ("--aurora-libs",)):
+        if options[0] != "--setup":
+            result = subprocess.run([*command[:-1], *options, "--x11-app", "xeyes"], stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=10)
+            require(result.returncode == 2 and b"--x11-app requires --pond or --setup" in result.stderr,
+                    "X11 app accepted outside Pond setup or launch")
         result = subprocess.run([*command[:-1], *options, "--timing"], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
         require(result.returncode == 2 and b"--timing requires --pond" in result.stderr,
@@ -251,6 +261,7 @@ def offline():
     status, reason = ((1, b"Metal buffers require macOS") if unprivileged() else
                       (2, b"Metal preflight requires an unprivileged process"))
     for options in (("--metal-buffers", "--desktop", "--pond-sidebar"), ("--pond", "--user", "linxnu"),
+                    ("--pond", "--user", "linxnu", "--x11-app", "xeyes", "--app", "launcher"),
                     ("--pond", "--user", "linxnu", "--network")):
         result = subprocess.run([*command[:-1], *options], env=dict(client_env(), LINXNU_METAL_SHM="cpu"),
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)

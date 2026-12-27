@@ -30,6 +30,7 @@ UNMOUNTED = "Linux unmounted. The partition was flushed, closed and released."
 RECOVERY = ("Clean shutdown could not be confirmed. Changes may already be on disk. "
             "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
 TARGETS = ("bash", "niri", "quickshell", "foot")
+X11_SUPPORT = ("Xwayland", "xkbcomp")
 
 
 def select_child(uid):
@@ -389,10 +390,15 @@ def check_commands(root):
     raise ValueError("Command verification did not complete")
 
 
-def check_desktop(root, cwd, errors, compositor, panel, *, foot=False, extra=()):
+def check_desktop(root, cwd, errors, compositor, panel, *, foot=False, extra=(), x11=()):
     commands = check_commands(root)
     if foot and not commands.get("foot"):
         raise DesktopMismatch("Foot or its installed dependencies did not match this build.")
+    if x11:
+        for name in (*X11_SUPPORT, *x11):
+            if not commands.get(name):
+                client = x11[0] if name in X11_SUPPORT else name
+                raise DesktopMismatch(f"Could not verify {name}. Repeat setup with --x11-app {client}.")
     if extra:
         try:
             names = available([BUILD / "media-selected-desktop"], commands, extra=extra)
@@ -416,12 +422,13 @@ def check_desktop(root, cwd, errors, compositor, panel, *, foot=False, extra=())
 
 
 @contextlib.contextmanager
-def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None, user=None, extra=()):
+def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None, user=None,
+                 extra=(), x11=()):
     binary = BUILD / "media-root" if service is None else service
     panel = BUILD / ("root-qs-egl" if egl else "root-qs")
     with root_service([binary], media_handles(fd, selection), cwd, errors, user=user) as root:
         session_owner(root, user)
-        commands = check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel], foot=foot, extra=extra)
+        commands = check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel], foot=foot, extra=extra, x11=x11)
         if report is not None:
             report.update(commands)
         yield root
@@ -429,9 +436,9 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
 
 @contextlib.contextmanager
 def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=False, service=None,
-                  compositor=None, panel=None, on_mounted=None, extra=()):
+                  compositor=None, panel=None, on_mounted=None, extra=(), x11=()):
     def verify(probe):
-        commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot, extra=extra)
+        commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot, extra=extra, x11=x11)
         report.update(commands)
         try:
             record.start()
@@ -483,7 +490,7 @@ def run_desktop(root, args, cwd, report):
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user),
                              extra=args.extra, network=args.network, discover=args.installed_apps,
-                             timing=args.timing) as state:
+                             timing=args.timing, x11=args.x11_app) as state:
         run_window(state)
 
 
@@ -503,7 +510,7 @@ def writable_desktop(uid, args):
             handles = writable_handles(selection, node, authorize=True)
             with writable_root(handles, cwd, errors, args.user, report, record,
                                service=[BUILD / service_name(args)], egl=args.qt_egl or args.pond_sidebar,
-                               foot=args.foot, extra=args.extra) as root:
+                               foot=args.foot, extra=args.extra, x11=args.x11_app) as root:
                 try:
                     print("Linux mounted read/write. Changes go to the selected partition.", file=sys.stderr)
                     run_desktop(root, args, cwd, report)
@@ -550,7 +557,7 @@ def desktop(uid, args):
         try:
             with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
                               service=BUILD / service_name(args), foot=args.foot, report=report, user=args.user,
-                              extra=args.extra) as root:
+                              extra=args.extra, x11=args.x11_app) as root:
                 if args.desktop:
                     run_desktop(root, args, cwd, report)
         except DesktopMismatch:
@@ -639,6 +646,9 @@ def main():
                         help="Require this program for --prepare-commands or --setup. Repeat for more programs.")
     parser.add_argument("--app", metavar="NAME", action="append", default=[],
                         help="Add a prepared executable to Pond's Apps menu. Repeat for more programs.")
+    parser.add_argument("--x11-app", metavar="NAME", action="append", default=[],
+                        help="Prepare an X11 program and its helpers with --setup or add it to Apps with --pond. "
+                             "Repeat for more programs.")
     parser.add_argument("--installed-apps", action="store_true",
                         help="Prioritize installed launchers during setup or list the verified programs in Pond.")
     parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
@@ -655,15 +665,23 @@ def main():
         parser.error("--timing requires --pond")
     if args.installed_apps and not args.pond and args.setup is None:
         parser.error("--installed-apps requires --pond or --setup")
-    args.extra = tuple((name, terminal) for terminal, names in ((False, args.app), (True, args.terminal_app))
-                       for name in names)
-    if args.extra:
-        if not args.pond:
-            parser.error("Use --app and --terminal-app with --pond.")
+    if (args.app or args.terminal_app) and not args.pond:
+        parser.error("Use --app and --terminal-app with --pond.")
+    args.x11_app = tuple(args.x11_app)
+    if args.x11_app:
+        if not args.pond and args.setup is None:
+            parser.error("--x11-app requires --pond or --setup")
+        if any(name in X11_SUPPORT for name in args.x11_app):
+            parser.error("Use an X11 client name with --x11-app. Xwayland and xkbcomp are included automatically.")
+    apps = (*args.app, *args.x11_app)
+    extra = tuple((name, terminal) for terminal, names in ((False, apps), (True, args.terminal_app))
+                  for name in names)
+    if extra:
         try:
-            extra_commands(args.extra)
+            extra_commands(extra)
         except ValueError as error:
             parser.error(str(error))
+    args.extra = extra if args.pond else ()
     if args.archives is not None and args.setup is None:
         parser.error("--archives requires --setup")
     if args.kit is not None and args.setup is None:
@@ -676,6 +694,8 @@ def main():
         args.metal_buffers = args.pond
         if args.setup is not None and args.foot and "foot" not in args.require:
             args.require.append("foot")
+        if args.setup is not None and args.x11_app:
+            args.require.extend(name for name in (*X11_SUPPORT, *args.x11_app) if name not in args.require)
     if args.setup is not None and (args.window or args.read_write):
         parser.error("--setup is read-only and does not open a window")
     limit = args.setup if args.setup is not None else args.prepare_commands

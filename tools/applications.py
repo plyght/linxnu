@@ -320,6 +320,8 @@ def requests(buffer, data, names):
 
 
 class Application:
+    display = None
+
     def __init__(self, line, command, root, cwd, errors, bus, session):
         self.stack = contextlib.ExitStack()
         try:
@@ -334,6 +336,9 @@ class Application:
             self.stack.close()
             raise
 
+    def streams(self):
+        yield self.stream
+
     def service(self, ready):
         if self.stream in ready:
             try:
@@ -345,6 +350,52 @@ class Application:
             return True
         self.stack.close()
         return False
+
+
+class XApplication(Application):
+    def __init__(self, number, line, command, root, cwd, errors, bus, session):
+        self.display = number
+        self.bus = bus
+        address = b":" + str(number).encode("ascii")
+        self.client = None
+        self.pending = (b"export DISPLAY=" + address + b"; " + line, command, root, cwd, errors, bus, session)
+        self.closing = False
+        self.deadline = time.monotonic() + 30
+        super().__init__(b"exec /usr/bin/Xwayland " + address +
+                         b" -shm -nolisten tcp -dumbSched -terminate -geometry 1024x768",
+                         command, root, cwd, errors, bus, session)
+
+    def streams(self):
+        yield self.stream
+        if self.client is not None:
+            yield self.client.stream
+
+    def finish_client(self):
+        try:
+            if self.process.poll() is not None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.client.process.wait(timeout=2)
+        finally:
+            self.client.stack.close()
+
+    def service(self, ready):
+        if not super().service(ready):
+            return False
+        if self.client is None:
+            if self.bus.display_ready(self.display, self.process.pid):
+                self.client = Application(*self.pending)
+                self.stack.callback(self.finish_client)
+            elif time.monotonic() >= self.deadline:
+                self.stack.close()
+                return False
+        elif self.closing:
+            if time.monotonic() >= self.deadline:
+                self.stack.close()
+                return False
+        elif not self.client.service(ready):
+            self.closing = True
+            self.deadline = time.monotonic() + 3
+        return True
 
 
 def close_windows(session, apps):
@@ -365,12 +416,12 @@ def close_windows(session, apps):
                 stack.callback(app.stack.close)
 
 
-def serve(control, entries, command, root, cwd, errors, bus, session):
+def serve(control, entries, command, root, cwd, errors, bus, session, x11=()):
     buffer = b""
     apps = []
     try:
         while True:
-            sockets = [control, *(app.stream for app in apps if app.stream.fileno() >= 0)]
+            sockets = [control, *(stream for app in apps for stream in app.streams() if stream.fileno() >= 0)]
             ready = select.select(sockets, [], [], 0.25 if apps else None)[0]
             apps = [app for app in apps if app.service(ready)]
             if control in ready:
@@ -382,15 +433,24 @@ def serve(control, entries, command, root, cwd, errors, bus, session):
                     return
                 buffer, pending = requests(buffer, data, entries)
                 for name in pending:
-                    if len(apps) < 8:
-                        apps.append(Application(entries[name], command, root, cwd, errors, bus, session))
+                    if len(apps) >= 8:
+                        break
+                    args = (entries[name], command, root, cwd, errors, bus, session)
+                    if name in x11:
+                        used = {app.display for app in apps}
+                        number = next(i for i in range(1, 9) if i not in used)
+                        apps.append(XApplication(number, *args))
+                    else:
+                        apps.append(Application(*args))
     finally:
         close_windows(session, apps)
 
 
 @contextlib.contextmanager
-def menu(names, command, root, cwd, errors, bus, session, *, writable=False, extra=(), keywords=None):
+def menu(names, command, root, cwd, errors, bus, session, *, writable=False, extra=(), keywords=None, x11=()):
     entries = menu_commands(names, writable=writable, extra=extra)
+    if len(set(x11)) != len(x11) or any((name, False) not in extra for name in x11):
+        raise ValueError("X11 applications require verified graphical commands")
     if not entries:
         yield None
         return
@@ -407,7 +467,7 @@ def menu(names, command, root, cwd, errors, bus, session, *, writable=False, ext
         options = [[name, terms] if terms else name for name, terms in visible.items()]
         parent.sendall(json.dumps(options, separators=(",", ":")).encode("ascii") + b"\n")
         worker = pool.submit(serve, parent, {name: entries[name] for name in visible}, command, channel,
-                             cwd, errors, bus, session)
+                             cwd, errors, bus, session, x11)
         try:
             yield panel
         finally:

@@ -1046,6 +1046,14 @@ long session_call(const slot *r) {
     case 135: return mask_signals(r);
     case 166: return rpc(nr, x, 0, 0, 0);
     case 158: return rpc(nr, x, 0, 0, 0);
+    case 144: case 146: {
+        int first = nr == 144 ? 176 : 174;
+        long id = rpc(first, 0, 0, 0, 0);
+        if (id < 0) return id;
+        long effective = rpc(first + 1, 0, 0, 0, 0);
+        if (effective < 0) return effective;
+        return id == effective && (unsigned)x == id ? 0 : -1;
+    }
     case 148: case 150: {
         for (unsigned i = 0; i < 3; i++)
             if (!valid(r[i], sizeof(unsigned), 1)) return -14;

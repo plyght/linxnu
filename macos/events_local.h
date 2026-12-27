@@ -50,7 +50,7 @@ static int join_terminal(void) {
 static int receive_command_peer(int fd, int expected) {
     int peer;
     if (!lx_pool_reply(fd, (unsigned char)expected, &peer)) {
-        fprintf(stderr, "Desktop command channel %c failed (errno %d)\n", expected, errno);
+        if (expected != 'X') fprintf(stderr, "Desktop command channel %c failed (errno %d)\n", expected, errno);
         return -1;
     }
     if (peer >= 3 && lx_unnamed_socket(peer, SOCK_STREAM) && !configure(peer)) {
@@ -773,6 +773,68 @@ static long local_create(const word *r, thread_range valid) {
     return 0;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static int display_key(const char *path, size_t size) {
+    static const char prefix[] = "/tmp/.X11-unix/X";
+    int abstract = !*path;
+    if (size < sizeof prefix + abstract || strncmp(path + abstract, prefix, sizeof prefix - 1)) return -1;
+    const char *number = path + abstract + sizeof prefix - 1;
+    const char *cursor = number;
+    unsigned key;
+    if (!decimal(&cursor, 15, &key) || *cursor || (*number == '0' && cursor != number + 1) ||
+        (abstract && size != (size_t)(cursor-path))) return -1;
+    return (int)key + 16 * abstract;
+}
+
+static int display_peer(int link, int *pid) {
+    int fd = receive_command_peer(link, 'X');
+    if (fd < 0) return -1;
+    int32_t id = 0;
+    ssize_t n;
+    do n = recv(fd, &id, sizeof id, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    if (n != sizeof id || id <= 0) {
+        close(fd);
+        return -1;
+    }
+    *pid = id;
+    return fd;
+}
+
+static long display_request(struct object *o, int key, int bind_name, const char *path) {
+    if (requests < 3 || session_pid <= 0 || !(services & SESSION_WAYLAND)) return -2;
+    int pair[2], rc = pair_create(pair);
+    if (rc) return rc;
+    int32_t request[] = {getpid(), bind_name ? 32 : 64, key};
+    if (!desktop_rights(requests, request, sizeof request, pair[1], -1)) {
+        close_pair(pair);
+        return -111;
+    }
+    close(pair[1]);
+    if (bind_name) {
+        if (!lx_pool_reply(pair[0], 'B', NULL)) {
+            close(pair[0]);
+            return -98;
+        }
+        o->handle = pair[0];
+        o->display_listener = 1;
+    } else {
+        int peer = display_peer(pair[0], &o->peer_pid);
+        close(pair[0]);
+        if (peer < 0) return -111;
+        o->handle = peer;
+        o->kind = PEER;
+    }
+    char *address = bind_name ? o->address : o->peer;
+    if (key >= 16) {
+        *address++ = '@';
+        ++path;
+    }
+    memcpy(address, path, strlen(path) + 1);
+    refresh(o, IN | OUT | HUP);
+    return 0;
+}
+#endif
+
 static long local_bind_or_connect(const word *r, thread_range valid, struct object *o) {
     struct unix_name name = {0};
     if (o->kind != UNBOUND || o->node) return -22;
@@ -783,6 +845,9 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
     int lock_file, bind_name = r[8] == 200;
     if (!memchr(name.path, 0, sizeof name.path)) return -36;
 #ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->display_listener) return -22;
+    int key = display_key(name.path, r[2] - 2);
+    if (key >= 0) return display_request(o, key, bind_name, name.path);
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return command_peer(o, name.path, SESSION_BUS);
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-niri")) return command_peer(o, name.path, SESSION_NIRI);
     char display[64];
@@ -831,10 +896,20 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
 }
 
 static long listen_local(const word *r, struct object *o) {
-    if (!o->node || (o->kind != UNBOUND && o->kind != LISTENER)) return -22;
+    if (o->kind != UNBOUND && o->kind != LISTENER) return -22;
     int limit = (int)r[1];
     if (limit < 0 || limit > BACKLOG) limit = BACKLOG;
     if (!limit) limit = 1;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->display_listener) {
+        if (o->kind == LISTENER) return 0;
+        if (!lx_pool_tag(o->handle, (unsigned char)limit, -1)) return -5;
+        o->kind = LISTENER;
+        refresh(o, IN);
+        return 0;
+    }
+#endif
+    if (!o->node) return -22;
     int pair[2] = {-1, -1};
     if (o->kind != LISTENER) {
         if (pipe(pair)) return failure(errno);
@@ -861,12 +936,13 @@ static long address_output(thread_range valid, word data, word pointer, const ch
     uint32_t length;
     memcpy(&length, (void *)pointer, 4);
     if (length > INT_MAX) return -22;
-    uint32_t full = *path ? (uint32_t)strlen(path) + 3 : 2;
+    uint32_t full = *path ? (uint32_t)strlen(path) + 3 - (*path == '@') : 2;
     if (length > full) length = full;
     if (length && !valid(data, length, 1)) return -14;
     if (copy) {
         struct unix_name address = {.family = 1};
         if (*path) memcpy(address.path, path, full - 2);
+        if (*path == '@') address.path[0] = 0;
         if (length) memcpy((void *)data, &address, length);
         memcpy((void *)pointer, &full, 4);
     }
@@ -884,6 +960,41 @@ static long accept_local(const word *r, thread_range valid, int fd, struct objec
             long rc = address_output(valid, r[1], r[2], "", 0);
             if (rc) return rc;
         }
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (o->display_listener) {
+            struct survey s = {.until = UINT64_MAX, .count = 1};
+            s.fds[0] = (struct pollfd){o->handle, POLLIN, 0};
+            int rc = poll(s.fds, 1, 0);
+            if (rc < 0) return failure(errno);
+            if (!rc) {
+                if (o->flags & NB) return -11;
+                signal_pending();
+                rc = wait_survey(&s);
+                if (rc) return rc;
+                continue;
+            }
+            int pid;
+            int stream = display_peer(o->handle, &pid);
+            if (stream < 0) return -103;
+            refresh(o, IN);
+            if (!lx_pool_tag(o->handle, 'A', -1)) {
+                close(stream);
+                return -5;
+            }
+            int accepted = make_local(PEER, flags, stream);
+            if (accepted < 0) {
+                close(stream);
+                return accepted;
+            }
+            struct object *peer = lookup(accepted);
+            memcpy(peer->address, o->address, sizeof peer->address);
+            peer->peer_pid = pid;
+            peer->passcred = o->passcred;
+            long result = r[1] ? address_output(valid, r[1], r[2], "", 1) : 0;
+            if (result) release(accepted);
+            return result ? result : accepted;
+        }
+#endif
         pthread_mutex_lock(&local_lock);
         struct node *n = o->node;
         if (n->count) {

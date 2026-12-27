@@ -1,0 +1,238 @@
+{
+  "core/nettle-4.0-1-aarch64.pkg.tar.xz": [
+    "0912dee3f6f20361e607e7101f39345af7ca9fe7bc51a4ba34620468f8949300",
+    "7997c704dd94c86f17e09159b944eb28d622248a8b270a0d530f5d314333930a",
+    [
+      "usr/lib/libnettle.so.9.0",
+      "libnettle.so.9",
+      "1f106fa9c0d264fcbb7384f8a0e045b7e6e88534c3c77f9c3d721f79a5dcb4ab"
+    ]
+  ],
+  "core/util-linux-libs-2.42.4-1-aarch64.pkg.tar.xz": [
+    "fc33959229b44ee81ab4c66177783b65cae4390868552a81493dc94be0cf9c60",
+    "b62f849fce0b35cb1891db98d6d0894688db8020ea5eae2bc30ec6d15eebfa7d",
+    [
+      "usr/lib/libuuid.so.1.3.0",
+      "libuuid.so.1",
+      "98f5106993cd1523eff94cfb46380fd802071113eb6b4e4895042d3bd3c33dc8"
+    ]
+  ],
+  "extra/libdecor-0.2.5-1-aarch64.pkg.tar.xz": [
+    "af8fc60c81c611bc74935468fb99b6651f69a1cdf67a7f84eb09fee6fb664016",
+    "920eacb95309b7b3c7270af6adb707c0a1477d262a99d639633485fb8f9c1d96",
+    [
+      "usr/lib/libdecor-0.so.0.200.5",
+      "libdecor-0.so.0",
+      "45cb33d962df0552c79d7bc802019095ec9a77270aa8dcefb30b394077da23a5"
+    ]
+  ],
+  "extra/libei-1.6.0-2-aarch64.pkg.tar.xz": [
+    "b35ad9f62bb07ccb598b96e0aad7a218fb3d1bf0b816047283514efb9e63a361",
+    "472a793db1c0da20e0a1d54148c2ed9767878f0fdd9d667a2d4838d7dd56dfe3",
+    [
+      "usr/lib/libei.so.1.6.0",
+      "libei.so.1",
+      "b801dc5a202cc43687451c1efc213d3fa8c65fa7118cbf7e612303f436bfdb8d"
+    ],
+    [
+      "usr/lib/liboeffis.so.1.6.0",
+      "liboeffis.so.1",
+      "44e1c131be35a950d9b772ef2f7221978ca5a9fb8b3bb89c34c168b7f41cb766"
+    ]
+  ],
+  "extra/libepoxy-1.5.10-3-aarch64.pkg.tar.xz": [
+    "8bb73da9e2df09cf7798904a8709dfb49826a7a9c593a166cddd4a891a280724",
+    "8f9a4c233d4065dab5ff88a0eeeab276d92d124911432182a5be681cb12bb096",
+    [
+      "usr/lib/libepoxy.so.0.0.0",
+      "libepoxy.so.0",
+      "3e96fcda5f5843be7fcca2ba5aeac6fa09d73429a23baabf02d45af7b2d21ebc"
+    ]
+  ],
+  "extra/libfontenc-1.1.10-1-aarch64.pkg.tar.xz": [
+    "4f3ae4fff1e0027b1e38a457f161bf33b80c5f96fe0f7cb744cc8df1b64e8b5a",
+    "7d225ddc3048cdc45e9d96d677eb2031e44f2591f56000da3e8fe387290bab53",
+    [
+      "usr/lib/libfontenc.so.1.0.0",
+      "libfontenc.so.1",
+      "f7b16f2d92b29f5e486bb97a5b875f31cba252c1707c920041b3c728a70b3846"
+    ]
+  ],
+  "extra/libglvnd-1.7.1-1-aarch64.pkg.tar.xz": [
+    "15c792ef5fa3c937693f8a581f8ced9d9b60710a4fa61bdaa5e5a16b434bee6b",
+    "ac25990791f9f08b92587e65434287299f5f15634b82004816532f9b2b487bef",
+    [
+      "usr/lib/libGL.so.1.7.0",
+      "libGL.so.1",
+      "9e1b475aa3b9cb64bf26de6beb909e0c2ae84ab24b16d90bbf5ea9ee714271e8"
+    ]
+  ],
+  "extra/libice-1.1.2-1-aarch64.pkg.tar.xz": [
+    "a4ad016e993915e0aba8037ef0b9602ee55d9198b115c5d76a3397a4dda3c846",
+    "ff4955421894457a1ce4203f34f7dc3053f0c16c20a20bc9761d4e63f6657240",
+    [
+      "usr/lib/libICE.so.6.3.0",
+      "libICE.so.6",
+      "28e0c7efd0c1b580cba0c31854ec8b8b97bf9772626b744431a8047566b1fba7"
+    ]
+  ],
+  "extra/libsm-1.2.6-1-aarch64.pkg.tar.xz": [
+    "023fe454c714f591cf3f6c1cf0fc07d61779d96b71836bffdd8e8b07536bfb8c",
+    "07630c426259d3a8c0df405608566a68619eb01aeae11918aca682d2541651fb",
+    [
+      "usr/lib/libSM.so.6.0.1",
+      "libSM.so.6",
+      "abe71df9e0d406d5948cfc8198169fb51faf0c1c262b5deb34b9f94fcbb6d692"
+    ]
+  ],
+  "extra/libx11-1.8.14-1-aarch64.pkg.tar.xz": [
+    "0cdaa6fafbcfddc005d6e30ae1f0a00d1692879f05cc12eb4f002d86a15f6e29",
+    "c170426815020e7a116af59bdddd9260ac42dda9ee4a7e5b8a5873972a1cdc87",
+    [
+      "usr/lib/libX11-xcb.so.1.0.0",
+      "libX11-xcb.so.1",
+      "cd1f732ea4411192f1fb2a26c0d3601450068b8bc00b1093b9f880748e549af3"
+    ]
+  ],
+  "extra/libxcb-1.17.0-1-aarch64.pkg.tar.xz": [
+    "329a41249a09b4bb7f9b5f9694c1848c971188243cc1c0a479df4227800214c0",
+    "a1bec28878ff180682133e01d06c3db19fb56e174cb8f8f6bcce1e560edbf0a2",
+    [
+      "usr/lib/libxcb-damage.so.0.0.0",
+      "libxcb-damage.so.0",
+      "589bbda24ed3448b8a19e0c20c4f2466695db55a3e509dbed8b84a22cf783159"
+    ],
+    [
+      "usr/lib/libxcb-present.so.0.0.0",
+      "libxcb-present.so.0",
+      "edfb8b41ba9044ed1f771734a359d4aec994265127c5b5a07d0533b760f85c78"
+    ],
+    [
+      "usr/lib/libxcb-xfixes.so.0.0.0",
+      "libxcb-xfixes.so.0",
+      "b9b96393f66544f003c51e8c467793f64847fe5cfcef17b82e96c45944a70dd4"
+    ]
+  ],
+  "extra/libxcursor-1.2.3-1-aarch64.pkg.tar.xz": [
+    "9102597b8989250aa23379202a95ae15e2c7816e573d9bc81bc1bf4bc77b646f",
+    "2c6acac563b51fa89de026b0bfd02eb1603904a58224eac0baf12a84854d9f61",
+    [
+      "usr/lib/libXcursor.so.1.0.2",
+      "libXcursor.so.1",
+      "1ce887ea4c05c75818e7cc24968c867b2191624223c8f3358b5bfa2ce48d72a6"
+    ]
+  ],
+  "extra/libxcvt-0.1.3-1-aarch64.pkg.tar.xz": [
+    "4eadab34ee20d01d83f4b46dc040ec0de0e468b754be0c184d55d8fddd966d8a",
+    "d8249ce58f6ec002cc3c412b9efcb9d5b428da523b873b3f2e642caad38bbcf8",
+    [
+      "usr/lib/libxcvt.so.0.1.3",
+      "libxcvt.so.0",
+      "df0d5d693d6fb652e7113d63b07ab6534549d9c05054d3dd6a6e2aec82ad27bd"
+    ]
+  ],
+  "extra/libxfixes-6.0.2-1-aarch64.pkg.tar.xz": [
+    "be025023ed05babf0372515e8346128f5dd7eccd82fd51be6c3c88eb8881d7a2",
+    "ab8ac60a762d1bdc3742ef15aad4dbe241197794fa75d8343ec68e6f8f25ef26",
+    [
+      "usr/lib/libXfixes.so.3.1.0",
+      "libXfixes.so.3",
+      "9df0e400823971f414abef56897aff6444926a88bb30222029c2c4fec9ee6afa"
+    ]
+  ],
+  "extra/libxfont2-2.0.10-1-aarch64.pkg.tar.xz": [
+    "052e20998f98d19aaf53e93a87a602dbfc676aab60e3657460c4c8fabfc01fb9",
+    "fe8eeac4a0bfae854947e79d9ec7cf3011bcaedb270b8a20779f897ae67e6d8a",
+    [
+      "usr/lib/libXfont2.so.2.0.0",
+      "libXfont2.so.2",
+      "66438ad44c6371464b70c08f918181316df844a695bbde08003312ac99979e98"
+    ]
+  ],
+  "extra/libxi-1.8.4-1-aarch64.pkg.tar.xz": [
+    "293a34587a9b640cf14a0004684a8bf68065ddfc19d188a2ba71b25ed3944520",
+    "3f49ecea50d0852e418bfa6e6df2eaedd6c4adcf01c3bc49a2b331849e2be8bc",
+    [
+      "usr/lib/libXi.so.6.1.0",
+      "libXi.so.6",
+      "59e8c327969e062c995234e4eca706184987bca511b4818e4063930f45c45380"
+    ]
+  ],
+  "extra/libxkbfile-1.2.0-1-aarch64.pkg.tar.xz": [
+    "cb98c65dd555dc3bd7dfbeb2745966da3631be2ac218bcf234f73bdf6ea33deb",
+    "d9956ae271f5a2d477e3fc4b998e38228776d89008cedecad389558c59fec552",
+    [
+      "usr/lib/libxkbfile.so.1.0.2",
+      "libxkbfile.so.1",
+      "edb219b8caca67174d26ad76f8eb48dff4f037099b40a452e28989132279b0af"
+    ]
+  ],
+  "extra/libxmu-1.3.1-1-aarch64.pkg.tar.xz": [
+    "598e2e2422a1136171264744c54dd0d1e884a2c6c86d6850611c2128dc976362",
+    "3b3194ac3ad4ad6d21302e4c1c0b21b025b56cb8d30d3930c3e6d74a690c9860",
+    [
+      "usr/lib/libXmu.so.6.2.0",
+      "libXmu.so.6",
+      "1c866a6e565d8bc4cf179a553f31d94773a1fae04800cc460ac577c49014739b"
+    ],
+    [
+      "usr/lib/libXmuu.so.1.0.0",
+      "libXmuu.so.1",
+      "4c830ef295dbe7d5627795e40e599650e073f5fe3085b850548c02f7365718e8"
+    ]
+  ],
+  "extra/libxshmfence-1.3.3-1-aarch64.pkg.tar.xz": [
+    "d137d6cc13a75284267cd56beabfde6094fb1a4f8fb373af555c2e47c0e6b636",
+    "453600aa081f78b0abac4271afec2a958b0bb7ede005b7c0cbfd9534b150dd86",
+    [
+      "usr/lib/libxshmfence.so.1.0.0",
+      "libxshmfence.so.1",
+      "8d8678ee3b1d6a235c2d45bf5ac83f87f551fc6928c8cc22f2dd91703a3560c9"
+    ]
+  ],
+  "extra/libxt-1.3.1-1-aarch64.pkg.tar.xz": [
+    "5361b689b6db0dffa3bc7131d45e29e3e291e7da93b00f3b2fe3ec688d84ff38",
+    "59db5836bd32911e75eac9fe0808944bc40fc3d93fa8a906bd10a721c60fc5af",
+    [
+      "usr/lib/libXt.so.6.0.0",
+      "libXt.so.6",
+      "17faf86e7c09bd9ce7e50b657617b0cfc3cfcf0157982f8ee5479214fa323e0a"
+    ]
+  ],
+  "extra/xorg-xeyes-1.3.1-1-aarch64.pkg.tar.xz": [
+    "353b7d8c3394e58d5ce8ffef22c9d876434a08858bab550cbbbdc830861631ab",
+    "084124e75815ec966acb3f819c88a76dcf6a89d19f7b07697acec06ba7ab0d19",
+    [
+      "usr/bin/xeyes",
+      "xeyes",
+      "cb2533bd155786843521902a36d7e75945461b167eb5cd5219d803bd35321cec"
+    ]
+  ],
+  "extra/xorg-xkbcomp-1.5.0-1-aarch64.pkg.tar.xz": [
+    "7c30d6aa484ff17ab36c3c33ae145195831458751e901b96b92b3398abc96611",
+    "6f0399b176194fc92bcdaed19fc08ccff28c1d3015b6a99a577df4fa283ae981",
+    [
+      "usr/bin/xkbcomp",
+      "xkbcomp",
+      "5dfe97f3f35bfdff3aea567426fce1727492f7c573d92e4ab7199641b8be3b2c"
+    ]
+  ],
+  "extra/xorg-xsetroot-1.1.4-1-aarch64.pkg.tar.xz": [
+    "6c58a2f930c7c91337b3d97eb5164f2c9651d5a66c9f596f25c6f20323d8eaa4",
+    "6112a623389ae90077aa84e18f98b51cfd26e824b5b32195496cc47be8be3734",
+    [
+      "usr/bin/xsetroot",
+      "xsetroot",
+      "0054da60d73ccc67120429e6038e5e6366bcb8e2bb3970c20b81e16122a18497"
+    ]
+  ],
+  "extra/xorg-xwayland-26.1.0-1-aarch64.pkg.tar.xz": [
+    "78837ec1fa4304e6c062f79a8668d81b16e22effb69b2c185d8c2b38f8cf487b",
+    "f3bc810ddbac60a5fc5c31a38846e9d2708ed246706ccfa689f3cf5f99847ed1",
+    [
+      "usr/bin/Xwayland",
+      "Xwayland",
+      "ca62f9ced042555fc1614375d37a469d7c0264870ca0a426e8f098ab873d9732"
+    ]
+  ]
+}

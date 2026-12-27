@@ -79,6 +79,45 @@ def resolve_name(peer, query):
         slots.release()
 
 
+class DisplayListener:
+    def __init__(self, peer, pid):
+        self.channel = peer.dup()
+        self.channel.setblocking(False)
+        self.pid = pid
+        self.limit = self.credit = 0
+
+    def drain(self):
+        while True:
+            try:
+                data = self.channel.recv(17)
+            except BlockingIOError:
+                return True
+            except OSError:
+                return False
+            if not data:
+                return False
+            for value in data:
+                if not self.limit and 1 <= value <= 16:
+                    self.limit = self.credit = value
+                elif value == ord("A") and self.credit < self.limit:
+                    self.credit += 1
+                else:
+                    return False
+
+    def connect(self, peer, pid):
+        if not self.credit:
+            return False
+        server, client = socket.socketpair()
+        with server, client:
+            if (client.send(struct.pack("<i", pid), socket.MSG_DONTWAIT) != 4 or
+                    server.send(struct.pack("<i", self.pid), socket.MSG_DONTWAIT) != 4):
+                return False
+            if socket.send_fds(self.channel, [b"X"], [server.fileno()]) != 1:
+                return False
+            self.credit -= 1
+            return socket.send_fds(peer, [b"X"], [client.fileno()]) == 1
+
+
 class SessionBus:
     def __init__(self, control, daemon, identity=None, *, network=False):
         self.control = control
@@ -86,6 +125,60 @@ class SessionBus:
         self.identity = identity
         self.network = network
         self.lock = threading.Lock()
+        self.displays = {}
+        self.display_lock = threading.Lock()
+
+    def close_displays(self):
+        with self.display_lock:
+            if self.displays is not None:
+                for listener in self.displays.values():
+                    listener.drain()
+                    listener.channel.close()
+                self.displays = None
+
+    def display_listener(self, key):
+        listener = self.displays.get(key)
+        if listener and not listener.drain():
+            self.displays.pop(key).channel.close()
+            return None
+        return listener
+
+    def display_ready(self, number, pid):
+        with self.display_lock:
+            if self.displays is None or not 0 <= number <= 15:
+                return False
+            listener = self.display_listener(number)
+            return listener is not None and listener.pid == pid and listener.credit > 0
+
+    def display(self, peer, pid, key, bind):
+        peer.setblocking(False)
+        try:
+            peer.recv(1)
+            return
+        except BlockingIOError:
+            pass
+        except OSError:
+            return
+        with self.display_lock:
+            if self.displays is None:
+                return
+            listener = self.display_listener(key)
+            try:
+                if bind and listener is None:
+                    listener = DisplayListener(peer, pid)
+                    try:
+                        if peer.send(b"B") == 1:
+                            self.displays[key] = listener
+                            return
+                    finally:
+                        if key not in self.displays:
+                            listener.channel.close()
+                elif not bind and listener and listener.connect(peer, pid):
+                    return
+            except OSError:
+                pass
+            with contextlib.suppress(OSError):
+                peer.send(b"E")
 
     def accept(self, pid, fd, identity=None):
         if identity != self.identity:
@@ -113,6 +206,12 @@ class SessionBus:
             if service == 16:
                 if self.network is not True or desktop is None or not 12 <= len(packet) - 8 <= 1232:
                     raise ValueError("Invalid desktop hostname request")
+            elif service in (32, 64):
+                if desktop is None or len(packet) != 12:
+                    raise ValueError("Invalid desktop display request")
+                key, = struct.unpack_from("<i", packet, 8)
+                if not 0 <= key < 32:
+                    raise ValueError("Invalid desktop display number")
             elif len(packet) != 8 and (len(packet) != 16 or service != 1):
                 raise ValueError("Unexpected command identity")
             try:
@@ -133,13 +232,15 @@ class SessionBus:
                     anonymous = (peer.family == socket.AF_UNIX and peer.type == kind and
                                  not peer.getsockname() and not peer.getpeername())
                 except OSError as exc:
-                    if service == 16 and exc.errno in (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
+                    if service in (16, 32, 64) and exc.errno in (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
                         return True
                     raise
                 if not anonymous:
                     raise ValueError("Expected an anonymous command bus socket")
                 if service == 16:
                     resolve_name(peer, packet[8:])
+                elif service in (32, 64):
+                    self.display(peer, pid, key, service == 32)
                 elif service == 1:
                     owner = struct.unpack_from("<ii", packet, 8) if len(packet) == 16 else None
                     self.accept(pid, peer.fileno(), owner)
@@ -254,9 +355,11 @@ def session_bus(command, cwd, errors, *, identity=None, network=False):
             with daemon.stdin:
                 daemon.stdin.write(config)
             address(daemon.stdout)
+            bus = SessionBus(control, daemon, identity, network=network)
             try:
-                yield SessionBus(control, daemon, identity, network=network)
+                yield bus
             finally:
+                bus.close_displays()
                 control.close()
                 if daemon.wait(timeout=15) != 0:
                     raise RuntimeError(f"Linux session bus exited with status {daemon.returncode}")

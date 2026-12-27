@@ -539,6 +539,27 @@ read-only check. The menu accepts no command arguments. An executable
 that needs other services, plugins or system calls may still fail after
 launch. Use only programs you trust with the selected account and files.
 
+For a Linux X11 program such as xeyes, pass `--x11-app xeyes` at both
+steps. Repeat the option for additional clients. Setup selects the
+installed Xwayland server, xkbcomp and the requested programs. Before
+writable access, the launcher checks those files and their libraries
+on the read-only mount. Keyboard data including the PC geometry must
+already be available to xkbcomp.
+
+```sh
+python3 -B loader/media.py --setup --user USER --authorize-read --x11-app xeyes
+python3 -B loader/media.py --pond --user USER --authorize-read --x11-app xeyes
+```
+
+Choosing an X11 app starts an unprivileged Xwayland process and assigns
+the app a private display inside the Linux session. All of that app's X
+windows share a single Niri window. Closing it disconnects those clients.
+The display accepts connections from processes in this session, so only
+run trusted programs together. It creates no Mac X11 socket and listens
+on no TCP port. This mode uses shared memory for drawing. X11 OpenGL,
+window management inside that display and general X11 compatibility
+remain unverified.
+
 Add `--require vkcube` or `--require vulkaninfo` to setup to select those
 installed Arch Vulkan tools. Weston's `--require weston-simple-vulkan`
 adds **Vulkan triangle** to Apps. Setup requires the selected programs and their

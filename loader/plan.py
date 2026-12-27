@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import shutil
@@ -49,6 +50,10 @@ def annotations(elf, path=None, *, embedded_data=False):
 
 
 def read_annotations(elf, lines, *, embedded_data=False):
+    constants = ()
+    if (elf.name == "libnettle.so.9" and hashlib.sha256(elf.data).hexdigest() ==
+            "1f106fa9c0d264fcbb7384f8a0e045b7e6e88534c3c77f9c3d721f79a5dcb4ab"):
+        constants = (0x18960, 0x18964, 0x37d80, 0x37d84, 0x380d0, 0x380d4)
     sections = {r[3]: (r[4] - r[3], r[3] + r[5]) for r in elf.sections.values() if r[2] & 4 and r[5]}
     count = sum(r[5] for r in elf.sections.values() if r[2] & 4)
     shadow = []
@@ -71,7 +76,8 @@ def read_annotations(elf, lines, *, embedded_data=False):
         cursor += 4
         words += 1
         instruction = item[3].lower()
-        require(embedded_data or not instruction.startswith((b"<unknown>", b".inst", b".word")),
+        require(embedded_data or pc + shift in constants or
+                not instruction.startswith((b"<unknown>", b".inst", b".word")),
                 "unknown disassembled instruction")
         call = op & 0xffe0001f == 0xd4000001
         thread = op & ~31 in (0xd53bd040, 0xd51bd040)

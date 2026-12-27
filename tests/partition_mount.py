@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import open_partition, received
 from desktop_packages import PROFILE
 from installed import reader
-from media import (MountError, MountRecord, PREPARED, RELEASED, WRITABLE_RELEASED, completed_mount,
+from media import (DesktopMismatch, MountError, MountRecord, PREPARED, RELEASED, WRITABLE_RELEASED, completed_mount,
                    installation, read_commands, writable_root, write_commands)
 from storage import check_target, metadata, partition_id, records
 
@@ -101,6 +101,18 @@ def offline():
                  ("--setup", "1", "--user", USER, "--foot"), ("--pond", "--user", USER, "--archives", "."),
                  ("--setup", "--user", USER, "--terminal"), ("--inspect", "--terminal"),
                  ("--setup", "--user", USER, "--app", "lua"), ("--desktop", "--terminal-app", "lua"),
+                 ("--setup", "3", "--user", USER, "--x11-app", "xeyes"),
+                 ("--setup", "4", "--user", USER, "--x11-app", "xeyes", "--x11-app", "xclock"),
+                 ("--setup", "--user", USER, "--x11-app", "xeyes", "--x11-app", "xeyes"),
+                 ("--pond", "--user", USER, "--x11-app", "xeyes", "--app", "xeyes"),
+                 ("--pond", "--user", USER, "--x11-app", "xeyes", "--terminal-app", "xeyes"),
+                 ("--setup", "--user", USER, "--x11-app", "Xwayland"),
+                 ("--pond", "--user", USER, "--x11-app", "xkbcomp"),
+                 ("--setup", "--user", USER, "--x11-app", "bash"),
+                 ("--setup", "--user", USER, "--x11-app", "nano"),
+                 ("--setup", "--user", USER, "--x11-app", "../xeyes"),
+                 ("--setup", "--user", USER, "--x11-app", "xeyes -v"),
+                 ("--setup", "--user", USER, "--x11-app", "x" * 64),
                  ("--pond", "--user", USER, "--app", "lua", "--terminal-app", "lua"),
                  ("--pond", "--user", USER, "--terminal-app", "nano"), ("--pond", "--user", USER, "--app", "../app"),
                  ("--pond", "--user", USER, "--terminal-app", "bash"), ("--pond", "--user", USER, "--app", "x" * 64),
@@ -469,6 +481,15 @@ def linux(kind, prefix, source):
         prepare(image, source, binary("ref-persistence-test", True), work, errors)
         before = digest(image.fileno())
         refused(command, root_handles(image), work)
+        if kind == "ext4":
+            with tempfile.TemporaryFile() as trace:
+                try:
+                    with writable_root(root_handles(image), work, trace, USER, {}, record, service=command,
+                                       x11=("xeyes",)):
+                        raise Rejected("Missing Xwayland reached the writable mount")
+                except DesktopMismatch as error:
+                    require("Xwayland" in str(error) and not record.original and
+                            PREPARED not in os.pread(trace.fileno(), 65536, 0), "Unexpected X11 preflight failure")
         require(digest(image.fileno()) == before, "Rejected mount changed a Linux block")
         report = {}
         try:

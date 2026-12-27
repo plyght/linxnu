@@ -791,6 +791,14 @@ arm-selected-check: arm-selected-desktop
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/selected_desktop.py $(POND_TEST) $(WINIT_RUN)
 mac-selected-check: mac-selected-desktop
 	python3 -B tests/selected_desktop.py $(POND_TEST)
+.PHONY: arm-x11-check mac-x11-check
+arm-x11-check mac-x11-check: INSTALLED_IMAGE = build/desktop-roots/x11.img
+arm-x11-check mac-x11-check: SELECTED_COMMANDS = Xwayland xkbcomp xeyes xsetroot
+arm-x11-check mac-x11-check: SELECTED_LIMIT = 5
+arm-x11-check: arm-selected-desktop check-display-bus
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/x11_apps.py $(INSTALLED_IMAGE) $(WINIT_RUN) build/root-winit build/ref-selected-desktop build/dbus-daemon
+mac-x11-check: mac-selected-desktop check-display-bus
+	python3 -B tests/x11_apps.py $(INSTALLED_IMAGE) build/root-winit build/selected-desktop build/dbus-daemon
 .PHONY: arm-vulkan-check mac-vulkan-check
 arm-vulkan-check mac-vulkan-check: INSTALLED_IMAGE = build/desktop-roots/vulkan.img
 arm-vulkan-check mac-vulkan-check: SELECTED_COMMANDS = vkcube vulkaninfo weston-simple-egl weston-simple-vulkan wmenu fuzzel grim curl

@@ -1438,6 +1438,7 @@ static int runtime_session(int (*child)(int), const int *channels) {
     if (!status && channels) status = session_cursor(&fs);
 #endif
     if (!status && channels) status = call(MKDIRAT, CWD, (long)"/tmp/fontconfig", 0700, 0, 0) != 0;
+    if (!status && channels) status = call(MKDIRAT, CWD, (long)"/tmp/.X11-unix", 01777, 0, 0) != 0;
 #ifdef LINXNU_SESSION_CONFIG
     if (!status && channels) status = session_config(&fs);
 #endif

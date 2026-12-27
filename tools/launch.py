@@ -156,13 +156,13 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
 
 @contextlib.contextmanager
 def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=False, foot=False, applications=(),
-                    writable=False, extra=(), keywords=None):
+                    writable=False, extra=(), keywords=None, x11=()):
     if terminal and foot:
         raise ValueError("Choose one terminal")
     connection = functools.partial(terminal_stream, panel=True) if terminal else command_stream
     with preferences(root, sidebar="--pond-sidebar" in panel, writable=writable) as settings, \
             menu(applications, bash, root, cwd, errors, bus, session,
-                 writable=writable, extra=extra, keywords=keywords) as apps, \
+                 writable=writable, extra=extra, keywords=keywords, x11=x11) as apps, \
             connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \
             session.connection() as events:
         channels = {"niri": events}
@@ -218,7 +218,7 @@ def timing_output(active):
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
                         verified=None, writable=False, clipboard=False, extra=(), network=False, discover=False,
-                        timing=False):
+                        timing=False, x11=()):
     keywords = None
     if discover and show_apps:
         names, extra, keywords = installed_apps(root.shell, linked_files([BUILD / runner]), verified, extra=extra)
@@ -250,7 +250,7 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
             panel_command.append("--pond-sidebar")
         with (text_selection(session) if clipboard else contextlib.nullcontext()) as session.clipboard, desktop_clients(
                 session, root, bus, cwd, errors, [BUILD / runner], panel_command, terminal=terminal, foot=foot,
-                applications=names, writable=writable, extra=extra, keywords=keywords) as (panel, shell):
+                applications=names, writable=writable, extra=extra, keywords=keywords, x11=x11) as (panel, shell):
             yield session, parent, niri, panel, shell
 
 

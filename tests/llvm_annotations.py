@@ -25,8 +25,11 @@ def check_stream(image, expected):
     require(list(plan.read_annotations(image, lines)) == expected, "little-endian instruction bytes changed the plan")
     changed = bytearray(image.data)
     changed[image.sections[".text"][4]] ^= 1
+    unknown = re.sub(rb"(?m)^([ \t]*[0-9a-f]+:\s+(?:[0-9a-f]{2}\s+){4}).*$",
+                     rb"\g<1><unknown>", spaced, count=1)
+    require(unknown != spaced, "missing disassembled instructions")
     for source, rows in ((Elf(image.name, bytes(changed)), lines), (image, lines[:len(lines) // 2]),
-                         (image, lines + lines)):
+                         (image, lines + lines), (Elf("libnettle.so.9", image.data), unknown.splitlines())):
         try:
             plan.read_annotations(source, rows)
         except ValueError:
