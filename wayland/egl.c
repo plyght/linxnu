@@ -574,8 +574,14 @@ void *lx_vulkan_frame(void *display, void *surface, unsigned width, unsigned hei
     w.width = vulkan_window.width = (int)width;
     w.height = vulkan_window.height = (int)height;
     struct lx_image *image = direct.images+direct.current;
-    if (!vulkan_wait(NULL,image) || w.failed || image->busy || image->callback || direct.pending >= LX_SLOTS ||
-        !make_buffer(image) || !image->pixels) {
+    if (!vulkan_wait(NULL,image) || w.failed || image->busy || image->callback || direct.pending >= LX_SLOTS) {
+        fprintf(stderr,"Vulkan slot %u blocked at frame %u, %u callbacks and %u releases\n",
+                direct.current,w.frames,direct.done,direct.released);
+        w.failed = 1;
+        return NULL;
+    }
+    if (!make_buffer(image) || !image->pixels) {
+        fprintf(stderr,"Vulkan slot %u could not allocate a %dx%d buffer\n",direct.current,w.width,w.height);
         w.failed = 1;
         return NULL;
     }
@@ -600,8 +606,12 @@ int lx_vulkan_close(void) {
     if (vulkan_index == LX_CLIENT_WINDOWS) return 1;
     if (!activate(vulkan_index)) return 0;
     if (w.frames) {
-        unmap_window();
-        if (vulkan_sync(w.display,w.queue) < 0 || direct.pending || direct.released != w.frames) w.failed = 1;
+        if (vulkan_sync(w.display,w.queue) < 0) w.failed = 1;
+        if (!w.failed && direct.pending) {
+            unmap_window();
+            if (vulkan_sync(w.display,w.queue) < 0) w.failed = 1;
+        }
+        if (direct.pending || direct.released != w.frames) w.failed = 1;
     }
     for (unsigned i=0; i<LX_SLOTS; ++i) {
         struct lx_image *image = direct.images+i;

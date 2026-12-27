@@ -38,6 +38,7 @@ Item {
         case "weston-simple-shm": return "Wayland demo"
         case "weston-simple-egl": return "OpenGL ES demo"
         case "vkcube": return "Vulkan cube"
+        case "weston-simple-vulkan": return "Vulkan triangle"
         default: return name
         }
     }

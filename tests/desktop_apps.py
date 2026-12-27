@@ -16,9 +16,15 @@ from volumes import digest
 
 
 def check_requests():
-    require(supported({"/usr/bin/vkcube"}, {"vkcube": False}) == () and
-            menu_commands(supported({"/usr/bin/vkcube"})) == {"vkcube": b"exec /usr/bin/vkcube --wsi wayland"},
-            "Vulkan launch did not require the selected Wayland client")
+    vulkan = {"vkcube": b"exec /usr/bin/vkcube --wsi wayland",
+              "weston-simple-vulkan": b"exec /usr/bin/weston-simple-vulkan"}
+    binaries = {"/usr/bin/" + name for name in (*vulkan, "vulkaninfo")}
+    require(menu_commands(supported(binaries)) == vulkan, "Missing Vulkan application or unexpected diagnostic")
+    for name, command in vulkan.items():
+        names = supported(binaries, {app: app == name for app in vulkan})
+        require(menu_commands(names) == {name: command} and
+                requests(b"", name.encode() + b"\n", names) == (b"", [name]),
+                "Vulkan launch did not require the selected Wayland client")
     linked = {"/usr/bin/" + name for name in ("foot", "mg", "nnn", "weston-simple-shm")}
     names = supported(linked)
     require(names == ("foot", "mg", "nnn", "weston-simple-shm"), "Missing file manager")

@@ -463,16 +463,19 @@ and malformed records stay out of the menu. Bash can still run the verified
 commands.
 
 Add `--require vkcube` or `--require vulkaninfo` to setup to select those
-installed Arch Vulkan tools. Setup requires the matching programs and their
+installed Arch Vulkan tools. Weston's `--require weston-simple-vulkan`
+adds **Vulkan triangle** to Apps. Setup requires the selected programs and their
 Linux libraries on the mounted filesystem. The Mac build fetches [MoltenVK
 1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2) when
-either is selected. It verifies the archive, headers and library against
+any is selected. It verifies the archive, headers and library against
 pinned hashes and checks the library signature. A later Metal preflight
 rechecks the local files offline. Other selections need no Vulkan downloads.
 
-The Linux tools load their own `libvulkan.so.1` and resolve
-`vkGetInstanceProcAddr`. The adapter sends Vulkan calls to the native
-library. For `vkcube --wsi wayland`, it creates a headless swapchain and
+The two Vulkan tools load `libvulkan.so.1` and resolve
+`vkGetInstanceProcAddr`. Weston links the library directly. Setup checks
+its 70 Vulkan imports, including the functions used to create a device
+before the Wayland window has a Vulkan surface. The adapter sends calls
+to the native library. For both graphical clients it creates a headless swapchain and
 uses a Vulkan transfer command to write BGRA pixels into the Linux client's
 Wayland buffers. The client waits for a fence before presenting. The current
 path supports one window and one graphics queue per process. It requires

@@ -134,13 +134,24 @@ int desktop_egl_start(void) {
     if (!egl_count || egl_count > sizeof egl_slots / sizeof egl_slots[0]) return 0;
 #ifdef LINXNU_VULKAN
     if (session_graphics == 2) {
+        if (!desktop_vulkan_start()) return 0;
         const char *slot = egl_names;
-        for (size_t i = 0; i < egl_count; ++i, slot += strlen(slot) + 1) {
-            if (strcmp(slot, "vkGetInstanceProcAddr")) continue;
-            egl_slots[i] = desktop_vulkan_start();
-            return egl_slots[i] != NULL;
+        int entry = 0;
+        size_t i = 0;
+        while (*slot && i < egl_count) {
+            void *target = blocked;
+            if (!strncmp(slot, "vk", 2)) {
+                target = desktop_vulkan_symbol(slot);
+                if (!target) {
+                    fprintf(stderr, "No Vulkan entry for %s\n", slot);
+                    return 0;
+                }
+                if (!strcmp(slot, "vkGetInstanceProcAddr")) entry = 1;
+            }
+            egl_slots[i++] = target;
+            slot += strlen(slot) + 1;
         }
-        return 0;
+        return entry && !*slot && i == egl_count;
     }
 #endif
     const char *mode = getenv(LX_EGL_TRANSFER);
@@ -158,7 +169,7 @@ int desktop_egl_start(void) {
     size_t i = 0;
     while (*name && i < egl_count) {
         void *target;
-        if (!strcmp(name, "vkGetInstanceProcAddr")) target = blocked;
+        if (!strncmp(name, "vk", 2)) target = blocked;
         else if (!strcmp(name, "eglGetPlatformDisplay")) target = platform_display;
         else if (!strcmp(name, "eglCreatePlatformWindowSurface")) target = platform_window;
         else if (!strncmp(name, "glX", 3) || !strncmp(name, "glLoad", 6) ||

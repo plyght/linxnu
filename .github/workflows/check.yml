@@ -472,7 +472,7 @@ jobs:
       - name: Start the private Arch session bus on Apple silicon
         if: runner.os == 'macOS' && !cancelled()
         run: make mac-bus
-      - name: Present the installed Arch Vulkan cube on Metal in Niri
+      - name: Present the installed Vulkan cube and Weston triangle on Metal in Niri
         if: runner.os == 'macOS' && !cancelled()
         run: |
           python3 -B loader/vulkan.py --pond build/pond
@@ -553,7 +553,7 @@ jobs:
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/keymap.py build/winit build/qs-client
           python3 -B tests/llvm_annotations.py
           python3 -B tests/installed.py build/ref-inspect build/ref-installed
-      - name: Present the installed Arch Vulkan cube in Niri with Mesa lavapipe
+      - name: Present the installed Vulkan cube and Weston triangle in Niri with Mesa lavapipe
         if: runner.os == 'Linux' && !cancelled()
         run: |
           python3 -B loader/vulkan.py --pond build/pond

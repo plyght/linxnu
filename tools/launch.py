@@ -55,7 +55,8 @@ def metal_buffers(enabled, *, selected=False, partition=False, runner=None):
         if selected:
             commands = subprocess.check_output([programs[-1], "--list-commands"], stdin=subprocess.DEVNULL,
                                                env=env, timeout=20)
-            if {b"/usr/bin/vkcube", b"/usr/bin/vulkaninfo"}.intersection(commands.splitlines()):
+            vulkan = {b"/usr/bin/vkcube", b"/usr/bin/vulkaninfo", b"/usr/bin/weston-simple-vulkan"}
+            if vulkan.intersection(commands.splitlines()):
                 subprocess.run([sys.executable, "-B", "gpu/moltenvk.py", "--offline"], check=True, env=env,
                                cwd=BUILD.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         for program in programs:

@@ -16,6 +16,7 @@ struct transfer {
 };
 
 static struct {
+    void *library;
     PFN_vkGetInstanceProcAddr get;
     PFN_vkGetDeviceProcAddr device_proc;
     VkInstance instance;
@@ -180,7 +181,7 @@ static VkResult create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *in
     local.ppEnabledExtensionNames = names;
     uint32_t n = info->enabledExtensionCount;
     for (uint32_t i = 0; i < n; ++i) names[i] = info->ppEnabledExtensionNames[i];
-    int present = api.surface && has_extension(names, n, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    int present = api.wayland && has_extension(names, n, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     if (present && (api.device || info->queueCreateInfoCount != 1 ||
                     !info->pQueueCreateInfos[0].queueCount)) return VK_ERROR_INITIALIZATION_FAILED;
     VkExtensionProperties available[MAX_EXTENSIONS];
@@ -411,25 +412,38 @@ static PFN_vkVoidFunction route(const char *name, PFN_vkVoidFunction native) {
     return native;
 }
 
-static PFN_vkVoidFunction get_instance(VkInstance instance, const char *name) {
-    if (!name || (instance && instance != api.instance)) return NULL;
+static PFN_vkVoidFunction get_instance(VkInstance instance, const char *name);
+
+static PFN_vkVoidFunction instance_route(const char *name, int instance, int wayland) {
     ROUTE(GetInstanceProcAddr, get_instance);
     ROUTE(CreateInstance, create_instance);
     ROUTE(EnumerateInstanceExtensionProperties, extensions);
     if (instance) {
         ROUTE(DestroyInstance, destroy_instance);
         ROUTE(CreateDevice, create_device);
-        if (api.wayland) {
+        if (wayland) {
             ROUTE(CreateWaylandSurfaceKHR, create_surface);
             ROUTE(GetPhysicalDeviceWaylandPresentationSupportKHR, wayland_support);
             ROUTE(DestroySurfaceKHR, destroy_surface);
             ROUTE(GetPhysicalDeviceSurfaceFormatsKHR, formats);
         }
     }
-    return route(name, api.get(instance, name));
+    return NULL;
 }
 
-void *desktop_vulkan_start(void) {
+static PFN_vkVoidFunction get_instance(VkInstance instance, const char *name) {
+    if (!name || (instance && instance != api.instance)) return NULL;
+    PFN_vkVoidFunction target = instance_route(name, instance != VK_NULL_HANDLE, api.wayland);
+    return target ? target : route(name, api.get(instance, name));
+}
+
+void *desktop_vulkan_symbol(const char *name) {
+    if (!api.library || !name || strncmp(name, "vk", 2)) return NULL;
+    PFN_vkVoidFunction target = instance_route(name, 1, 1);
+    return target ? target : route(name, dlsym(api.library, name));
+}
+
+int desktop_vulkan_start(void) {
 #ifdef __APPLE__
     const char *path = "@executable_path/libMoltenVK.dylib";
 #else
@@ -438,12 +452,16 @@ void *desktop_vulkan_start(void) {
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         fprintf(stderr, "Vulkan loader unavailable: %s\n", dlerror());
-        return NULL;
+        return 0;
     }
     api.get = dlsym(lib, "vkGetInstanceProcAddr");
-    if (!api.get || !GLOBAL(CreateInstance) || !GLOBAL(EnumerateInstanceExtensionProperties)) return NULL;
+    if (!api.get || !GLOBAL(CreateInstance) || !GLOBAL(EnumerateInstanceExtensionProperties)) {
+        dlclose(lib);
+        return 0;
+    }
+    api.library = lib;
     fprintf(stderr, "Linux Vulkan dispatch through %s\n", path);
-    return get_instance;
+    return 1;
 }
 
 int desktop_vulkan_stop(void) {

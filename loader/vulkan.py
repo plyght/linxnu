@@ -3,6 +3,7 @@ import tempfile
 from pathlib import Path
 
 from catalog import PACKAGES
+from clients import WESTON
 from compose import include_elf, root_files
 from elf import require
 from fetch import KEYRING, fetch
@@ -10,6 +11,11 @@ from roots import BASE, BYTES, describe, make_image, materialize
 
 VULKAN = {
     KEYRING: PACKAGES[KEYRING],
+    WESTON[0]: (
+        *WESTON[2:],
+        ("usr/bin/weston-simple-vulkan", "weston-simple-vulkan",
+         "9ed5086484fa2c85e556e36d353318d9574e981863ae04043a036ec82eaaf06c"),
+    ),
     "extra/vulkan-tools-1.4.370.0-1-aarch64.pkg.tar.xz": (
         "83f2eee1041f1adf3733b4dcab961863b520d9a65a05e60238f261f07af26632",
         "d8e852a5210c5d29aef6910f767b1c8994dcd065f8d50b67f856a9f405cbc43c",

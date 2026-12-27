@@ -50,7 +50,8 @@ long desktop_sendfile(const unsigned long *, syscall_fn, service_fn, thread_rang
 int desktop_egl_start(void);
 int desktop_egl_stop(void);
 #ifdef LINXNU_VULKAN
-void *desktop_vulkan_start(void);
+int desktop_vulkan_start(void);
+void *desktop_vulkan_symbol(const char *);
 int desktop_vulkan_stop(void);
 #endif
 int desktop_client_frame(int, size_t, int (*)(int, long), size_t *);

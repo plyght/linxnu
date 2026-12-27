@@ -5,7 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from desktop_session import SIZE, WIDTH, captures, desktop, digest, dismiss, require, root_image
+from desktop_session import HEIGHT, SIZE, WIDTH, captures, desktop, digest, dismiss, require, root_image, send_input, triangle
 from applications import available
 from private_bus import session_bus
 from session import command_stream, session_owner, shared_root
@@ -13,8 +13,10 @@ from session import command_stream, session_owner, shared_root
 COUNT = 12
 
 
-def command(channel, line):
+def command(channel, line, active=None):
     channel.sendall(line + b"; echo command-exited=$?\n")
+    if active is not None:
+        active()
     answer = bytearray()
     deadline = time.monotonic() + 90
     while not re.search(rb"command-exited=\d+\n$", answer):
@@ -43,12 +45,43 @@ def drawing(frames, first):
     print(f"PASS {len(samples)} distinct Vulkan cube images in the compositor")
 
 
+def linked(session, frames, niri):
+    app = None
+    for index in range(3):
+        if index:
+            send_input(session.seat, ((1, 87, 1), (1, 87, 0)))
+        stream = captures(frames, niri, fresh=True, latest=True)
+        widths = set()
+        deadline = time.monotonic() + 60
+        for frame in stream:
+            require(time.monotonic() < deadline, "Missing a moving Vulkan triangle after configure")
+            width = triangle(frame)
+            if width is None:
+                continue
+            window, = session.request("Windows")["Windows"]
+            if app is None:
+                app = window
+            require(window["id"] == app["id"] and window["app_id"] == "org.freedesktop.weston.simple-vulkan",
+                    "Expected the same linked Vulkan client")
+            size = window["layout"]["window_size"]
+            fullscreen = index == 1
+            if size != ([WIDTH, HEIGHT] if fullscreen else app["layout"]["window_size"]):
+                continue
+            if (frame[:4] == bytes.fromhex("000000ff")) != fullscreen:
+                continue
+            widths.add(width)
+            if len(widths) >= 2:
+                print(f"PASS linked Vulkan triangle moving at {size[0]}x{size[1]}", flush=True)
+                break
+    session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
+
+
 def run(path, *args):
     commands = [[*args[:-3], Path(name).resolve()] for name in args[-3:]]
     compositor, bash, daemon = commands
     if sys.platform == "darwin":
         os.environ["LINXNU_METAL_UPLOAD"] = "required"
-    require("vkcube" in available(bash), "Vulkan client missing from the application list")
+    require({"vkcube", "weston-simple-vulkan"} <= set(available(bash)), "Vulkan client missing from the application list")
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
@@ -65,28 +98,32 @@ def run(path, *args):
                     first = os.fstat(frames.fileno()).st_size // SIZE
                     cube = command(channel, f"vkcube --wsi wayland --c {COUNT}".encode())
                     require(b"Selected GPU" in cube, "Vulkan device not selected")
+                    drawing(frames, first)
+                    result = command(channel, b"weston-simple-vulkan", lambda: linked(session, frames, niri))
+                    require(b"simple-vulkan exiting" in result, "Weston did not close the Vulkan window")
                     channel.sendall(b'test "$USER:$PWD" = linxnu:/home/linxnu && exit 32; exit 33\n')
                     require(shell.wait(timeout=30) == 32 and niri.poll() is None, "Bash or Niri stopped after Vulkan")
-                drawing(frames, first)
         finally:
             log = os.pread(errors.fileno(), 1 << 20, 0)
             sys.stderr.buffer.write(log[:16384])
-        device = re.search(rb"Vulkan rendering on ([^\r\n]+)", log)
-        require(device and device[1] in info and device[1] in cube, "Vulkan device changed between clients")
+        device, other = re.findall(rb"Vulkan rendering on ([^\r\n]+)", log)
+        require(device == other and device in info and device in cube, "Vulkan device changed between clients")
+        cube_counts, triangle_counts = re.findall(rb"Wayland Vulkan (\d+) submitted, (\d+) released at ", log)
+        total = COUNT + int(triangle_counts[0])
+        require(tuple(map(int, cube_counts)) == (COUNT, COUNT) and triangle_counts[0] == triangle_counts[1] and
+                int(triangle_counts[0]) >= 6 and sum(map(int, re.findall(rb"Vulkan transferred (\d+) frames", log))) == total,
+                "Vulkan submissions, transfers and releases did not match")
         if sys.platform == "darwin":
-            require(log.count(b"Linux Vulkan dispatch through @executable_path/libMoltenVK.dylib") == 2 and
+            require(log.count(b"Linux Vulkan dispatch through @executable_path/libMoltenVK.dylib") == 3 and
                     b"type: Cpu" not in cube, "Missing Metal Vulkan device")
             imported = re.findall(rb"Niri Metal transfers (\d+) snapshots, (\d+) pools, (\d+) BGRA bytes", log)
-            require(len(imported) == 1 and int(imported[0][0]) == COUNT and int(imported[0][1]) >= 2 and
+            require(len(imported) == 1 and int(imported[0][0]) == total and int(imported[0][1]) >= 4 and
                     int(imported[0][2]) > 0, "Metal did not import every Vulkan frame")
-            print(f"PASS Niri imported all {COUNT} Vulkan frames on Metal, {int(imported[0][2])} BGRA bytes")
+            print(f"PASS Niri imported all {total} Vulkan frames on Metal, {int(imported[0][2])} BGRA bytes")
         else:
-            require(b"llvmpipe" in device[1], "Expected the Mesa lavapipe reference device")
-        require(f"Wayland Vulkan {COUNT} submitted, {COUNT} released at ".encode() in log and
-                sum(map(int, re.findall(rb"Vulkan transferred (\d+) frames", log))) == COUNT,
-                "Vulkan submissions, transfers and releases did not match")
+            require(b"llvmpipe" in device, "Expected the Mesa lavapipe reference device")
         require(log.count(b" unmounted, ") == 1 and digest(path) == before, "The Vulkan test image changed")
-        print(f"PASS installed ARM64 vulkaninfo, vkcube and Bash, {COUNT} frames on {device[1].decode()}")
+        print(f"PASS installed ARM64 vulkaninfo, vkcube, Weston Vulkan and Bash, {total} frames on {device.decode()}")
 
 
 if __name__ == "__main__":
