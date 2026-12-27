@@ -14,9 +14,9 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 REPO = "plyght/linxnu"
-KIT_RUN = 52041118806
-KIT_SIZE = 8462272
-KIT_DIGEST = "e2590ca1560329e3d6ab8f8191e0a9f78f5b159fda978a602850ba55d68f1f72"
+KIT_RUN = 52067698253
+KIT_SIZE = 8463126
+KIT_DIGEST = "76c94e9a212b48ef0a57588f4dbd4c61c8152e6b6c2b6a7d4aca643332bdbf3e"
 INPUTS = {
     "darwin-assembly": ("kernel.s",),
     "root-data": ("root.s", "persistence.s"),

@@ -152,13 +152,13 @@ below.
 python3 -B loader/media.py --setup --kit linux-inputs.zip --user NAME --authorize-read
 ```
 
-This kit contains six build inputs from [run 52041118806](https://github.com/plyght/linxnu/actions/runs/52041118806).
+This kit contains six build inputs from [run 52067698253](https://github.com/plyght/linxnu/actions/runs/52067698253).
 They are the three Linux assembly files, the Arch and Aurora indexes
 and the keyboard map. The Mac components compile from the current source.
 The kit works without GitHub CLI authentication or an unexpired Actions
 run. Internet access is still needed for ANGLE, Pond and missing packages.
-The ZIP is 8,462,272 bytes and its SHA-256 is
-`e2590ca1560329e3d6ab8f8191e0a9f78f5b159fda978a602850ba55d68f1f72`.
+The ZIP is 8,463,126 bytes and its SHA-256 is
+`76c94e9a212b48ef0a57588f4dbd4c61c8152e6b6c2b6a7d4aca643332bdbf3e`.
 
 For a fresh Git checkout without a kit, sign into the GitHub CLI for
 setup. Both setup methods use the same launch command.
