@@ -286,8 +286,9 @@ static long sleep_until(const word *r) {
 }
 
 static long read_clock(const word *r) {
-    static const clockid_t clocks[] = {CLOCK_REALTIME, CLOCK_MONOTONIC,
-                                       CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+    static const clockid_t clocks[] = {CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID,
+                                       CLOCK_THREAD_CPUTIME_ID, CLOCK_MONOTONIC_RAW,
+                                       CLOCK_REALTIME, CLOCK_MONOTONIC};
     if (r[0] >= sizeof clocks / sizeof *clocks) return -22;
     int resolution = r[8] == 114;
     if (resolution && !r[1]) return 0;

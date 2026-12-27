@@ -149,6 +149,13 @@ int main(int argc, char **argv) {
         if (syscall(SYS_nanosleep, NULL, NULL) != -1 || errno != EFAULT) return 40;
         if (syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, NULL, NULL) != -1 || errno != EFAULT) return 41;
         if (syscall(SYS_clock_getres, CLOCK_MONOTONIC, NULL)) return 42;
+        struct timespec now, coarse;
+        if (clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_REALTIME_COARSE, &coarse) ||
+            coarse.tv_sec < now.tv_sec - 1 || coarse.tv_sec > now.tv_sec + 1) return 43;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) || clock_gettime(CLOCK_MONOTONIC_COARSE, &coarse) ||
+            coarse.tv_sec < now.tv_sec - 1 || coarse.tv_sec > now.tv_sec + 1) return 44;
+        if (clock_getres(CLOCK_MONOTONIC_RAW, &now) || clock_gettime(CLOCK_MONOTONIC_RAW, &coarse)) return 45;
+        if (syscall(SYS_clock_gettime, -1, &now) != -1 || errno != EINVAL) return 46;
         return 0;
     }
     if (argc == 2 && argv[1][0] == 'g') {
