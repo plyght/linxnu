@@ -9,9 +9,9 @@ enum {
     USED = 120, DEVICES = 136, SECTOR = 144, NODE = 148, STRIPE = 156,
     COMPAT = 172, COMPAT_RO = 180, INCOMPAT = 188, CSUM_TYPE = 196, LOG_LEVEL = 200,
     DEVICE_ID = 201, DEVICE_SIZE = 209, DEVICE_USED = 217, DEVICE_SECTOR = 233,
-    DEVICE_TYPE = 237, DEVICE_UUID = 267, DEVICE_FSID = 283,
+    DEVICE_TYPE = 237, DEVICE_UUID = 267, DEVICE_FSID = 283, METADATA_UUID = 571,
     WRITTEN = 1, FREE_SPACE_TREE = 3, BLOCK_GROUP_TREE = 1 << 3,
-    BASE_FEATURES = 0x361, DEFAULT_SUBVOL = 2, ZSTD = 1 << 4
+    BASE_FEATURES = 0x361, DEFAULT_SUBVOL = 2, ZSTD = 1 << 4, HAS_METADATA_UUID = 1 << 10
 };
 
 static unsigned long le(const unsigned char *p, unsigned n) {
@@ -56,10 +56,15 @@ static int valid_primary(const unsigned char *primary, unsigned long bytes) {
     unsigned long features = le(primary + INCOMPAT, 8);
     unsigned long sector = le(primary + SECTOR, 4);
     unsigned long optional = ZSTD;
+    const unsigned char *tree_id = primary + FSID;
 #ifdef LINXNU_ROOT
     if ((sector != 4096 && sector != 16384) || bytes % sector ||
         le(primary + ROOT, 8) % sector || le(primary + CHUNK_ROOT, 8) % sector) return 0;
-    optional |= DEFAULT_SUBVOL;
+    optional |= DEFAULT_SUBVOL | HAS_METADATA_UUID;
+    if (features & HAS_METADATA_UUID) {
+        tree_id = primary + METADATA_UUID;
+        if (equal(tree_id, zero, 16) || equal(tree_id, primary + FSID, 16)) return 0;
+    }
     compat_ro &= ~(unsigned long)BLOCK_GROUP_TREE;
 #else
     if (sector != 4096) return 0;
@@ -75,7 +80,7 @@ static int valid_primary(const unsigned char *primary, unsigned long bytes) {
            le(primary + DEVICE_SIZE, 8) == bytes && le(primary + DEVICE_USED, 8) <= bytes &&
            !le(primary + DEVICE_TYPE, 8) && !equal(primary + FSID, zero, 16) &&
            !equal(primary + DEVICE_UUID, zero, 16) &&
-           equal(primary + FSID, primary + DEVICE_FSID, 16) &&
+           equal(tree_id, primary + DEVICE_FSID, 16) &&
            le(primary + DEVICE_SECTOR, 4) == sector &&
            le(primary + NODE, 4) == 16384 && le(primary + STRIPE, 4) == sector &&
            !le(primary + COMPAT, 8) && compat_ro == FREE_SPACE_TREE &&

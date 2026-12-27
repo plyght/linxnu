@@ -11,6 +11,13 @@ import unittest
 from pathlib import Path
 
 
+Read = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong)
+
+
+class Source(ctypes.Structure):
+    _fields_ = [("read", Read), ("context", ctypes.c_void_p), ("length", ctypes.c_ulong)]
+
+
 def changed(block, pos, value, size=8):
     data = bytearray(block)
     data[pos:pos+size] = value.to_bytes(size, "little")
@@ -48,6 +55,43 @@ class BtrfsTests(unittest.TestCase):
         cls.check = ctypes.CDLL(str(lib)).btrfs_sample
         cls.check.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong]
         cls.check.restype = ctypes.c_int
+        root = Path(workspace.name) / "root.so"
+        subprocess.run([os.environ.get("HOSTCC", "cc"), shared, "-fPIC", "-std=c11", "-Wall",
+                        "-Wextra", "-Werror", "-DLINXNU_ROOT", "lab/btrfs.c", "-o", root], check=True)
+        cls.mountable = ctypes.CDLL(str(root)).btrfs_root
+        cls.mountable.argtypes = [ctypes.c_char_p, ctypes.POINTER(Source)]
+        cls.mountable.restype = ctypes.c_int
+
+    def test_first_boot_ids(self):
+        original = int.from_bytes(self.first[32:48], "little")
+        installed = original ^ (1 << 61)
+        features = int.from_bytes(self.first[188:196], "little")
+
+        def updated(block):
+            return changed(changed(changed(block, 571, original, 16), 32, installed, 16), 188, features | 1024)
+
+        def accepted(primary, mirror):
+            @Read
+            def read(context, offset, target, size):
+                if offset != 64 << 20 or size != 4096:
+                    return -1
+                ctypes.memmove(target, mirror, size)
+                return 0
+
+            return self.mountable(primary, Source(read, None, self.size))
+
+        first, second = map(updated, (self.first, self.second))
+        self.assertEqual(accepted(self.first, self.second), 1)
+        self.assertEqual(accepted(first, second), 1)
+        self.assertEqual(self.check(first, second, self.size), 0)
+        self.assertEqual(accepted(first, self.second), 0)
+        for pos, value, width in (
+            (32, 0, 16), (32, original, 16), (283, installed, 16), (571, 0, 16), (571, original ^ 1, 16),
+            (188, features, 8), (188, features | 1024 | (1 << 63), 8),
+            (56, 1 | (1 << 35), 8), (56, 1 | (1 << 36), 8)
+        ):
+            with self.subTest(position=pos, value=value):
+                self.assertEqual(accepted(changed(first, pos, value, width), changed(second, pos, value, width)), 0)
 
     def test_valid(self):
         self.assertEqual(self.check(self.first, self.second, self.size), 1)

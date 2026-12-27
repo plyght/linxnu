@@ -2,6 +2,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -64,9 +65,20 @@ def prepare(root, files, variant):
         table.write_text(text + "\0")
     elif variant == "ordinary":
         options = options[:-2]
-    elif variant != "original":
+    elif variant not in ("original", "first-boot", "stale-uuid"):
         raise ValueError(variant)
     return options
+
+
+def first_boot(image, original, installed):
+    subprocess.run(["btrfstune", "-M", str(installed), image], check=True, stdin=subprocess.DEVNULL, timeout=30)
+    with image.open("rb") as handle:
+        for offset in (64 << 10, 64 << 20):
+            handle.seek(offset)
+            block = handle.read(4096)
+            if (original == installed or block[32:48] != installed.bytes or block[283:299] != original.bytes or
+                    block[571:587] != original.bytes or not int.from_bytes(block[188:196], "little") & (1 << 10)):
+                raise ValueError("Missing Aurora first-boot metadata UUID")
 
 
 def verify(command, files, variant, accept):
@@ -74,10 +86,19 @@ def verify(command, files, variant, accept):
         root = Path(folder, "contents")
         image = Path(folder, "test.img")
         options = prepare(root, files, variant)
+        installed = None
+        if variant in ("first-boot", "stale-uuid"):
+            index = options.index("-U") + 1
+            table_id = uuid.UUID(options[index])
+            original = uuid.uuid4() if variant == "first-boot" else table_id
+            installed = table_id if variant == "first-boot" else uuid.uuid4()
+            options[index] = str(original)
         with image.open("xb") as output:
             output.truncate(2 * BYTES)
         subprocess.run(["mkfs.btrfs", "-q", "-s", "4096", "-n", "16384", "-d", "single", "-m", "dup",
                         "--rootdir", root, *options, image], check=True, stdout=subprocess.DEVNULL, timeout=30)
+        if installed is not None:
+            first_boot(image, original, installed)
         with image.open("rb") as handle:
             before = digest(handle.fileno())
             result = subprocess.run(command, env=root_env(handle), pass_fds=(handle.fileno(),),
@@ -96,10 +117,11 @@ if __name__ == "__main__":
         member.type = tarfile.DIRTYPE
         member.mode = 0o755
         files[path] = member, None
-    for case in ("original", "compressed", "block-group-tree", "comment", "removable"):
+    for case in ("original", "compressed", "block-group-tree", "comment", "removable", "first-boot"):
         verify(sys.argv[1:], files, case, True)
     for case in ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
                  "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary",
-                 "nested", "alias", "escaped"):
+                 "nested", "alias", "escaped", "stale-uuid"):
         verify(sys.argv[1:], files, case, False)
-    print("PASS 5 verified Btrfs layouts and 18 unsafe or unsupported layouts refused, all images unchanged")
+    print("PASS Aurora first-boot UUID accepted and stale fstab UUID refused")
+    print("PASS 6 verified Btrfs layouts and 19 unsafe or unsupported layouts refused, all images unchanged")

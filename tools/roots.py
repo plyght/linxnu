@@ -130,6 +130,8 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
             split = kind == "btrfs-split"
             if split:
                 options = split_home(root, files)
+                installed_uuid = options[1]
+                options[1] = str(uuid.uuid4())
             else:
                 roots = [subvolume] if kind.startswith("btrfs") else [subvolume, "second"]
                 options = []
@@ -142,6 +144,8 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
                             "-m", "dup" if split else "single", "--csum", "crc32c", "--rootdir", root,
                             *options, image],
                            check=True)
+            if split:
+                subprocess.run(["btrfstune", "-M", installed_uuid, image], check=True)
             subprocess.run(["btrfs", "check", "--readonly", "--check-data-csum", image], check=True)
         require(image.stat().st_size == image_size, "unexpected test size")
         install_image(image, path)

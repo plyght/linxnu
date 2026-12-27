@@ -211,9 +211,10 @@ unsigned long linxnu_attachment(int fd, const struct volume_selection *target) {
         name[n] != 's' || name[n + 1] < '1' || name[n + 1] > '9' ||
         name[n + 1 + strspn(name + n + 1, "0123456789")]) return 0;
 #if defined(LINXNU_MEDIA_WRITE) && defined(LINXNU_MEDIA_FIXTURE)
+    enum partition_kind expected = target->sector == 4096 && target->length == (256ul << 20)
+                                       ? PARTITION_ARM64_ROOT : PARTITION_DATA;
     if (strcmp(name + n, "s2") ||
-        !((target->kind == PARTITION_DATA && target->sector == 512) ||
-          (target->kind == PARTITION_ARM64_ROOT && target->sector == 4096)) ||
+        (target->sector != 512 && target->sector != 4096) || target->kind != expected ||
         (target->id[7] >> 4) != 4 || (target->id[8] & 0xc0) != 0x80 ||
         target->start != (2ul << 20) ||
         (target->length != (256ul << 20) && target->length != (512ul << 20)) ||

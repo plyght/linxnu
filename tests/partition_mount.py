@@ -395,7 +395,7 @@ def boundary(path):
 
 
 def target(uid, length, sector, parent, partition):
-    kind = "ARM64 root" if sector == 4096 else "data"
+    kind = "ARM64 root" if sector == 4096 and length == 256 << 20 else "data"
     return uid, Path(parent).name, Path(partition).name, length + (3 << 20), sector, 2 << 20, length, kind
 
 
@@ -444,7 +444,7 @@ def prepare_device():
     with tempfile.TemporaryDirectory() as folder:
         image = Path(folder).resolve() / "test.img"
         uid = uuid4()
-        table(source, image, 4096, selected=uid.bytes_le)
+        table(source, image, 4096, selected=uid.bytes_le, data_partition=True)
         image.chmod(0o400)
         before = disk_digest(image)
         with attached(image, sector=4096) as (parent, partition, fd):
@@ -505,7 +505,7 @@ def device(kind, *, selected=False):
             with child.open("xb") as out:
                 shutil.copyfileobj(disk, out)
         sector = 4096 if kind == "btrfs-split" else 512
-        table(child, image, sector, selected=uid.bytes_le)
+        table(child, image, sector, selected=uid.bytes_le, data_partition=True)
         child.unlink()
         image.chmod(0o600)
         before = disk_digest(image)

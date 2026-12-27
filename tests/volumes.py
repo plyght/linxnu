@@ -36,13 +36,13 @@ def digest(path):
     return h.digest()
 
 
-def table(source, target, sector, invalid="", selected=ID, *, direct=False):
+def table(source, target, sector, invalid="", selected=ID, *, direct=False, data_partition=False):
     start = (2 << 20) // sector
     length = source.stat().st_size // sector
     last = start + length + (1 << 20) // sector - 1
     entries = bytearray(16384)
     backup = last - len(entries) // sector
-    kind = APPLE if invalid == "apfs" else DATA if sector == 512 else ROOT
+    kind = APPLE if invalid == "apfs" else DATA if sector == 512 or data_partition else ROOT
     other_id = selected if invalid == "duplicate" else OTHER
     end = start if invalid == "overlap" else start - 1
     struct.pack_into("<16s16sQQ", entries, 0, APPLE, other_id, start // 2, end)

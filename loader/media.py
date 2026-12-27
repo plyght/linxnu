@@ -605,14 +605,14 @@ def main():
             if args.read_write:
                 print("Experimental read/write mount. macOS may ask for access. Use only a backed-up partition "
                       "after a full Linux shutdown, with no hibernation or other disk tools running. "
-                      "Enter the Linux PARTUUID to continue or press Ctrl+C to stop.", file=sys.stderr)
+                      "Enter the PARTUUID of Linux Root to continue or press Ctrl+C to stop.", file=sys.stderr)
             elif args.authorize_read and args.setup:
-                print("Enter the Linux PARTUUID once. macOS may ask for read-only access before and after the build.",
+                print("Enter the PARTUUID of Linux Root. macOS may ask for read-only access before and after the build.",
                       file=sys.stderr)
             elif args.authorize_read:
-                print("Enter the Linux partition UUID. macOS may request approval for read-only access.", file=sys.stderr)
+                print("Enter the PARTUUID of Linux Root. macOS may request read-only access.", file=sys.stderr)
             elif args.setup or args.pond:
-                print("Enter the Linux PARTUUID for read-only access.", file=sys.stderr)
+                print("Enter the PARTUUID of Linux Root for read-only access.", file=sys.stderr)
             uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
             if args.setup:
                 result = setup_desktop(uid, args)
