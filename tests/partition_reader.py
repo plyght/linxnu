@@ -16,6 +16,7 @@ from attached import attached, diagnostic, require
 from launcher import check_log, check_window
 from niri_root import change
 from partition_inputs import KIT_SIZE, prepare_kit
+from private_bus import command_mode
 from session import (account_source, client_env, launch, media_handles, root_image, selection_bytes, selection_channel,
                      session_owner, shared_root)
 from volumes import digest, table
@@ -194,13 +195,29 @@ def offline():
     require({"LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(client_env()), "Inherited storage handles")
     print("PASS bounded partition selection and invalid device rejection")
     command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--metal-buffers"]
+    for flag in ("--n", "--net", "--read-w", "--authorize-r", "--clip"):
+        result = subprocess.run([*command[:-1], "--pond", "--user", "linxnu", flag], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        require(result.returncode == 2 and b"unrecognized arguments" in result.stderr,
+                f"Accepted an abbreviated permission flag {flag}")
+    for options in (("--inspect",), ("--setup", "--user", "linxnu"), ("--desktop",), ("--check-desktop",),
+                    ("--prepare-commands", "24"), ("--aurora-libs",)):
+        result = subprocess.run([*command[:-1], *options, "--network"], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        require(result.returncode == 2 and b"--network requires --pond" in result.stderr,
+                "Network option accepted outside a Pond launch")
+    require(command_mode(has_desktop=False) == command_mode(has_desktop=False, network=True) == "--bus-requests" and
+            command_mode(has_desktop=True) == command_mode(has_desktop=True, network=False) == "--desktop-requests" and
+            command_mode(has_desktop=True, network=True) == "--network-requests", "Unexpected command network access")
+    print("PASS outgoing TCP requires an explicit Pond launch and a desktop command")
     for mode in ("--inspect", "--check-desktop"):
         result = subprocess.run([*command, mode], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         require(result.returncode == 2 and b"--metal-buffers with --desktop" in result.stderr,
                 "Metal option accepted outside a desktop launch")
     status, reason = ((1, b"Metal buffers require macOS") if unprivileged() else
                       (2, b"Metal preflight requires an unprivileged process"))
-    for options in (("--metal-buffers", "--desktop", "--pond-sidebar"), ("--pond", "--user", "linxnu")):
+    for options in (("--metal-buffers", "--desktop", "--pond-sidebar"), ("--pond", "--user", "linxnu"),
+                    ("--pond", "--user", "linxnu", "--network")):
         result = subprocess.run([*command[:-1], *options], env=dict(client_env(), LINXNU_METAL_SHM="cpu"),
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         require(result.returncode == status and not result.stdout and reason in result.stderr,

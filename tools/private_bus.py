@@ -44,11 +44,18 @@ def address(stream):
         raise ValueError("Invalid private session bus address")
 
 
+def command_mode(*, has_desktop, network=False):
+    if not has_desktop:
+        return "--bus-requests"
+    return "--network-requests" if network is True else "--desktop-requests"
+
+
 class SessionBus:
-    def __init__(self, control, daemon, identity=None):
+    def __init__(self, control, daemon, identity=None, *, network=False):
         self.control = control
         self.daemon = daemon
         self.identity = identity
+        self.network = network
         self.lock = threading.Lock()
 
     def accept(self, pid, fd, identity=None):
@@ -142,7 +149,7 @@ class SessionBus:
         host, remote = socket.socketpair(type=socket.SOCK_DGRAM)
         with host, remote, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             fd = remote.fileno()
-            mode = "--desktop-requests" if desktop is not None else "--bus-requests"
+            mode = command_mode(has_desktop=desktop is not None, network=self.network)
             args = [*command, mode, str(fd), str(self.daemon.pid)]
             with launch(args, pass_fds=(*pass_fds, fd), **options) as process:
                 remote.close()
@@ -186,7 +193,7 @@ class SessionBus:
 
 
 @contextlib.contextmanager
-def session_bus(command, cwd, errors, *, identity=None):
+def session_bus(command, cwd, errors, *, identity=None, network=False):
     owner = []
     config = CONFIG
     if identity is not None:
@@ -207,7 +214,7 @@ def session_bus(command, cwd, errors, *, identity=None):
                 daemon.stdin.write(config)
             address(daemon.stdout)
             try:
-                yield SessionBus(control, daemon, identity)
+                yield SessionBus(control, daemon, identity, network=network)
             finally:
                 control.close()
                 if daemon.wait(timeout=15) != 0:

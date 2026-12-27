@@ -3,6 +3,8 @@
 #ifdef LINXNU_DESKTOP_COMMANDS
 #include "session.h"
 #include "channel.h"
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #ifdef __APPLE__
 #include <util.h>
 #else
@@ -61,7 +63,7 @@ struct object {
 #ifdef LINXNU_WINIT
     word frame_peer;
 #endif
-    int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe;
+    int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe, domain;
     struct node *node;
     char address[108], peer[108];
 };
@@ -140,6 +142,32 @@ static long failure(int error) {
     case ENOMEM: return -12;
     case EPIPE: return -32;
     case ECONNRESET: return -104;
+    case EPERM: return -1;
+    case EACCES: return -13;
+    case ENOTSOCK: return -88;
+    case EDESTADDRREQ: return -89;
+    case EMSGSIZE: return -90;
+    case EPROTOTYPE: return -91;
+    case ENOPROTOOPT: return -92;
+    case EPROTONOSUPPORT: return -93;
+    case EOPNOTSUPP: return -95;
+    case EAFNOSUPPORT: return -97;
+    case EADDRINUSE: return -98;
+    case EADDRNOTAVAIL: return -99;
+    case ENETDOWN: return -100;
+    case ENETUNREACH: return -101;
+    case ENETRESET: return -102;
+    case ECONNABORTED: return -103;
+    case ENOBUFS: return -105;
+    case EISCONN: return -106;
+    case ENOTCONN: return -107;
+    case ESHUTDOWN: return -108;
+    case ETIMEDOUT: return -110;
+    case ECONNREFUSED: return -111;
+    case EHOSTDOWN: return -112;
+    case EHOSTUNREACH: return -113;
+    case EALREADY: return -114;
+    case EINPROGRESS: return -115;
     default: return -5;
     }
 }
@@ -302,6 +330,7 @@ static long terminal_interrupt(struct survey *s) {
 void desktop_events_reset(void) {
 #ifdef LINXNU_DESKTOP_COMMANDS
     discard_terminal();
+    desktop_command_requests(-1, 0, 0);
     for (int i = 0; i < COUNT; ++i)
         if (objects[i].kind == UNLINKING) session_shm_close((int)objects[i].identity);
 #endif
@@ -1334,6 +1363,10 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
     case 24: {
         int dest = (int)r[1];
         if (fd == dest || (r[2] & ~(word)CE)) return -22;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (o->domain && !o->flags && r[1] < SESSION_MAX)
+            return session_tcp_duplicate(o->handle, dest, !!r[2]);
+#endif
         if (!in_range(dest)) return -9;
         if (lookup(dest)) release(dest);
         return install(dest, o, (int)r[2]);

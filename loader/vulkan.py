@@ -5,12 +5,20 @@ from pathlib import Path
 from catalog import PACKAGES
 from clients import WESTON
 from compose import include_elf, root_files
+from desktop_packages import DESKTOP
 from elf import require
 from fetch import KEYRING, fetch
 from roots import BASE, BYTES, describe, make_image, materialize
 
+CURL = "core/curl-8.24.0-1-aarch64.pkg.tar.xz"
+
 VULKAN = {
     KEYRING: PACKAGES[KEYRING],
+    CURL: (
+        DESKTOP[CURL]["sha256"],
+        DESKTOP[CURL]["signature_sha256"],
+        ("usr/bin/curl", "curl", "003ec10953decc80ab7984a15f7e2a9d64f2e12cce5e8f10b3e319d9e4929895"),
+    ),
     WESTON[0]: (
         *WESTON[2:],
         ("usr/bin/weston-simple-vulkan", "weston-simple-vulkan",

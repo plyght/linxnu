@@ -457,6 +457,20 @@ runner. A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
 
+For outbound TCP, add `--network` to `--pond` for that session. Every
+launched command and application then has access to IPv4 and IPv6
+destinations reachable by the Mac, including loopback, LAN and VPN
+services. Read-only storage does not prevent programs from sending files
+over the network. Leave the flag off when working with sensitive files.
+Use the full spelling of each permission flag.
+
+With curl installed, request `--require curl` at setup. The desktop
+test uses Bash redirection and curl with a temporary certificate for a
+loopback HTTPS server. TLS runs in the Linux library supplied with curl.
+Use numeric addresses or curl's `--resolve` with a known address. The
+adapter does not currently provide DNS, listening sockets or general UDP.
+It leaves the installed resolver and certificate store unchanged.
+
 The selected command set can contain just Bash and ordinary utilities.
 The compositor and sidebar still use Metal. Include `--require weston-simple-egl`
 only to require that particular graphics demo. The `--pond` shortcut selects

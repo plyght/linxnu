@@ -484,7 +484,161 @@ static int make_local(enum kind kind, int flags, int handle) {
     return fd;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static long tcp_open(const word *r) {
+    int access = SESSION_BUS | SESSION_NIRI | SESSION_WAYLAND | SESSION_TCP;
+    if (channel[0] < 0 || requests < 3 || session_pid <= 0 || services != access) return -97;
+    if ((r[1] & ~(word)(CE | NB)) != 1 || (r[2] && r[2] != 6)) return -93;
+    int domain = r[0] == 2 ? AF_INET : AF_INET6;
+    int host = socket(domain, SOCK_STREAM, IPPROTO_TCP);
+    if (host < 0) return failure(errno);
+    int bad = configure(host);
+#ifdef SO_NOSIGPIPE
+    int enabled = 1;
+    if (!bad) bad = setsockopt(host, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof enabled);
+#endif
+    int fd = bad ? (int)failure(errno) : make_local(PEER, (int)r[1], host);
+    if (fd < 0) close(host);
+    else lookup(fd)->domain = (int)r[0];
+    return fd;
+}
+
+union tcp_address {
+    struct sockaddr address;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+};
+
+_Static_assert(sizeof(struct sockaddr_in) == 16 && offsetof(struct sockaddr_in, sin_port) == 2 &&
+               offsetof(struct sockaddr_in, sin_addr) == 4 && sizeof(struct sockaddr_in6) == 28 &&
+               offsetof(struct sockaddr_in6, sin6_port) == 2 && offsetof(struct sockaddr_in6, sin6_addr) == 8 &&
+               offsetof(struct sockaddr_in6, sin6_scope_id) == 24, "IPv4 and IPv6 socket layouts");
+
+static int tcp_error(int host) {
+    int value;
+    socklen_t length = sizeof value;
+    if (getsockopt(host, SOL_SOCKET, SO_ERROR, &value, &length)) return (int)failure(errno);
+    return value ? (int)failure(value) : 0;
+}
+
+static long tcp_connect(const word *r, thread_range valid, int fd, struct object *o) {
+    union tcp_address target = {0};
+    socklen_t length = o->domain == 2 ? 16 : 28;
+    if (r[2] < length || r[2] > 128) return -22;
+    if (!valid(r[1], length, 0)) return -14;
+    memcpy(&target, (void *)r[1], length);
+    uint16_t domain;
+    memcpy(&domain, &target, 2);
+    if (domain != o->domain) return -97;
+#ifdef __APPLE__
+    target.address.sa_len = (uint8_t)length;
+#endif
+    target.address.sa_family = domain == 2 ? AF_INET : AF_INET6;
+    if (!connect(o->handle, &target.address, length)) {
+        refresh(o, OUT);
+        return 0;
+    }
+    if (errno != EINPROGRESS) return failure(errno);
+    refresh(o, OUT);
+    if (o->flags & NB) return -115;
+    word token = slots[fd - FIRST].generation;
+    for (;;) {
+        signal_pending();
+        struct survey s = {.until = UINT64_MAX, .count = 1};
+        s.fds[0] = (struct pollfd){o->handle, POLLOUT, 0};
+        int rc = wait_survey(&s);
+        if (rc) return rc;
+        if (slots[fd - FIRST].generation != token) return -9;
+        if (s.fds[0].revents) return tcp_error(o->handle);
+    }
+}
+
+static long tcp_result(thread_range valid, word data, word size, const void *source, uint32_t length, int truncate) {
+    if (!valid(size, 4, 0) || !valid(size, 4, 1)) return -14;
+    uint32_t n;
+    memcpy(&n, (void *)size, 4);
+    if (n > INT_MAX) return -22;
+    if (n > length) n = length;
+    if (n && !valid(data, n, 1)) return -14;
+    if (n) memcpy((void *)data, source, n);
+    if (truncate) length = n;
+    memcpy((void *)size, &length, 4);
+    return 0;
+}
+
+static long tcp_name(const word *r, thread_range valid, struct object *o) {
+    union tcp_address endpoint = {0};
+    socklen_t length = sizeof endpoint;
+    int rc = r[8] == 204 ? getsockname(o->handle, &endpoint.address, &length) :
+                           getpeername(o->handle, &endpoint.address, &length);
+    if (rc) return failure(errno);
+    uint16_t domain = (uint16_t)o->domain;
+    if (length != (domain == 2 ? 16u : 28u) || endpoint.address.sa_family != (domain == 2 ? AF_INET : AF_INET6))
+        return -5;
+    if (domain == 2) memset(endpoint.v4.sin_zero, 0, sizeof endpoint.v4.sin_zero);
+    memcpy(&endpoint, &domain, 2);
+    return tcp_result(valid, r[1], r[2], &endpoint, length, 0);
+}
+
+static long tcp_option(const word *r, thread_range valid, struct object *o) {
+    int level, option, value;
+    int set = r[8] == 208;
+    if (r[1] == 1) {
+        level = SOL_SOCKET;
+        switch (r[2]) {
+        case 2: option = SO_REUSEADDR; break;
+        case 3: case 4: case 38: case 39:
+            if (set) return -92;
+            value = r[2] == 3 ? 1 : r[2] == 4 ? -tcp_error(o->handle) : r[2] == 38 ? 6 : o->domain;
+            return tcp_result(valid, r[3], r[4], &value, 4, 1);
+        case 7: option = SO_SNDBUF; break;
+        case 8: option = SO_RCVBUF; break;
+        case 9: option = SO_KEEPALIVE; break;
+        default: return -92;
+        }
+    } else if (r[1] == 6) {
+        level = IPPROTO_TCP;
+        switch (r[2]) {
+        case 1: option = TCP_NODELAY; break;
+#ifdef __APPLE__
+        case 4: option = TCP_KEEPALIVE; break;
+#else
+        case 4: option = TCP_KEEPIDLE; break;
+#endif
+        case 5: option = TCP_KEEPINTVL; break;
+        case 6: option = TCP_KEEPCNT; break;
+        default: return -92;
+        }
+    } else if (r[1] == 41 && r[2] == 26 && o->domain == 10) {
+        level = IPPROTO_IPV6;
+        option = IPV6_V6ONLY;
+    } else return -92;
+    socklen_t length = sizeof value;
+    if (set) {
+        if (r[4] < length || r[4] > INT_MAX) return -22;
+        if (!valid(r[3], length, 0)) return -14;
+        memcpy(&value, (void *)r[3], length);
+        return setsockopt(o->handle, level, option, &value, length) ? failure(errno) : 0;
+    }
+    if (getsockopt(o->handle, level, option, &value, &length)) return failure(errno);
+    if ((r[1] == 1 && (r[2] == 2 || r[2] == 9)) || (r[1] == 6 && r[2] == 1) || r[1] == 41) value = !!value;
+    return tcp_result(valid, r[3], r[4], &value, length, 1);
+}
+
+static long tcp_call(const word *r, thread_range valid, int fd, struct object *o) {
+    switch (r[8]) {
+    case 203: return tcp_connect(r, valid, fd, o);
+    case 204: case 205: return tcp_name(r, valid, o);
+    case 208: case 209: return tcp_option(r, valid, o);
+    default: return -95;
+    }
+}
+#endif
+
 static long local_create(const word *r, thread_range valid) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (r[8] == 198 && (r[0] == 2 || r[0] == 10)) return tcp_open(r);
+#endif
     if ((int)r[0] != 1) return -97;
     if (((int)r[1] & ~(CE | NB)) != 1 || (int)r[2]) return -93;
     if (r[8] == 198) return make_local(UNBOUND, (int)r[1], -1);
@@ -698,6 +852,9 @@ static long socket_options(const word *r, thread_range valid, struct object *o) 
 
 static long local_call(const word *r, thread_range valid, int fd, struct object *o) {
     if (!local_socket(o)) return -88;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->domain && r[8] != 206 && r[8] != 207 && r[8] != 210) return tcp_call(r, valid, fd, o);
+#endif
     switch (r[8]) {
     case 200: case 203: return local_bind_or_connect(r, valid, o);
     case 201: return listen_local(r, o);

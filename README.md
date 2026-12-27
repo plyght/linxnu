@@ -12,6 +12,8 @@ Add `--terminal` to the Pond launch for interactive Bash in the panel. It works 
 
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
 
+Pond starts with networking off. Adding `--network` to `--pond` lets Linux programs connect to TCP services reachable from the Mac, including local services. This also applies in a read-only session. The [desktop test](tests/wayland_menu.py) runs installed Bash and curl against a private HTTPS server with certificate verification.
+
 Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](docs/storage-preflight.md) from the mounted home. The wallpaper stays in memory while the session runs. Click the sidebar’s window count to switch windows across workspaces or show only the current workspace.
 
 To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.

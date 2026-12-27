@@ -1070,7 +1070,8 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_CLIENT_EGL
     if (!session_executable()) return 125;
 #endif
-    if (argc == 6 && (!strcmp(argv[3], "--bus-requests") || !strcmp(argv[3], "--desktop-requests")) &&
+    if (argc == 6 && (!strcmp(argv[3], "--bus-requests") || !strcmp(argv[3], "--desktop-requests") ||
+                      !strcmp(argv[3], "--network-requests")) &&
         (!strcmp(argv[1], "--command-fd") || !strcmp(argv[1], "--command-pty"))) {
         if ((command_requests = desktop_socket(argv[4], SOCK_DGRAM)) < 0 ||
             !*argv[5] || argv[5][strspn(argv[5], "0123456789")]) return 64;
@@ -1078,7 +1079,8 @@ int main(int argc, char **argv) {
         if (pid <= 0 || pid > INT_MAX) return 64;
         broker_pid = (int)pid;
         command_services = SESSION_BUS;
-        if (!strcmp(argv[3], "--desktop-requests")) command_services |= SESSION_NIRI | SESSION_WAYLAND;
+        if (strcmp(argv[3], "--bus-requests")) command_services |= SESSION_NIRI | SESSION_WAYLAND;
+        if (!strcmp(argv[3], "--network-requests")) command_services |= SESSION_TCP;
         argc -= 3;
     }
 #endif

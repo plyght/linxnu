@@ -37,11 +37,11 @@ else
 CLIENT_EXEC_LINK = -ffunction-sections -fdata-sections -Wl,--gc-sections
 endif
 .PHONY: check-discard
-.PHONY: check-mixed-poll
-check: check-discard check-mixed-poll
-check-mixed-poll: | build
-	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DBUNDLE -DSESSION -DLINXNU_THREADS -DLINXNU_DESKTOP_COMMANDS -fvisibility=hidden $(CLIENT_EXEC_LINK) -pthread tests/mixed_poll.c macos/events.c macos/exchange.c macos/process.c macos/terminal.c -o build/test-mixed-poll
-	./build/test-mixed-poll
+.PHONY: check-mixed-poll check-tcp
+check: check-discard check-mixed-poll check-tcp
+check-mixed-poll check-tcp: check-%: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DBUNDLE -DSESSION -DLINXNU_THREADS -DLINXNU_DESKTOP_COMMANDS -fvisibility=hidden $(CLIENT_EXEC_LINK) -pthread tests/$(subst -,_,$*).c macos/events.c macos/exchange.c macos/process.c macos/terminal.c -o build/test-$*
+	./build/test-$*
 check-discard: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_DESKTOP -DLINXNU_THREADS -fvisibility=hidden $(CLIENT_EXEC_LINK) -pthread tests/discard.c threads/runtime.c -o build/test-discard
 	./build/test-discard

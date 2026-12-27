@@ -1,7 +1,11 @@
 import os
 import re
+import select
+import shlex
 import socket
+import ssl
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,9 +42,66 @@ def screenshot(channel):
     require(_png(data) and struct.unpack_from(">II", data, 16) == (WIDTH, HEIGHT), "Wrong Grim screenshot")
 
 
+def local_server(channel, output):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.TemporaryDirectory() as directory:
+        cert = Path(directory) / "cert.pem"
+        key = Path(directory) / "key.pem"
+        settings = Path(directory) / "openssl.cnf"
+        settings.write_text("[req]\ndistinguished_name=dn\nx509_extensions=server\n[dn]\n"
+                            "[server]\nsubjectAltName=IP:127.0.0.1\n", encoding="ascii")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-config", settings, "-keyout", key, "-out", cert],
+                       capture_output=True, check=True, timeout=30)
+        context.load_cert_chain(cert, key)
+        trust = shlex.quote(cert.read_text(encoding="ascii"))
+    channel.sendall(f"printf '%s' {trust} >/tmp/loopback.pem && echo ready\n".encode("ascii"))
+    require(output.readline(64) == b"ready\n", "Failed to install the test server certificate in tmpfs")
+    return context
+
+
+def network(channel, output):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        def connect(command):
+            channel.sendall(command.encode("ascii") + b"\n")
+            ready, _, _ = select.select([listener, channel], [], [], 35)
+            if listener not in ready:
+                detail = output.readline(192) if channel in ready else b"timeout"
+                raise ValueError(f"No TCP connection from the desktop {detail!r}")
+            client, _ = listener.accept()
+            client.settimeout(15)
+            return client
+
+        with connect(f"exec 3<>/dev/tcp/127.0.0.1/{port} && printf 'pond\\n' >&3 && "
+                     "IFS= read -r -u 3 reply && exec 3>&- && echo \"$reply\"") as client:
+            with client.makefile("rb") as request:
+                require(request.readline(16) == b"pond\n", "Wrong Bash request")
+                client.sendall(b"desktop\n")
+        require(output.readline(64) == b"desktop\n", "Bash did not receive the reply")
+        context = local_server(channel, output)
+        command = (f"/usr/bin/curl -q --fail --silent --show-error --max-time 15 --http1.1 "
+                   f"--cacert /tmp/loopback.pem -o /tmp/download https://127.0.0.1:{port}/desktop && "
+                   "echo \"$(< /tmp/download)\"")
+        with connect(command) as connection, context.wrap_socket(connection, server_side=True) as client:
+            request = b""
+            while b"\r\n\r\n" not in request:
+                part = client.recv(8192 - len(request))
+                require(part, "Truncated or oversized HTTP request")
+                request += part
+            require(request.startswith(f"GET /desktop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n".encode("ascii"))
+                    and b"\r\nUser-Agent: curl/" in request, "Wrong curl request")
+            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nHello Linux!")
+        require(output.readline(128) == b"Hello Linux!\n", "Missing HTTP response on the mounted desktop")
+    print("PASS installed Bash used TCP and curl verified a local HTTPS server under the desktop account", flush=True)
+
+
 def exercise(cwd, image, frames, errors, compositor, bash, daemon):
     with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
-            daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
+            daemon, cwd, errors, identity=session_owner(root, "linxnu"), network=True) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
         stream = captures(frames, niri, latest=True)
         blank = dismiss(session, stream, next(stream))[:4]
@@ -65,6 +126,7 @@ def exercise(cwd, image, frames, errors, compositor, bash, daemon):
                         time.sleep(0.05)
                     while next(stream).count(blank) < WIDTH * HEIGHT - 1024:
                         require(time.monotonic() < deadline, f"{namespace} left pixels on the desktop")
+                network(channel, output)
                 channel.sendall(b'test "$USER:$PWD" = linxnu:/home/linxnu && exit 0; exit 1\n')
                 require(shell.wait(timeout=40) == 0 and niri.poll() is None, "Lost the Bash account or desktop")
 

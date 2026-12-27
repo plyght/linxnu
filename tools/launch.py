@@ -201,7 +201,7 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
-                        verified=None, writable=False, clipboard=False, extra=()):
+                        verified=None, writable=False, clipboard=False, extra=(), network=False):
     names = available([BUILD / runner], verified, extra=extra) if show_apps else ()
     if show_apps and foot and "foot" not in names:
         raise ValueError("The selected desktop needs to include foot for --foot.")
@@ -215,7 +215,7 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         command.append("--clipboard")
     parent, window = socket.socketpair()
     with parent, window, session_bus(
-            [BUILD / "dbus-daemon"], cwd, errors, identity=identity) as bus, desktop(
+            [BUILD / "dbus-daemon"], cwd, errors, identity=identity, network=network) as bus, desktop(
                 command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
         window.close()
         parent.settimeout(10)

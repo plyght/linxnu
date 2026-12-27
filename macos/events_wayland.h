@@ -1148,6 +1148,7 @@ static long message_call(const word *r, thread_range valid, int fd, struct objec
     if (!valid(r[1], sizeof header, 0) || (receive && !valid(r[1], sizeof header, 1))) return -14;
     memcpy(&header, (void *)r[1], sizeof header);
     if ((!receive && (header.name || header.name_length)) || header.bytes > 65536) return -22;
+    if (o->domain && !receive && header.bytes) return -95;
     if (header.bytes && !valid(header.control, header.bytes, receive)) return -14;
     struct request req;
     long rc = vectors(&req, valid, header.vec, header.count);

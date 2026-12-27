@@ -464,7 +464,7 @@ def run_desktop(root, args, cwd, report):
                              egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write, clipboard=args.clipboard,
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user),
-                             extra=args.extra) as state:
+                             extra=args.extra, network=args.network) as state:
         run_window(state)
 
 
@@ -578,7 +578,8 @@ def check_tools(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Read one unmounted internal Linux GPT PARTUUID from standard input")
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+                                     description="Read one unmounted internal Linux GPT PARTUUID from standard input")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect", action="store_true", help="Resolve dependencies without starting programs")
     mode.add_argument("--aurora-libs", action="store_true",
@@ -601,6 +602,9 @@ def main():
                         help="Mount the partition read/write for this desktop. Requests macOS access if needed.")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--clipboard", action="store_true", help="Transfer plain text with Command+Shift+V or C")
+    parser.add_argument("--network", action="store_true",
+                        help="With --pond, allow Linux commands and apps to make outgoing TCP connections "
+                             "using the Mac network, including access to local services")
     shell = parser.add_mutually_exclusive_group()
     shell.add_argument("--terminal", action="store_true", help="Use interactive Bash in the panel with a private PTY")
     shell.add_argument("--foot", action="store_true", help="Use the installed Foot terminal")
@@ -619,6 +623,8 @@ def main():
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     parser.add_argument("--user", help="Check or use the specified regular Linux account and home")
     args = parser.parse_args()
+    if args.network and not args.pond:
+        parser.error("--network requires --pond")
     args.extra = tuple((name, terminal) for terminal, names in ((False, args.app), (True, args.terminal_app))
                        for name in names)
     if args.extra:

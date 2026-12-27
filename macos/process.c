@@ -34,7 +34,7 @@
 #include <unistd.h>
 
 enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
-enum { EXTERNAL = 1, PIPE_END = 2, TERMINAL = 3, SLAVE = 4 };
+enum { EXTERNAL = 1, PIPE_END = 2, TERMINAL = 3, SLAVE = 4, TCP_STREAM = 5 };
 struct handle {
     int fd, local, cloexec, monitor;
 };
@@ -121,6 +121,11 @@ static long error_code(void) {
     case EPIPE: return -32;
     case ENOMEM: return -12;
     case ENOSPC: return -28;
+    case ECONNRESET: return -104;
+    case ENOTCONN: return -107;
+    case ESHUTDOWN: return -108;
+    case ETIMEDOUT: return -110;
+    case ECONNREFUSED: return -111;
     default: return -5;
     }
 }
@@ -182,6 +187,28 @@ static long release(slot i) {
     }
     return rpc(57, h.fd, 0, 0, 0);
 }
+
+#ifdef LINXNU_DESKTOP_COMMANDS
+static int connected_tcp(int fd) {
+    struct sockaddr_storage peer;
+    socklen_t size = sizeof peer;
+    if (getpeername(fd, (struct sockaddr *)&peer, &size) ||
+        (peer.ss_family != AF_INET && peer.ss_family != AF_INET6)) return 0;
+    int kind, flags = fcntl(fd, F_GETFL);
+    size = sizeof kind;
+    return flags >= 0 && (flags & O_NONBLOCK) &&
+           !getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &size) && kind == SOCK_STREAM;
+}
+
+long session_tcp_duplicate(int host, int dest, int cloexec) {
+    if (channel < 3 || dest < 0 || dest >= SESSION_MAX || !connected_tcp(host)) return -9;
+    int copy = fcntl(host, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0) return error_code();
+    if (allocated(dest)) release(dest);
+    files[dest] = (struct handle){copy, TCP_STREAM, cloexec, 0};
+    return dest;
+}
+#endif
 
 static long duplicate(slot src, slot dst, int exact, int cloexec) {
     if (dst >= SESSION_MAX) return exact ? -9 : -22;
@@ -286,7 +313,7 @@ static int client_descriptors(int restore) {
     fds[count++] = client.root;
     if (client.requests >= 0) {
         if (client.broker <= 0 || (client.services != SESSION_BUS &&
-            client.services != (SESSION_BUS | SESSION_NIRI | SESSION_WAYLAND)) ||
+            (client.services & ~SESSION_TCP) != (SESSION_BUS | SESSION_NIRI | SESSION_WAYLAND)) ||
             !lx_unnamed_socket(client.requests, SOCK_DGRAM)) return 0;
         fds[count++] = client.requests;
     } else if (client.requests != -1 || client.broker || client.services) return 0;
@@ -300,7 +327,8 @@ static int client_descriptors(int restore) {
             if (h.monitor) return 0;
             continue;
         }
-        if (h.fd < 0 || h.local < 0 || h.local > SLAVE || h.cloexec) return 0;
+        if (h.fd < 0 || h.local < 0 || h.local > TCP_STREAM || h.cloexec) return 0;
+        if (h.local == TCP_STREAM && (!(client.services & SESSION_TCP) || !connected_tcp(h.fd))) return 0;
         if (h.monitor) {
             if (h.local || h.monitor < 4 || !lx_unnamed_socket(h.monitor - 1, SOCK_STREAM)) return 0;
             fds[count++] = h.monitor - 1;
@@ -790,7 +818,11 @@ static long local_transfer(struct handle h, int reading, unsigned char *data, si
     }
     size_t used = 0;
     while (used < n) {
-        ssize_t part = reading ? read(h.fd, data, n) : write(h.fd, data + used, n - used);
+        ssize_t part = reading ? read(h.fd, data, n) :
+#ifdef MSG_NOSIGNAL
+                       h.local == TCP_STREAM ? send(h.fd, data + used, n - used, MSG_NOSIGNAL) :
+#endif
+                       write(h.fd, data + used, n - used);
         if (part >= 0) {
             if (reading || !part) return (long)(used + part);
             used += (size_t)part;
@@ -1096,7 +1128,7 @@ long session_call(const slot *r) {
         if (!valid(y, 128, 1)) return -14;
         if (!h.local) return receive(y, 128, rpc(nr, h.fd, 0, 0, 0));
         else {
-            slot mode = h.local == TERMINAL ? 020600 : 010600;
+            slot mode = h.local == TERMINAL ? 020600 : h.local == TCP_STREAM ? 0140600 : 010600;
             slot fields[16] = {1, (slot)h.fd + 1, (1ul << 32) | mode, 0, 0, 0, 0, 4096};
             memcpy((void *)y, fields, sizeof fields);
             return 0;

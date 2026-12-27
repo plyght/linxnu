@@ -793,12 +793,12 @@ mac-selected-check: mac-selected-desktop
 	python3 -B tests/selected_desktop.py $(POND_TEST)
 .PHONY: arm-vulkan-check mac-vulkan-check
 arm-vulkan-check mac-vulkan-check: INSTALLED_IMAGE = build/desktop-roots/vulkan.img
-arm-vulkan-check mac-vulkan-check: SELECTED_COMMANDS = vkcube vulkaninfo weston-simple-egl weston-simple-vulkan wmenu fuzzel grim
-arm-vulkan-check mac-vulkan-check: SELECTED_LIMIT = 8
-arm-vulkan-check: arm-selected-desktop
+arm-vulkan-check mac-vulkan-check: SELECTED_COMMANDS = vkcube vulkaninfo weston-simple-egl weston-simple-vulkan wmenu fuzzel grim curl
+arm-vulkan-check mac-vulkan-check: SELECTED_LIMIT = 9
+arm-vulkan-check: arm-selected-desktop check-tcp
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/vulkan_desktop.py $(INSTALLED_IMAGE) $(WINIT_RUN) build/root-winit build/ref-selected-desktop build/dbus-daemon
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/wayland_menu.py $(INSTALLED_IMAGE) $(WINIT_RUN) build/root-winit build/ref-selected-desktop build/dbus-daemon
-mac-vulkan-check: mac-selected-desktop
+mac-vulkan-check: mac-selected-desktop check-tcp
 	python3 -B gpu/moltenvk.py --offline
 	python3 -B tests/vulkan_desktop.py $(INSTALLED_IMAGE) build/root-winit build/selected-desktop build/dbus-daemon
 	python3 -B tests/wayland_menu.py $(INSTALLED_IMAGE) build/root-winit build/selected-desktop build/dbus-daemon
