@@ -133,14 +133,16 @@ def detach_image(receipt, path, original, *, writable=False):
 
 
 @contextlib.contextmanager
-def device_pair(path, *, writable=False):
+def device_pair(path, *, writable=False, sector=512):
     original = path.lstat()
     require(stat.S_ISREG(original.st_mode), "Expected a regular test image")
+    require(sector in (512, 4096), "Unsupported test sector size")
+    geometry = ("-blocksize", "4096") if sector == 4096 else ()
     mode = "readwrite" if writable else "readonly"
     if writable:
         require(original.st_nlink == 1 and original.st_uid == os.geteuid() and
                 stat.S_IMODE(original.st_mode) == 0o600, "Expected a private, disposable GPT image")
-    receipt = hdiutil("attach", "-" + mode, "-nomount", "-plist",
+    receipt = hdiutil("attach", "-" + mode, "-nomount", "-plist", *geometry,
                       "-imagekey", "diskimage-class=CRawDiskImage",
                       "-drivekey", "linxnu-image-test=" + mode, str(path))
     try:
@@ -150,8 +152,8 @@ def device_pair(path, *, writable=False):
 
 
 @contextlib.contextmanager
-def attached(path, *, direct=False):
-    with device_pair(path) as (parent, child):
+def attached(path, *, direct=False, sector=512):
+    with device_pair(path, sector=sector) as (parent, child):
         with block_node(child) as fd, contextlib.ExitStack() as stack:
             nodes = Path(parent).name, Path(child).name, fd
             if direct:

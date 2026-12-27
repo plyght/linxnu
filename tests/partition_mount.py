@@ -10,15 +10,20 @@ from pathlib import Path
 from uuid import uuid4
 
 from attached import Rejected, attached, device_pair, diagnostic, require
+from desktop_commands import type_line
 from durability import check_filesystem, digest
+from launcher import check_log, wait_window
+from launch import mounted_workstation
 from shared_root import CWD, call, read
-from session import (client_env, command_stream, media_handles, root_handles, root_service, session_owner, shared_root)
+from session import (client_env, command_stream, media_handles, root_handles, root_service, selection_bytes,
+                     session_owner, shared_root)
 from volumes import digest as disk_digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import open_partition, received
 from media import (MountError, MountRecord, PREPARED, RELEASED, WRITABLE_RELEASED, completed_mount,
                    writable_root)
+from storage import check_target, metadata, partition_id, records
 
 BUILD = Path("build").resolve()
 USER = "linxnu"
@@ -201,11 +206,51 @@ def boundary(path):
         return os.pread(disk.fileno(), 2 << 20, 0), os.pread(disk.fileno(), 1 << 20, path.stat().st_size - (1 << 20))
 
 
-def device(kind):
-    from desktop_commands import type_line
-    from launch import mounted_workstation
-    from launcher import check_log, wait_window
+def target(uid, length, sector, parent, partition):
+    kind = "ARM64 root" if sector == 4096 else "data"
+    return uid, Path(parent).name, Path(partition).name, length + (3 << 20), sector, 2 << 20, length, kind
 
+
+def check_selection(selection):
+    uid, parent, name, size, sector, start, length, kind = selection
+    disks = records(metadata("list", "-plist", parent), "AllDisksAndPartitions")
+    require(len(disks) == 1 and disks[0]["DeviceIdentifier"] == parent and disks[0]["Size"] == size,
+            "Unexpected diskutil parent")
+    row, = (p for p in records(disks[0], "Partitions") if p["DeviceIdentifier"] == name)
+    info = metadata("info", "-plist", name)
+    checks = {"WholeDisk": False, "DeviceIdentifier": name, "DeviceBlockSize": sector, "ParentWholeDisk": parent,
+              "PartitionMapPartition": True, "PartitionMapPartitionOffset": start, "Size": length}
+    failed = [key for key, expected in checks.items() if info.get(key) != expected]
+    require(not failed, "Unexpected diskutil fields " + ", ".join(failed))
+    require(partition_id(info["DiskUUID"]) == uid and check_target(row, info) == kind,
+            "Unexpected diskutil identity or type")
+
+
+def access(sector):
+    require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0, "Use a regular Mac runner")
+    with tempfile.TemporaryDirectory() as folder:
+        directory = Path(folder).resolve()
+        child, image = directory / "stamp", directory / "test.img"
+        uid = uuid4()
+        length = 256 << 20
+        with child.open("xb") as contents:
+            contents.write(b"LINXNU-DA-TEST".ljust(16, b"\0") + uid.bytes_le)
+            contents.truncate(length)
+        table(child, image, sector, selected=uid.bytes_le)
+        image.chmod(0o600)
+        before = disk_digest(image)
+        with device_pair(image, writable=True, sector=sector) as nodes:
+            selection = target(uid, length, sector, *nodes)
+            with open_partition(selection, os.lstat(nodes[1]), False, writable=True) as fd:
+                result = subprocess.run([BUILD / "media-access", str(fd)], pass_fds=(fd,),
+                                        input=selection_bytes(selection), timeout=30)
+                require(result.returncode == 0, f"Device access failed at stage {result.returncode}")
+            check_selection(selection)
+        require(disk_digest(image) == before, "Claim or cache flush changed the test device")
+        print(f"PASS {sector}-byte sectors, verified writable child, claim, cache flush and release", flush=True)
+
+
+def device(kind):
     require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0, "Use a regular Mac runner")
     source = BUILD / "desktop-roots" / (kind + ".img")
     first = disk_digest(source)
@@ -224,18 +269,16 @@ def device(kind):
             disk.seek(0)
             with child.open("xb") as out:
                 shutil.copyfileobj(disk, out)
-        table(child, image, 512, selected=uid.bytes_le)
+        sector = 4096 if kind == "btrfs-split" else 512
+        table(child, image, sector, selected=uid.bytes_le)
         child.unlink()
         image.chmod(0o600)
         before = disk_digest(image)
         edges = boundary(image)
         length = source.stat().st_size
 
-        def target(parent, partition):
-            return uid, Path(parent).name, Path(partition).name, length + (3 << 20), 512, 2 << 20, length, "data"
-
-        with device_pair(image, writable=True) as nodes:
-            selection = target(*nodes)
+        with device_pair(image, writable=True, sector=sector) as nodes:
+            selection = target(uid, length, sector, *nodes)
             refused([BUILD / "media-rw"], device_handles(selection), work, stage=b"internal media")
             refused(writer, device_handles((uuid4(), *selection[1:])), work, stage=b"metadata")
             refused(writer, device_handles(selection), work)
@@ -243,8 +286,8 @@ def device(kind):
         print(f"PASS {kind} virtual device refused by internal build, wrong identity and cancellation wrote zero blocks",
               flush=True)
         fullscreen = kind == "btrfs-split"
-        with device_pair(image, writable=True) as nodes:
-            selection = target(*nodes)
+        with device_pair(image, writable=True, sector=sector) as nodes:
+            selection = target(uid, length, sector, *nodes)
             report = {}
             try:
                 with writable_root(device_handles(selection), work, errors, USER, report, record, service=writer) as root:
@@ -272,8 +315,8 @@ def device(kind):
         after = disk_digest(image)
         require(before != after and edges == boundary(image), "Wrong disk regions changed")
         image.chmod(0o400)
-        with attached(image) as (parent, partition, fd), tempfile.TemporaryFile() as log:
-            selection = target(parent, partition)
+        with attached(image, sector=sector) as (parent, partition, fd), tempfile.TemporaryFile() as log:
+            selection = target(uid, length, sector, parent, partition)
             with root_service([BUILD / "fixture-root"], media_handles(fd, selection), work, log, user=USER) as root:
                 contents(root)
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
@@ -289,13 +332,17 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["--linux"] and sys.platform == "linux":
         for kind in ("ext4", "btrfs-16", "btrfs-split"):
             linux(kind, sys.argv[2:], BUILD / "desktop-roots" / (kind + ".img"))
-    elif sys.argv[1:] == ["--devices"]:
+    elif sys.argv[1:] in (["--access"], ["--devices"]):
         try:
-            for kind in ("ext4", "btrfs-split"):
-                device(kind)
+            if sys.argv[1] == "--access":
+                for size in (512, 4096):
+                    access(size)
+            else:
+                for kind in ("ext4", "btrfs-split"):
+                    device(kind)
         except Rejected as error:
             sys.exit(str(error))
         except Exception as error:
             sys.exit("Writable attachment failed " + diagnostic(error))
     else:
-        raise SystemExit("Expected --offline, --linux [runner] or --devices")
+        raise SystemExit("Expected --offline, --linux [runner], --access or --devices")

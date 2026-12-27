@@ -66,7 +66,7 @@ mac-check: | build
 	$(MAC_CC) $(MEDIA_READER) -fsyntax-only
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE -fsyntax-only
 	$(MAC_CC) $(MEDIA_RW_CHECK) -fsyntax-only
-	$(MAC_CC) $(MEDIA_RW_CHECK) -DLINXNU_MEDIA_FIXTURE -fsyntax-only
+	$(MAC_CC) $(MEDIA_RW_CHECK) -DLINXNU_MEDIA_FIXTURE -fsyntax-only macos/media_access.c
 	xcrun clang -arch arm64e -O2 -ffreestanding -fno-builtin -Wall -Werror -c core/gate.c -o build/gate-mac.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -c macos/display.m -o build/display.o
 	xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -DLINXNU_WINIT -DLINXNU_WINDOW -DWAYLAND_EGL -c macos/desktop.m -o build/desktop-window.o
@@ -804,6 +804,8 @@ mac-claims: claims-offline
 	$(MAC_CC) -Wstrict-prototypes -Wformat=2 -DLINXNU_ROOT -DLINXNU_ATTACHED_TEST macos/claims.c macos/attached.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/attached-claims
 	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_MEDIA_FIXTURE $(MEDIA_SUPPORT) macos/claims.c core/partition.c -framework CoreFoundation -framework IOKit -framework DiskArbitration -o build/reader-claims
 	python3 -B tests/claims.py --run
+	$(MAC_CC) -DLINXNU_ROOT -DLINXNU_PERSISTENCE -DLINXNU_MEDIA_WRITE -DLINXNU_MEDIA_FIXTURE $(MEDIA_SUPPORT) macos/media_access.c $(MEDIA_FRAMEWORKS) -o build/media-access
+	python3 -B tests/partition_mount.py --access
 
 .PHONY: mac-attached mac-direct mac-direct-desktop
 mac-attached: mac-desktop-root
