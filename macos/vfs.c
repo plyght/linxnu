@@ -565,6 +565,25 @@ static long script_program(struct packet *packet, slot *out) {
 }
 
 #ifdef LINXNU_NIRI_ROOT
+static int prepared_executable(const char *name) {
+    if (strncmp(name, "/usr/bin/", 9) || !name[9] || strchr(name + 9, '/')) return 0;
+    for (slot i = 0; i < bundle_count; ++i) {
+        const struct program *program = &bundle_programs[i];
+        if (!program->count || program->objects[0] >= glibc_count) return 0;
+        const struct source *source = &bundle_files[program->objects[0]];
+        if (!source_hashes(source) || strcmp(source->path, name)) continue;
+        slot how[] = {04000, 0, 5};
+        long fd = call(437, CWD, (long)name, (long)how, sizeof how, 0);
+        if (fd < 0) return 0;
+        unsigned info[32] = {0};
+        int ok = !call(80, fd, (long)info, 0, 0, 0) && info[4] == 0100755 &&
+                 info[6] == 0 && protected_source(fd);
+        if (close_linux(fd) || !ok) return 0;
+        return executable(name) == (long)i;
+    }
+    return 0;
+}
+
 static long check_command(struct packet *p, slot *out) {
     slot i = p->arg[0];
     if (p->size || i > bundle_count + bundle_extra_count) return -22;
@@ -844,7 +863,15 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
 #endif
             return token;
         }
-        if (nr == 34 || nr == 35 || nr == 48 || nr == 53 || nr == 439)
+        if (nr == 48 || nr == 439) {
+            long rc = call(nr, dir, path, y, z, 0);
+#if defined(BUNDLE) && defined(LINXNU_NIRI_ROOT)
+            if (rc == -13 && y == 1 && (nr == 48 || z == 0 || z == 512) &&
+                dir == CWD && prepared_executable(name)) return 0;
+#endif
+            return rc;
+        }
+        if (nr == 34 || nr == 35 || nr == 53)
             return call(nr, dir, path, y, z, 0);
         unsigned char buf[SESSION_PATH] = {0};
         if (nr == 78) {

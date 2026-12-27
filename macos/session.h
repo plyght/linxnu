@@ -45,7 +45,8 @@ static inline slot session_hash_bytes(slot length) {
                             "/usr/share/pixmaps:~/.cursors:/usr/share/cursors/xorg-x11:"
 #define SESSION_CURSOR_PATH SESSION_ICON_SEARCH "/run/icons"
 enum session_io { SESSION_SCRIPT, SESSION_CONSOLE, SESSION_STREAM, SESSION_TERMINAL };
-enum { SESSION_BUS = 1, SESSION_NIRI = 2, SESSION_WAYLAND = 4, SESSION_PTY_CHILD = 8, SESSION_TCP = 16 };
+enum { SESSION_BUS = 1, SESSION_NIRI = 2, SESSION_WAYLAND = 4, SESSION_PTY_CHILD = 8, SESSION_TCP = 16,
+       SESSION_DOCUMENT = 256 };
 struct reply { long result; slot size; };
 union ancillary { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; };
 struct packet {

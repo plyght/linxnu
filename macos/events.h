@@ -12,6 +12,7 @@ int desktop_events_valid(unsigned long, unsigned long, int);
 int desktop_wayland_pair(int *);
 #ifdef LINXNU_DESKTOP_COMMANDS
 void desktop_command_requests(int, int, int);
+int desktop_open_document(const char *);
 void desktop_session_duplicate(int, int);
 void desktop_session_close(int);
 void desktop_session_io(int, int, long);
@@ -66,7 +67,8 @@ int desktop_wayland_allowed(void *, int);
 int desktop_wayland_import(int);
 void desktop_wayland_stop(void);
 
-enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2, DESKTOP_QS_IPC = 3, DESKTOP_BUS = 4 };
+enum desktop_endpoint { DESKTOP_WAYLAND = 1, DESKTOP_NIRI_IPC = 2, DESKTOP_QS_IPC = 3, DESKTOP_BUS = 4,
+                        DESKTOP_PRIVATE = 5 };
 int desktop_listener_connect(enum desktop_endpoint, int);
 int desktop_wayland_pool(int, size_t);
 int desktop_wayland_frame_pool(int, size_t);

@@ -1,6 +1,7 @@
 import concurrent.futures
 import os
 import select
+import shlex
 import socket
 import struct
 import subprocess
@@ -10,6 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from applications import document_command
 from private_bus import SessionBus
 
 
@@ -38,6 +40,31 @@ class DisplayBus(unittest.TestCase):
             else:
                 reply.close()
         return client
+
+    def test_document(self):
+        desktop = object()
+        name = "/home/user/May's notes $1 (1).txt"
+        path = name.encode()
+        self.assertEqual(shlex.split(document_command(path).decode()), ["exec", "/usr/bin/l3afpad", name])
+        for invalid in (b"", b".", b"/", b"notes.txt", b"/a/../b", b"/a//b", b"/bad\0x", b"/a\nb",
+                        b"/\xff", b"/" + b"x" * 1232):
+            self.assertIsNone(document_command(invalid))
+        key, = struct.unpack("<i", path[:4])
+        with self.bus.documents(desktop) as documents:
+            documents.settimeout(1)
+            self.request(256, key, tail=path[4:], desktop=object())
+            self.assertFalse(select.select([documents], [], [], 0)[0])
+            stream = self.request(256, key, tail=path[4:], desktop=desktop)
+            data, fds, flags, _ = socket.recv_fds(documents, 1232, 1)
+            self.assertEqual(len(fds), 1)
+            with socket.socket(fileno=fds[0]) as peer:
+                self.assertFalse(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+                self.assertEqual(data, path)
+                peer.sendall(b"O")
+                self.assertEqual(stream.recv(1), b"O")
+            with self.assertRaises(ValueError):
+                self.request(256, key, tail=path[4:], desktop=None)
+        self.assertIsNone(self.bus.document_target)
 
     def bind(self, key=0, backlog=1, **kwargs):
         stream = self.request(32, key, **kwargs)

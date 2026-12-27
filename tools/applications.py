@@ -2,8 +2,10 @@ import concurrent.futures
 import configparser
 import contextlib
 import json
+import os
 import re
 import select
+import shlex
 import socket
 import stat
 import struct
@@ -453,14 +455,62 @@ def close_windows(session, apps):
                 stack.callback(app.stack.close)
 
 
-def serve(control, entries, command, root, cwd, errors, bus, session, x11=()):
+def document_command(path):
+    if (not path.startswith(b"/") or len(path) > 1232 or
+            any(part in (b"", b".", b"..") for part in path[1:].split(b"/"))):
+        return None
+    try:
+        name = path.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not name.isprintable():
+        return None
+    return b"exec /usr/bin/l3afpad " + shlex.quote(name).encode("utf-8")
+
+
+def open_document(channel, apps, command, root, cwd, errors, bus, session):
+    path, files, flags, _ = socket.recv_fds(channel, 1232, 1)
+    try:
+        line = document_command(path)
+        if not line or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(files) != 1 or len(apps) >= 8:
+            return
+        with socket.socket(fileno=files[0]) as peer:
+            files.clear()
+            if select.select([peer], [], [], 0)[0]:
+                return
+            fd, _ = filesystem_request(root, 56, -100, 0o10400000, body=path + b"\0")
+            if fd < 0:
+                return
+            try:
+                status, info = filesystem_request(root, 80, fd, limit=128)
+                if status or len(info) != 128 or not stat.S_ISREG(struct.unpack_from("<I", info, 16)[0]):
+                    return
+            finally:
+                filesystem_request(root, 57, fd)
+            try:
+                app = Application(line, command, root, cwd, errors, bus, session)
+            except (OSError, RuntimeError, ValueError):
+                return
+            apps.append(app)
+            with contextlib.suppress(OSError):
+                peer.sendall(b"O")
+    finally:
+        for fd in files:
+            os.close(fd)
+
+
+def serve(control, entries, command, root, cwd, errors, bus, session, x11=(), documents=None):
     buffer = b""
     apps = []
     try:
         while True:
             sockets = [control, *(stream for app in apps for stream in app.streams() if stream.fileno() >= 0)]
+            if documents is not None:
+                sockets.append(documents)
             ready = select.select(sockets, [], [], 0.25 if apps else None)[0]
             apps = [app for app in apps if app.service(ready)]
+            if documents in ready:
+                open_document(documents, apps, command, root, cwd, errors, bus, session)
             if control in ready:
                 try:
                     data = control.recv(512)
@@ -501,12 +551,16 @@ def menu(names, command, root, cwd, errors, bus, session, *, writable=False, ext
                     visible[name] = keywords[name]
         options = [[name, terms] if terms else name for name, terms in visible.items()]
         parent.sendall(json.dumps(options, separators=(",", ":")).encode("ascii") + b"\n")
-        worker = pool.submit(serve, parent, {name: entries[name] for name in visible}, command, channel,
-                             cwd, errors, bus, session, x11)
-        try:
-            yield panel
-        finally:
-            panel.close()
-            with contextlib.suppress(OSError):
-                parent.shutdown(socket.SHUT_RD)
-            worker.result(timeout=45)
+        handlers = {"pcmanfm", "l3afpad"}
+        supported = (handlers <= visible.keys() and not handlers.intersection(x11) and
+                     all(entries[name] == b"exec /usr/bin/" + name.encode() for name in handlers))
+        with bus.documents(session) if supported else contextlib.nullcontext() as documents:
+            worker = pool.submit(serve, parent, {name: entries[name] for name in visible}, command, channel,
+                                 cwd, errors, bus, session, x11, documents)
+            try:
+                yield panel
+            finally:
+                panel.close()
+                with contextlib.suppress(OSError):
+                    parent.shutdown(socket.SHUT_RD)
+                worker.result(timeout=45)

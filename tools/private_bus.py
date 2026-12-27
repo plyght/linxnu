@@ -127,6 +127,20 @@ class SessionBus:
         self.lock = threading.Lock()
         self.displays = {}
         self.display_lock = threading.Lock()
+        self.document_target = None
+
+    @contextlib.contextmanager
+    def documents(self, desktop):
+        if desktop is None or self.document_target is not None:
+            raise ValueError("Expected one active desktop for opening documents")
+        client, server = socket.socketpair(type=socket.SOCK_DGRAM)
+        with client, server:
+            client.setblocking(False)
+            self.document_target = desktop, client
+            try:
+                yield server
+            finally:
+                self.document_target = None
 
     def close_displays(self):
         with self.display_lock:
@@ -206,6 +220,9 @@ class SessionBus:
             if service == 16:
                 if self.network is not True or desktop is None or not 12 <= len(packet) - 8 <= 1232:
                     raise ValueError("Invalid desktop hostname request")
+            elif service == 256:
+                if desktop is None or not 1 <= len(packet) - 8 <= 1232:
+                    raise ValueError("Invalid desktop document request")
             elif service in (32, 64):
                 if desktop is None or len(packet) != 12:
                     raise ValueError("Invalid desktop display request")
@@ -232,7 +249,7 @@ class SessionBus:
                     anonymous = (peer.family == socket.AF_UNIX and peer.type == kind and
                                  not peer.getsockname() and not peer.getpeername())
                 except OSError as exc:
-                    if service in (16, 32, 64) and exc.errno in (
+                    if service in (16, 32, 64, 256) and exc.errno in (
                             errno.EINVAL, errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
                         return True
                     raise
@@ -240,6 +257,11 @@ class SessionBus:
                     raise ValueError("Expected an anonymous command bus socket")
                 if service == 16:
                     resolve_name(peer, packet[8:])
+                elif service == 256:
+                    target = self.document_target
+                    if target is not None and target[0] is desktop:
+                        with contextlib.suppress(OSError):
+                            socket.send_fds(target[1], [packet[8:]], [peer.fileno()])
                 elif service in (32, 64):
                     self.display(peer, pid, key, service == 32)
                 elif service == 1:

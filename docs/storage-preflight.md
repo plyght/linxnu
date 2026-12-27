@@ -571,6 +571,29 @@ runtime, compiled schemas and MIME database. The test expects the same
 through a second connection, checks the filesystem and reopens it
 read-only to compare contents, ownership and permissions.
 
+The ARM reference also ran PCManFM 1.4.0 on Wayland. At setup, include
+`--installed-apps --require pcmanfm --require l3afpad`. Add
+`--installed-apps` to the Pond launch. Each PCManFM process has its own
+instance socket under the Linux account's runtime path. Two launches can
+open separate file managers. A writable home permits changes to existing
+files and directories as soon as the Linux application makes them.
+
+For the tested libfm 1.4.1 build, select a text document and press Enter.
+The Linux MIME database must select `l3afpad %f` and both desktop entries
+must be present in Apps. The launcher accepts one absolute path up to
+1,232 UTF-8 bytes, checks for a regular file and passes the path as one
+argument. It starts the editor on the existing Linux session. This avoids
+forking a multithreaded GTK process. The Linux mount keeps its noexec
+flag. A program-availability query for a prepared command in /usr/bin
+can succeed after verifying the file, its dependencies, root ownership,
+mode 0755 and write protection. Other program associations, network
+locations, desktop services and removable devices remain unverified.
+
+The optional `make arm-file-manager-check` and `make mac-file-manager-check`
+targets take the GTK fixture above with PCManFM, libfm and the text
+association installed. The test renames the document, checks the device
+and inode, opens it in L3afpad, edits it and checks it again after remount.
+
 For a Linux X11 program such as xeyes, pass `--x11-app xeyes` at both
 steps. Repeat the option for additional clients. Setup selects the
 installed Xwayland server, xkbcomp and the requested programs. Before

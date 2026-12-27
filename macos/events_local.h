@@ -34,6 +34,24 @@ void desktop_command_requests(int fd, int pid, int enabled) {
     services = enabled;
 }
 
+int desktop_open_document(const char *path) {
+    if (requests < 3 || !(services & SESSION_WAYLAND) || !path || *path != '/') return 0;
+    struct {
+        int32_t pid, service;
+        char name[1232];
+    } request = {getpid(), SESSION_DOCUMENT, {0}};
+    size_t length = strnlen(path, sizeof request.name + 1);
+    if (length > sizeof request.name) return 0;
+    memcpy(request.name, path, length);
+    int pair[2];
+    if (pair_create(pair)) return 0;
+    int sent = desktop_rights(requests, &request, 8 + length, pair[1], -1);
+    close(pair[1]);
+    int opened = sent && lx_pool_reply(pair[0], 'O', NULL);
+    close(pair[0]);
+    return opened;
+}
+
 static int join_terminal(void) {
     if (requests < 3 || !(services & SESSION_WAYLAND)) return -1;
     int pair[2];
@@ -220,6 +238,13 @@ static int decimal(const char **cursor, unsigned limit, unsigned *result) {
 
 static enum desktop_endpoint classify(const char *path, int *lock_file) {
     *lock_file = 0;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (!strncmp(path, "/run/user/", 10)) {
+        char endpoint[64];
+        snprintf(endpoint, sizeof endpoint, "/run/user/%d/pcmanfm-socket--0", peer_uid);
+        if (!strcmp(path, endpoint)) return DESKTOP_PRIVATE;
+    }
+#endif
     const char *cursor = desktop_runtime_relative(path);
     if (!cursor || !*cursor) return 0;
     ++cursor;
@@ -1047,12 +1072,13 @@ static long socket_options(const word *r, thread_range valid, struct object *o) 
     if (r[1] != 1) return -92;
     int option = (int)r[2];
     if (r[8] == 208) {
-        if (option != 16) return -92;
+        if (option != 2 && option != 16) return -92;
         if (r[4] < 4) return -22;
         if (!valid(r[3], 4, 0)) return -14;
         int value;
         memcpy(&value, (void *)r[3], 4);
-        o->passcred = !!value;
+        if (option == 2) o->reuseaddr = !!value;
+        else o->passcred = !!value;
         return 0;
     }
     if (!valid(r[4], 4, 0) || !valid(r[4], 4, 1)) return -14;
@@ -1062,6 +1088,7 @@ static long socket_options(const word *r, thread_range valid, struct object *o) 
     int answer[3] = {0};
     uint32_t length = 4;
     switch (option) {
+    case 2: answer[0] = o->reuseaddr; break;
     case 3: case 39: answer[0] = 1; break;
     case 4: case 38: break;
     case 16: answer[0] = o->passcred; break;

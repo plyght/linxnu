@@ -7,6 +7,7 @@ import struct
 import tempfile
 from pathlib import Path
 
+import fm_launch
 import gtk_icons
 from catalog import ELFS
 from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, client_resources, generate,
@@ -432,6 +433,8 @@ class DesktopSelection:
             print("Selected Vulkan")
         if gtk_icons.prepare(self.bundle.objects, self.bundle.programs):
             print("Selected GTK icons")
+        if fm_launch.prepare(self.bundle.objects, self.bundle.programs):
+            print("Selected file manager")
         self.bundle.write(self.files, path)
 
 

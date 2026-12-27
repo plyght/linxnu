@@ -90,6 +90,37 @@ static void exchange_display(const struct endpoint *target, uint32_t size) {
     assert(!REQUEST(200, client, (word)target, size) && !REQUEST(57, client));
 }
 
+static int reuse(int fd) {
+    int value = -1;
+    uint32_t size = sizeof value;
+    assert(!REQUEST(209, fd, 1, 2, (word)&value, (word)&size) && size == sizeof value);
+    return value;
+}
+
+static void private_listener(void) {
+    const struct endpoint path = {1, "/run/user/1100/pcmanfm-socket--0"};
+    const struct endpoint other = {1, "/run/user/1101/pcmanfm-socket--0"};
+    int listener = stream(), client = stream(), on = 1;
+    uint32_t size = 2 + strlen(path.path);
+    assert(REQUEST(200, listener, (word)&other, sizeof other) == -13);
+    assert(REQUEST(203, client, (word)&path, size) == -2);
+    assert(!reuse(listener));
+    assert(REQUEST(208, listener, 1, 2, (word)&on, 3) == -22);
+    assert(!REQUEST(208, listener, 1, 2, (word)&on, sizeof on));
+    assert(reuse(listener) && !reuse(client));
+    assert(!REQUEST(200, listener, (word)&path, size));
+    assert(!REQUEST(201, listener, 5));
+    assert(desktop_listener_connect(DESKTOP_PRIVATE, 0) == -22);
+    assert(REQUEST(200, client, (word)&path, size) == -98);
+    assert(!REQUEST(203, client, (word)&path, size));
+    int accepted = (int)REQUEST(242, listener, 0, 0, NONBLOCK);
+    assert(accepted >= SESSION_MAX && !reuse(accepted));
+    assert(!REQUEST(35, (word)-100, (word)path.path, 0));
+    assert(REQUEST(35, (word)-100, (word)path.path, 0) == -2);
+    assert(!REQUEST(57, accepted) && !REQUEST(57, client) && !REQUEST(57, listener));
+    puts("PASS private file manager socket, account path, duplicate bind and per-socket reuse");
+}
+
 static void pipe_input(int channel) {
     int pair[2], dest = SESSION_MAX - 1;
     assert(!pipe(pair));
@@ -152,6 +183,7 @@ int main(int argc, char **argv) {
     assert(!REQUEST(261, getpid(), 7, (word)limit, 0));
     word reduced[] = {SESSION_MAX, SESSION_MAX};
     assert(REQUEST(261, 0, 7, (word)reduced, 0) == -1);
+    private_listener();
     const struct endpoint path = {1, "/tmp/.X11-unix/X0"}, abstract = {1, "\0/tmp/.X11-unix/X15"};
     int fd = stream();
     assert(REQUEST(200, fd, (word)&path, sizeof path) == -2);

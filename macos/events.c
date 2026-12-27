@@ -63,7 +63,7 @@ struct object {
 #ifdef LINXNU_WINIT
     word frame_peer;
 #endif
-    int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe, domain;
+    int seals, readonly, maps, passcred, reuseaddr, locked, imported, temporary, peer_pid, native_pipe, domain;
 #ifdef LINXNU_DESKTOP_COMMANDS
     int resolver, report_errors, display_listener, display_client, gdk_pool;
 #endif
