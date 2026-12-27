@@ -16,6 +16,27 @@ VULKAN = {
         ("usr/bin/weston-simple-vulkan", "weston-simple-vulkan",
          "9ed5086484fa2c85e556e36d353318d9574e981863ae04043a036ec82eaaf06c"),
     ),
+    "extra/wmenu-0.2.0-1-aarch64.pkg.tar.xz": (
+        "c0d2fddc959bb812320376782268181869fe272c312531669485e31ec870cb9d",
+        "6278acf30d5b1bee4c4ed6e553aaf1de99ca5c2212432ea49bd6025b701bb5d0",
+        ("usr/bin/wmenu", "wmenu", "a0d0728bd7d41a20c91979094062f2168d1e081501e48c42c3088c1c1dcb3368"),
+    ),
+    "extra/grim-1.5.0-2-aarch64.pkg.tar.xz": (
+        "d4acbdb9a4001587f6edb5f8019908cc8ea3290926862509b445b46286d24b77",
+        "8bfa8eee804d494c20d855aeed1eaaa3b63b4ff5ae9094cb43e202d1a9ea505d",
+        ("usr/bin/grim", "grim", "a979302d6e2eee18889406c36ddd3ac1adf9f894b4eb47a9f990eafeb080e6d7"),
+    ),
+    "extra/fuzzel-1.15.1-1-aarch64.pkg.tar.xz": (
+        "870dd544e614caa841854ff705ea259a1c47e3f320b687cb67829144538caf45",
+        "f017c0de93580c022d65df3b4292bd2a8099ef2cce7f75bc62e2bbcdf381ccc8",
+        ("usr/bin/fuzzel", "fuzzel", "9b79ec2896dac272177e6ddf6f1a9c0011cebd6785790f0bd754df584400a72b"),
+    ),
+    "extra/resvg-0.51.0-1-aarch64.pkg.tar.xz": (
+        "102cf922852a9e50f0559683056e75c240451dc51406e40c62942ddb936d0108",
+        "61fce150f153692d6a3b9765483e5484117e115224131c1b665572c431a52d2c",
+        ("usr/lib/libresvg.so.0.51.0", "libresvg.so.0.51",
+         "bcf280d38551331297841efe4cffbd5397e0378a3b7681f1ee33e5b922fc1a2a"),
+    ),
     "extra/vulkan-tools-1.4.370.0-1-aarch64.pkg.tar.xz": (
         "83f2eee1041f1adf3733b4dcab961863b520d9a65a05e60238f261f07af26632",
         "d8e852a5210c5d29aef6910f767b1c8994dcd065f8d50b67f856a9f405cbc43c",

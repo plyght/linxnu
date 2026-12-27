@@ -33,7 +33,7 @@ static int accept_state(int argc, char **argv) {
     int lifetime[2];
     desktop_terminal_exec(lifetime, 0);
     assert(lifetime[0] >= 3 && lifetime[1] >= 3);
-    assert(files[4].fd == 9 && !files[4].local && files[5].local == BLOCKING_PIPE && !files[5].cloexec);
+    assert(files[4].fd == 9 && !files[4].local && files[5].local == PIPE_END && !files[5].cloexec);
     assert(files[6].fd == -1 && files[255].local == EXTERNAL);
     assert(next.argc == 128 && next.envc == 384 && next.used == SESSION_BYTES && next.program == 1);
     for (unsigned i = 0; i < SESSION_ARGS; ++i) {
@@ -69,7 +69,7 @@ static void round_trip(void) {
         desktop_terminal_exec(lifetime, 1);
         for (int i = 0; i < SESSION_MAX; ++i) files[i].fd = -1;
         files[4] = (struct handle){9, 0, 0, pipes[6][1] + 1};
-        files[5] = (struct handle){pipes[4][1], BLOCKING_PIPE, 0, 0};
+        files[5] = (struct handle){pipes[4][1], PIPE_END, 0, 0};
         files[255] = (struct handle){pipes[5][1], EXTERNAL, 0, 0};
         terminal_session = getsid(0);
         signal_mask = 0x82;

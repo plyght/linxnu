@@ -34,7 +34,7 @@
 #include <unistd.h>
 
 enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
-enum { EXTERNAL = 1, BLOCKING_PIPE = 2, NONBLOCKING_PIPE = 3, TERMINAL = 4, SLAVE = 5 };
+enum { EXTERNAL = 1, PIPE_END = 2, TERMINAL = 3, SLAVE = 4 };
 struct handle {
     int fd, local, cloexec, monitor;
 };
@@ -129,6 +129,23 @@ static long rpc(slot nr, slot a, slot b, slot c, slot length) {
     packet.size = length;
     return session_exchange(channel, &packet, -1);
 }
+
+#ifdef LINXNU_DESKTOP_COMMANDS
+int session_shm_detached(int fd) {
+    uint32_t info[32];
+    if (rpc(80, fd, 0, 0, 0) || packet.size != sizeof info) return 0;
+    memcpy(info, packet.bytes, sizeof info);
+    if ((info[4] & 0170077) != 0100000 || info[5] || info[12] || info[13]) return 0;
+    slot filesystem;
+    if (rpc(44, fd, 0, 0, 0) || packet.size != 120) return 0;
+    memcpy(&filesystem, packet.bytes, sizeof filesystem);
+    return filesystem == 0x858458f6;
+}
+
+void session_shm_close(int fd) {
+    rpc(57, fd, 0, 0, 0);
+}
+#endif
 
 static int allocated(slot i) {
     return i < SESSION_MAX && files[i].fd >= 0;
@@ -607,13 +624,14 @@ static long new_pipe(slot dst, slot flags) {
     if (pipe(fds)) return error_code();
     int kind = EXTERNAL;
 #ifdef LINXNU_THREADS
-    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) || fcntl(fds[1], F_SETFL, O_NONBLOCK)) {
+    if ((flags & LINUX_NONBLOCK) &&
+        (fcntl(fds[0], F_SETFL, O_NONBLOCK) || fcntl(fds[1], F_SETFL, O_NONBLOCK))) {
         long error = error_code();
         close(fds[0]);
         close(fds[1]);
         return error;
     }
-    kind = flags & LINUX_NONBLOCK ? NONBLOCKING_PIPE : BLOCKING_PIPE;
+    kind = PIPE_END;
 #endif
     for (int i = 0; i < 2; ++i)
         files[indices[i]] = (struct handle){fds[i], kind, !!(flags & CLOSE_EXEC), 0};
@@ -693,9 +711,21 @@ static long path_call(const slot *r) {
             files[i] = (struct handle){slave, SLAVE, !!(r[2] & CLOSE_EXEC), 0};
             return i;
         }
+        enum { SHM_FLAGS = CLOSE_EXEC | 0100000 | 0200 | 0100 | 2 };
+        int shm = r[2] == SHM_FLAGS && r[3] == 0600 && n > 10 &&
+                  !memcmp(packet.bytes, "/dev/shm/", 9) && !strchr((char *)packet.bytes + 9, '/');
 #endif
         long fd = rpc(56, dir, r[2], r[3], n);
         if (fd < 0) return fd;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (shm) {
+            int local = desktop_shm_open((int)fd);
+            if (local != -95) {
+                if (local < 0) session_shm_close((int)fd);
+                return local;
+            }
+        }
+#endif
         files[i] = (struct handle){(int)fd, 0, !!(r[2] & CLOSE_EXEC), 0};
         return i;
     }
@@ -736,11 +766,15 @@ static long terminal_read_ready(int fd) {
 #endif
 
 static long local_transfer(struct handle h, int reading, unsigned char *data, size_t n) {
-    if (h.local == NONBLOCKING_PIPE) {
-        ssize_t result = reading ? read(h.fd, data, n) : write(h.fd, data, n);
-        return result < 0 ? error_code() : result;
+    if (h.local == PIPE_END) {
+        int flags = fcntl(h.fd, F_GETFL);
+        if (flags < 0) return error_code();
+        if (flags & O_NONBLOCK) {
+            ssize_t result = reading ? read(h.fd, data, n) : write(h.fd, data, n);
+            return result < 0 ? error_code() : result;
+        }
     }
-    if (h.local == EXTERNAL || h.local == TERMINAL) {
+    if (h.local == EXTERNAL || h.local == TERMINAL || h.local == PIPE_END) {
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (h.local == TERMINAL && reading && n) {
             long rc = terminal_read_ready(h.fd);
@@ -1020,10 +1054,13 @@ long session_call(const slot *r) {
         if (y == 0 || y == 1030) return duplicate(x, z, 0, y == 1030);
         if (y == 1) return h.cloexec;
         if (y == 2) { files[x].cloexec = z & 1; return 0; }
-        if (y == 3 && h.local) {
+        if ((y == 3 && h.local) || (y == 4 && h.local == PIPE_END)) {
             int flags = fcntl(h.fd, F_GETFL);
             if (flags < 0) return error_code();
-            return (flags & 3) | (h.local == NONBLOCKING_PIPE ? LINUX_NONBLOCK : 0);
+            if (y == 3) return (flags & 3) | (h.local == PIPE_END && (flags & O_NONBLOCK) ? LINUX_NONBLOCK : 0);
+            if (z & ~(slot)(LINUX_NONBLOCK | 131072 | 3)) return -22;
+            flags = (flags & ~O_NONBLOCK) | (z & LINUX_NONBLOCK ? O_NONBLOCK : 0);
+            return fcntl(h.fd, F_SETFL, flags) ? error_code() : 0;
         }
         if (y != 3 && !(y == 4 && !h.local)) return -22;
         break;
@@ -1094,13 +1131,14 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
            (terminal && (pack("TERM=xterm-256color", 1) || pack("LC_CTYPE=C.UTF-8", 1) || pack("HISTFILE=", 1))) ||
            ((services & SESSION_BUS) && pack("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus", 1)) ||
            ((services & SESSION_NIRI) && pack("NIRI_SOCKET=/tmp/linxnu-niri", 1)) ||
-           ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=/tmp/linxnu-wayland", 1)) ||
 #ifdef LINXNU_ROOT
+           ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=linxnu-wayland", 1)) ||
            ((services & SESSION_WAYLAND) && pack(SESSION_CURSOR_PATH, 1)) ||
            pack(profile.runtime, 1) || pack("TMPDIR=/tmp", 1) ||
            (uid && (pack(profile.user, 1) || pack(profile.login, 1))) ||
            pack(profile.home, 1) || pack("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 1) ||
 #else
+           ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=/tmp/linxnu-wayland", 1)) ||
            pack("HOME=/home", 1) || pack("PATH=/bin", 1) ||
 #endif
            pack("PS1=linxnu> ", 1) || pack("LANG=C", 1);

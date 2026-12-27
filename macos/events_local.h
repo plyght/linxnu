@@ -518,7 +518,10 @@ static long local_bind_or_connect(const word *r, thread_range valid, struct obje
 #ifdef LINXNU_DESKTOP_COMMANDS
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return command_peer(o, name.path, SESSION_BUS);
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-niri")) return command_peer(o, name.path, SESSION_NIRI);
-    if (!bind_name && !strcmp(name.path, "/tmp/linxnu-wayland")) return command_peer(o, name.path, SESSION_WAYLAND);
+    char display[64];
+    snprintf(display, sizeof display, "/run/user/%d/linxnu-wayland", peer_uid);
+    if (!bind_name && (!strcmp(name.path, display) || !strcmp(name.path, "/tmp/linxnu-wayland")))
+        return command_peer(o, name.path, SESSION_WAYLAND);
 #endif
 #if defined(LINXNU_QT) || defined(LINXNU_BUS)
     if (!bind_name && !strcmp(name.path, "/tmp/linxnu-bus")) return imported_peer(o, STREAM_BUS, name.path);

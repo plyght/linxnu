@@ -52,7 +52,7 @@ def discover(channel):
     try:
         with channel.makefile("rb") as stream:
             channel.sendall(b"echo $WAYLAND_DISPLAY; wayland-info; echo result=$?\n")
-            require(stream.readline(128) == b"/tmp/linxnu-wayland\n", "Wrong Wayland display")
+            require(stream.readline(128) == b"linxnu-wayland\n", "Wrong Wayland display")
             required = {b"wl_compositor", b"wl_shm", b"xdg_wm_base"}
             for _ in range(4096):
                 line = stream.readline(4096)
@@ -64,8 +64,9 @@ def discover(channel):
                     required.discard(line.split(b"'")[1])
             else:
                 raise ValueError("Unbounded Wayland output")
-            channel.sendall(b"WAYLAND_DISPLAY=/tmp/not-ours wayland-info >/tmp/foreign 2>&1; echo $?\n")
-            require(int(stream.readline(128)) != 0, "Connected to an unrelated display")
+            for path in (b"/tmp/not-ours", b"/run/user/1100/linxnu-wayland"):
+                channel.sendall(b"WAYLAND_DISPLAY=" + path + b" wayland-info >/tmp/foreign 2>&1; echo $?\n")
+                require(int(stream.readline(128)) != 0, "Connected to an unrelated display")
     finally:
         channel.settimeout(None)
 

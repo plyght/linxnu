@@ -25,7 +25,7 @@ check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import partition_mount, winit, winit_plan, root_ui, qt_egl; assert root_ui.winit is qt_egl.winit is winit_plan and winit is not winit_plan and callable(winit_plan.render.export_client)'
 	PYTHONPATH=tests python3 -B -c 'import desktop_apps, persistence, pond_sidebar; desktop_apps.check_requests()'
 	PYTHONPATH=tests python3 -B -c 'import app_menu; app_menu.check_metadata()'
-	PYTHONPATH=tests python3 -B -c 'import pond_sidebar'
+	PYTHONPATH=tests python3 -B -c 'import pond_sidebar, wayland_menu'
 	python3 -ISB -Werror tests/selection_text.py
 	python3 -ISB -Werror tests/wallpaper_png.py
 	python3 -ISB -Werror tests/terminal_grid.py

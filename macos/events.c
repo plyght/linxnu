@@ -45,7 +45,7 @@ static const uint32_t EDGE = 1u << 31;
 
 enum kind {
     FREE, COUNTER, TIMER, SIGNALS, QUEUE, READER, WRITER, DISPLAY, SHARED,
-    UNBOUND, LISTENER, PEER, LOCKFILE, MASTER
+    UNBOUND, LISTENER, PEER, LOCKFILE, MASTER, UNLINKING
 };
 
 struct event {
@@ -302,6 +302,8 @@ static long terminal_interrupt(struct survey *s) {
 void desktop_events_reset(void) {
 #ifdef LINXNU_DESKTOP_COMMANDS
     discard_terminal();
+    for (int i = 0; i < COUNT; ++i)
+        if (objects[i].kind == UNLINKING) session_shm_close((int)objects[i].identity);
 #endif
     listeners_stop();
     display_reset();
@@ -480,6 +482,13 @@ static int create(enum kind kind, int flags, int handle) {
 }
 
 #ifdef LINXNU_DESKTOP_COMMANDS
+int desktop_shm_open(int fd) {
+    if (!wayland_pipe_client()) return -95;
+    int local = create(UNLINKING, CE, -1);
+    if (local >= 0) lookup(local)->identity = (word)fd;
+    return local;
+}
+
 int desktop_terminal_master(word flags) {
     if (channel[0] < 0 || !wayland_pipe_client()) return -6;
     if ((flags & ~(word)(CE | 131072 | 0400 | NB)) != 2) return -22;
@@ -533,6 +542,7 @@ static void release(int fd) {
     if (!--o->refs) {
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (o->kind == MASTER && o->identity == terminal.number && !terminal.child) discard_terminal();
+        if (o->kind == UNLINKING) session_shm_close((int)o->identity);
 #endif
         if (o->node) detach(o);
         if (o->client) peer_closed(o->client);
@@ -1302,6 +1312,21 @@ static long io_wait(const word *r, thread_range valid, int fd, struct object *o)
 
 static long descriptor_call(const word *r, thread_range valid, int fd, struct object *o) {
     if (!o) return -9;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (o->kind == UNLINKING && r[8] != 57) {
+        if (r[8] != 46 || !wayland_pipe_client() || !session_shm_detached((int)o->identity)) return -95;
+        if (!r[1]) return 0;
+        if (r[1] > MAX_BUFFER) return -27;
+        if (r[1] > BACKING_LIMIT - backing_bytes) return -12;
+        long status = acquire_pool(o, r[1], NULL);
+        if (status) return status;
+        session_shm_close((int)o->identity);
+        o->kind = SHARED;
+        o->identity = slots[fd - FIRST].generation;
+        o->seals |= 1;
+        return 0;
+    }
+#endif
     switch (r[8]) {
     case 21: return epoll_control(r, valid, o);
     case 22: case 441: return epoll_wait_for(r, valid, fd, o);

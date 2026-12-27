@@ -427,7 +427,7 @@ static long backing_create(const word *r, thread_range valid) {
     int seals = r[1] & 2 ? 0 : 1;
     if (r[1] & ~3ul) {
 #ifdef LINXNU_DESKTOP_COMMANDS
-        if (r[1] != (A64_MFD_NOEXEC_SEAL | 3) || pool_socket < 0 || !desktop_terminal_active()) return -22;
+        if (r[1] != (A64_MFD_NOEXEC_SEAL | 3) || !wayland_pipe_client()) return -22;
         seals = A64_F_SEAL_EXEC;
 #else
         return -22;
@@ -479,7 +479,7 @@ static long acquire_pool(struct object *o, word size, int *alias) {
             return -24;
         }
     }
-    close(o->handle);
+    if (o->handle >= 0) close(o->handle);
     o->handle = fd;
     o->seals |= 6;
     backing_bytes += size;
@@ -528,8 +528,9 @@ static long backing_resize(struct object *o, word size) {
     if (size < o->size && o->maps) return -16;
     if (size > BACKING_LIMIT - backing_bytes + o->size) return -12;
 #if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
+    int seals = o->seals & ~A64_F_SEAL_EXEC;
     if (pool_socket >= 0 && !o->size && !o->maps &&
-        (o->seals == 2 || o->seals == 3 || o->seals == A64_F_SEAL_EXEC))
+        (seals == 2 || seals == 3 || o->seals == A64_F_SEAL_EXEC))
         return acquire_pool(o, size, NULL);
 #endif
     pthread_mutex_lock(&ticket_lock);

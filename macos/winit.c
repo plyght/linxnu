@@ -136,6 +136,7 @@ static void *provide_pools(void *context) {
         ++c->pools;
     }
 finished:
+    if (mode == DESKTOP_SESSION) shutdown(client, SHUT_WR);
     atomic_store(&c->done, 1);
     return NULL;
 disconnected:
@@ -146,6 +147,7 @@ disconnected:
 failed:
     fprintf(stderr, "Wayland allocator stopped during %s after %u pools (errno %d)\n", stage, c->pools, errno);
     shutdown(channel, SHUT_RDWR);
+    if (mode == DESKTOP_SESSION) shutdown(client, SHUT_WR);
     atomic_store(&c->done, 1);
     return (void *)1;
 }

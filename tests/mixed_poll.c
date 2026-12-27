@@ -230,6 +230,11 @@ int main(int argc, char **argv) {
     assert(!session_call((word[9]){(word)low, 2048, [8] = 59}));
     int alias = (int)session_call((word[9]){low[0], [8] = 23});
     assert(alias >= 0 && alias < SESSION_MAX && desktop_events_start());
+    assert(REQUEST(25, alias, 3) == 2048 && !REQUEST(25, alias, 4, 0));
+    assert(!REQUEST(25, low[0], 3) && REQUEST(25, low[1], 3) == 2049);
+    assert(REQUEST(25, low[0], 4, 512) == -22 && !REQUEST(25, low[0], 4, 2048));
+    unsigned char empty;
+    assert(REQUEST(25, alias, 3) == 2048 && REQUEST(63, alias, (word)&empty, 1) == -11);
     int counter = (int)REQUEST(19, 0, 2048);
     assert(counter >= SESSION_MAX);
     struct pollfd fds[] = {{low[0], POLLIN, -1}, {alias, POLLIN, -1}, {low[0], 0, -1},
