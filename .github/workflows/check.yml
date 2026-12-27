@@ -453,7 +453,7 @@ jobs:
           test -s build/session-config.s && test -s build/session-config.bin
           codesign --verify --strict build/media-inspect build/root-winit build/root-qs-egl build/dbus-daemon
       - name: Prepare the shared root and installed Arch executables on Apple silicon
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !cancelled()
         run: |
           test "$(uname -m)" = arm64
           make mac-desktop-root POND_SOURCE=build/pond

@@ -242,8 +242,8 @@ mac-partition: mac-media-inspect
 	python3 -B loader/qt_egl.py --partition --pond build/pond
 	$(MAC_CC) -c build/qt-egl.s -o build/qt-egl.o
 	$(MAC_ROOT_POND)
-	build/root-winit --check-metal-buffers
-	build/root-qs-egl --check-metal-buffers
+	LINXNU_METAL_UPLOAD=required build/root-winit --check-metal-buffers
+	LINXNU_METAL_UPLOAD=required build/root-qs-egl --check-metal-buffers
 mac-media-fixture-inspect:
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
 mac-media-check: mac-media-inspect mac-desktop-root mac-media-fixture-inspect
