@@ -425,9 +425,12 @@ def prepare_device():
         before = disk_digest(image)
         with attached(image, sector=4096) as (parent, partition, fd):
             selection = target(uid, source.stat().st_size, 4096, parent, partition)
+            shell = read_commands(BUILD / "fixture-inspect", fd, selection, 2, ("cat",))
             commands = read_commands(BUILD / "fixture-inspect", fd, selection, len(INSTALLED), INSTALLED)
+        require(shell.names == ("bash", "cat") and not shell.egl, "Wrong plain shell selection")
         require(commands.names == INSTALLED and commands.egl and disk_digest(image) == before,
                 "Incomplete selection or modified partition")
+    write_commands(shell, "fixture-shell")
     write_commands(commands, "fixture-selected")
     print("PASS prepared Bash, cat, Foot, Mg and a graphics app after releasing the Btrfs partition")
 
@@ -564,6 +567,10 @@ if __name__ == "__main__":
                 prepare_device()
             elif sys.argv[1] == "--selected-device":
                 os.environ["LINXNU_PACING"] = "1"
+                with metal_buffers(True, selected=True, partition=True, runner="fixture-shell-desktop"):
+                    result = subprocess.check_output([BUILD / "fixture-shell-desktop", "--list-commands"], timeout=10)
+                    require(result.splitlines() == [b"/usr/bin/bash", b"/usr/bin/cat"], "Wrong shell bundle")
+                print("PASS Metal desktop available with Bash and cat alone", flush=True)
                 with metal_buffers(True, runner="fixture-selected-desktop"):
                     device("btrfs-split", selected=True)
                 print("PASS fullscreen Pond on Metal used the commands prepared from a Linux partition")

@@ -35,9 +35,11 @@ opens a device. It never launches a shell or asks for elevated access.
   supported by [the fixture parser](../core/partition.c).
 - Some [Apple Fabric SSDs](https://github.com/AsahiLinux/asahi-installer/issues/97)
   report `VirtualOrPhysical` as `Unknown`. That case requires a disk from
-  the same internal physical list, a matching Apple ANS NVMe controller path,
+  the same internal physical list, a matching Apple ANS controller path,
   4,096-byte blocks, nonremovable solid-state media and consistent child
-  metadata. An explicit virtual device always fails the physical check.
+  metadata. The controller check accepts the NVMe class and the
+  `AppleANS3CGv2Controller` recorded in [Aurora's M1 Pro disk inventory](https://github.com/aurora-silicon/aurora-installer/tree/19101ac5a0ddf1fc20ea8ede8fde8ef9adcaf2ec/macOS/Tests/AuroraAppleInstallerTrustCoreTests/Fixtures/m1-pro-2026-09-28/converged-before).
+  An explicit virtual device always fails the physical check.
 - Require a Linux data or ARM64 root type and an empty `MountPoint` in the
   selected slice's info. Reject contradictory mount or filesystem information,
   APFS, CoreStorage, LUKS, LVM and RAID indicators. The normal macOS APFS
@@ -132,18 +134,48 @@ builds. It suggests a profile only if all six match and lists any missing
 eligible Bash, Niri or Quickshell commands. Use `--check-desktop` with a
 matching build to check the remaining required files before launching.
 
-You can prepare additional commands from a trusted installation directly
-on the Mac. With `mac-media-inspect` ready, run the following from the
-project directory. Supply the partition UUID locally at each prompt.
+For a partition-only build on Apple silicon, start in a fresh checkout
+with Xcode command line tools, Python 3 with XZ support, GnuPG and the
+GitHub CLI. Use an ordinary Mac account. The following steps never create
+a Linux filesystem image. Only the inspection command opens a partition.
 
 ```sh
-python3 -B loader/media.py --prepare-commands 12 --require cat --require foot --require mg --authorize-read
-make mac-media-selected
-python3 -B loader/media.py --check-desktop --selected --foot --user NAME --authorize-read
+export LINXNU_DESKTOP_PACKAGES=aurora
+make partition-inputs
+make mac-media-inspect
+python3 -B loader/media.py --inspect --authorize-read
 ```
 
-Replace `NAME` with your Linux username. The first command reads the
-selected partition under a read-only claim. Bash counts toward the limit,
+`partition-inputs` retrieves assembly, operand indexes and keyboard data
+from one successful [main workflow](https://github.com/plyght/linxnu/actions/workflows/check.yml)
+matching the checkout's commit. It checks each ZIP against GitHub's digest
+and refuses to overwrite different files. These artifacts expire after
+one day. The command needs authenticated `gh` access. For downloaded
+Actions ZIPs, `python3 -B tools/partition_inputs.py --archives DIR` checks
+the same metadata online and reads the archives by their original names.
+The Linux build remains available without GitHub artifacts.
+
+If inspection cannot identify a matching profile, stop. If it reports
+`aurora-262`, run the read-only `--aurora-libs` step below first. For
+`arch` or `aurora-262`, use a fresh build directory, export the indicated
+profile before `make partition-inputs` and keep it set throughout.
+The Mac generates the corresponding desktop index locally.
+
+To prepare the installed commands and verify the desktop, supply the
+partition UUID locally at each prompt. Replace `NAME` with the regular
+Linux username. The default selection favors shell tools, file operations
+and installed desktop apps. Use repeated `--require NAME` options to make
+particular commands mandatory.
+
+```sh
+make mac-partition
+python3 -B loader/media.py --prepare-commands 24 --require cat --authorize-read
+make mac-media-selected
+python3 -B loader/media.py --check-desktop --selected --pond-sidebar --user NAME --authorize-read
+```
+
+The command preparation step reads the selected partition under a
+read-only claim. Bash counts toward the limit,
 as does each required command. The reader tries to fill spare slots with
 other compatible executables and scripts. After clean unmount and release,
 the build stores adapted executable code and verification data locally in
@@ -267,20 +299,19 @@ the session. `--pond-sidebar` selects that build with the Pond sidebar.
 `--app-egl` selects the GLES command build at launch. Both GLES
 builds require their separate targets.
 
-For the optional Metal path, also build `make mac-metal-buffers POND_SOURCE=build/pond`.
-Add `--metal-buffers` to `--desktop` to select both GLES builds and require
-Metal transfers. Before reading the partition ID, the launcher verifies
-the local signatures and checks Metal support in Niri, Quickshell and the
-graphics command runner. A failed check stops the launch. The same
+The partition-only build includes the Metal desktop. For the standard
+command set, build `make mac-metal-buffers POND_SOURCE=build/pond`.
+Add `--metal-buffers` to `--desktop` to require Metal transfers. Before
+reading the partition ID, the launcher verifies the local signatures and
+checks Metal support in Niri, Quickshell and any selected GLES command
+runner. A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
 
-For a selected command set with Metal, include `--require weston-simple-egl`
-when preparing commands so the runner includes the EGL bridge. After
-building the graphical clients and `mac-media-selected`, check the same
-settings with `--check-desktop --selected --pond-sidebar --user NAME`.
-Use `--selected --pond-sidebar --metal-buffers` with the desktop launch
-to run fullscreen with the sidebar and require Metal transfers.
+The selected command set can contain just Bash and ordinary utilities.
+The compositor and sidebar still use Metal. Include `--require weston-simple-egl`
+only to require that particular graphics demo. For a read-only launch run
+`python3 -B loader/media.py --desktop --selected --pond-sidebar --metal-buffers --user NAME --authorize-read`.
 
 The two graphical clients see a private, read-only copy of the project's
 Niri, Quickshell and font settings in Linux RAM. Bash still sees the installed
@@ -300,7 +331,11 @@ boot policy and device permissions unchanged. Linux must have shut down
 fully. A hibernation image on another partition cannot be detected here.
 Do not run other disk tools or mount the filesystem elsewhere during use.
 
-Build the writable library with `make linux-persistence` followed by
+The partition-only build above already includes the writable service.
+On a disposable installation after the read-only checks, use
+`python3 -B loader/media.py --desktop --selected --pond-sidebar --metal-buffers --user NAME --read-write`.
+
+For the standard command set, build the writable library with `make linux-persistence` followed by
 `make build/persistence.s` on Linux. Place that assembly alongside
 `build/root.s` and the matching desktop inputs on the Mac. Build
 `make mac-workstation mac-media-rw POND_SOURCE=build/pond`. In a foreground

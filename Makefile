@@ -212,6 +212,7 @@ mac-inspect:
 .PHONY: mac-media-inspect mac-media-check arm-media-check mac-media-root mac-media-desktop arm-media-ready
 .PHONY: mac-media-rw mac-media-rw-check arm-media-rw arm-media-rw-check
 .PHONY: mac-media-selected arm-media-selected mac-media-selected-check
+.PHONY: mac-partition partition-inputs
 MEDIA_SUPPORT = -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
 MEDIA_READER = $(INSPECT) $(MEDIA_SUPPORT)
 SESSION_ROOT = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG macos/assets.c build/session-config.s
@@ -225,6 +226,24 @@ MEDIA_SELECTED = $(SESSION_ROOT) $(MEDIA_SUPPORT) $(MEDIA_COMMANDS)
 MEDIA_SELECTED_RW = $(MEDIA_SELECTED) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
 mac-media-inspect:
 	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
+partition-inputs:
+	python3 -B tools/partition_inputs.py
+mac-partition: mac-media-inspect
+	test -s build/kernel.s && test -s build/persistence.s && test -s build/keymap.xkb
+	python3 -B loader/pond.py --fetch
+	python3 -B loader/desktop_packages.py
+	test -s build/desktop-index.json || python3 -B loader/desktop.py --index
+	python3 -B loader/bus.py dbus-daemon
+	$(MAC_CC) $(BUS_FLAGS) build/kernel.s build/dbus-daemon.s -o build/dbus-daemon
+	python3 -B gpu/angle.py
+	python3 -B loader/winit.py > build/winit.log
+	python3 -B loader/root_ui.py
+	$(MAC_ROOT_WINIT)
+	python3 -B loader/qt_egl.py --partition --pond build/pond
+	$(MAC_CC) -c build/qt-egl.s -o build/qt-egl.o
+	$(MAC_ROOT_POND)
+	build/root-winit --check-metal-buffers
+	build/root-qs-egl --check-metal-buffers
 mac-media-check: mac-media-inspect mac-desktop-root
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
 	python3 -B tests/partition_reader.py --devices
@@ -277,6 +296,7 @@ mac-media-rw-check: mac-media-rw mac-media-desktop mac-persistence-writer
 mac-media-selected-check: MEDIA_COMMANDS = build/fixture-selected.s
 mac-media-selected-check: mac-media-rw-check mac-quickshell-egl-root
 	python3 -B tests/partition_mount.py --prepare-device
+	@$(call link_mac_commands,build/fixture-shell,build/fixture-shell-desktop)
 	@$(call link_mac_commands,build/fixture-selected,build/fixture-selected-desktop)
 	$(MAC_CC) $(MEDIA_SELECTED) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-selected-root
 	$(MAC_CC) $(MEDIA_SELECTED_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-selected-rw
@@ -595,6 +615,8 @@ mac-quickshell: mac-quickshell-plan
 QT_EGL_FILES = $(filter-out build/qt-assets.s,$(QT_FILES)) -DLINXNU_QT_EGL build/qt-egl-assets.s
 QT_EGL_CLIENT = $(filter-out build/qt.s build/qt-assets.s,$(QT_CLIENT)) -DLINXNU_QT_EGL -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/client_egl.c wayland/egl.c build/qt-egl.o build/qt-egl-assets.s
 QT_EGL_ROOT = $(filter-out macos/assets.c build/qt-egl-assets.s,$(QT_EGL_CLIENT)) -DLINXNU_ROOT -DLINXNU_QT_ROOT $(MAC_VOLUME) $(ROOT_CLIENT) build/root-qt-egl.s
+MAC_ROOT_POND = $(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(filter-out -DLINXNU_POND,$(QT_EGL_ROOT)) -DLINXNU_POND gpu/metal.m build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/root-qs-egl
+MAC_ROOT_WINIT = $(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_ROOT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/root.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/root-winit
 .PHONY: arm-quickshell-egl mac-quickshell-egl
 arm-quickshell-egl: arm-winit
 	test -n "$$POND_SOURCE"
@@ -622,7 +644,7 @@ arm-quickshell-egl-root: arm-quickshell-egl arm-winit-root arm-desktop-root
 	$(filter-out -static,$(ARM_CC)) -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) build/ref-root.o $$(tail -1 build/qt-egl-plan.log) -ldl -o build/root-qs-egl
 	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/qt_egl.py linux --root build/desktop-roots/ext4.img $(WINIT_RUN) build/root-winit build/root-qs-egl build/ref-desktop-root
 mac-quickshell-egl-root: mac-quickshell-egl mac-winit-root mac-desktop-root
-	$(MAC_CC) -fobjc-arc -Ibuild/angle/include -Wstrict-prototypes -Wformat=2 $(QT_EGL_ROOT) gpu/metal.m build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/root-qs-egl
+	$(MAC_ROOT_POND)
 	LINXNU_QT_TRANSFER=verify LINXNU_METAL_UPLOAD=verify python3 -B tests/qt_egl.py metal --root build/desktop-roots/ext4.img build/root-winit build/root-qs-egl build/desktop-root
 
 .PHONY: arm-quickshell-egl-overlays mac-quickshell-egl-overlays
@@ -861,7 +883,7 @@ mac-desktop-persistence: mac-persistence-writer mac-workstation
 
 mac-winit-root: desktop-root-files mac-winit-plan build/keymap.xkb
 	python3 -B loader/root_ui.py
-	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(WINIT_ROOT_FLAGS) -DLINXNU_WINDOW macos/desktop.m macos/keyboard.c gpu/metal.m gpu/bridge.m build/root.s -framework Cocoa -framework QuartzCore -framework IOSurface -framework Metal -o build/root-winit
+	$(MAC_ROOT_WINIT)
 	python3 -B tests/winit_root.py metal build/root-winit
 arm-winit-root: build/ref-root.o desktop-root-files arm-winit-plan build/keymap.xkb
 	python3 -B loader/root_ui.py --linux

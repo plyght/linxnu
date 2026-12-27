@@ -107,7 +107,7 @@ def check_transport(parent, media):
         return
     path = parent["DeviceTreePath"]
     require(isinstance(path, str) and re.fullmatch(
-        r"IODeviceTree:/arm-io/ans@[0-9a-fA-F]{1,16}/iop-ans-nub/AppleANS[0-9]+NVMeController", path))
+        r"IODeviceTree:/arm-io/ans@[0-9a-fA-F]{1,16}/iop-ans-nub/AppleANS(?:[0-9]+NVMe|3CGv2)Controller", path))
     require(parent["BusProtocol"] == "Apple Fabric" and parent["DeviceBlockSize"] == 4096)
     require(parent["SolidState"] is True and parent["Removable"] is False and parent["Ejectable"] is False)
     whole = parent["DeviceIdentifier"]

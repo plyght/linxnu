@@ -897,6 +897,15 @@ int main(int argc, char **argv) {
         }
         return fflush(stdout) == EOF ? 125 : 0;
     }
+#if defined(__APPLE__) && !defined(LINXNU_CLIENT_EGL)
+    if (argc == 2 && !strcmp(argv[1], "--check-metal-buffers")) {
+        if (!bundle_count || bundle_count > BUNDLE_LIMIT) return 125;
+        for (slot i = 0; i < bundle_count; ++i)
+            if (bundle_egl[i]) return 77;
+        puts("Wayland commands only");
+        return 0;
+    }
+#endif
 #endif
 #if defined(__APPLE__) && defined(WAYLAND_EGL) && (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_WINIT))
     if (argc == 2 && !strcmp(argv[1], "--check-metal-buffers")) {

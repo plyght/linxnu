@@ -219,7 +219,9 @@ class Files:
         for graph in graphs:
             include(graph)
         excluded = {}
-        priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS) if desktop else ("env",)
+        priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS, "cat", "ls", "stat", "mkdir", "cp", "mv",
+                    "sync", "sed", "grep", "mg", "nnn", "nano", "head", "tail", "rm", "rmdir", "df", "du", "uname",
+                    "date", "ln", "chmod", "cksum", "whoami", "python3.14") if desktop else ("env",)
         order = {name: i for i, name in enumerate(priority)}
         for name in sorted(set(available) - set(names),
                            key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):

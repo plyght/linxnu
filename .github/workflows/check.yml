@@ -444,6 +444,14 @@ jobs:
           name: root-data
           path: build
       - run: python3 -B loader/pond.py --fetch
+      - name: Build the partition desktop without a Linux filesystem image
+        if: runner.os == 'macOS'
+        run: |
+          test -z "$(find build -name '*.img' -print -quit)"
+          make mac-partition
+          test -z "$(find build -name '*.img' -print -quit)"
+          test -s build/session-config.s && test -s build/session-config.bin
+          codesign --verify --strict build/media-inspect build/root-winit build/root-qs-egl build/dbus-daemon
       - name: Prepare the shared root and installed Arch executables on Apple silicon
         if: runner.os == 'macOS'
         run: |

@@ -136,7 +136,7 @@ def prepare(objects):
     return slots
 
 
-def build(linux, offline, source):
+def build(linux, offline, source, *, partition=False):
     index = json.loads(checked(desktop.INDEX_PATH.read_bytes(), desktop.INDEX, "desktop operand index"))
     for path in ELFS:
         index[path.name] = ([], 0, 0)
@@ -153,8 +153,11 @@ def build(linux, offline, source):
         index.update(controls_index(images, work))
         qt.emit_assets(work, payload, offsets, linux, ARCHIVE, {PLUGIN: ("egl", len(files[str(PLUGIN)]))})
         plugin_offsets(paths, offsets)
+        resources_by_path = {Path(path): data for path, data in files.items()}
         with Path("build/root-qt-egl.s").open("w") as out:
-            root_ui.manifest(out, linux, images, list(MODULES), {Path(path): data for path, data in files.items()})
+            root_ui.manifest(out, linux, images, list(MODULES), resources_by_path)
+        if partition:
+            root_ui.emit_session(work, Path("build"), resources_by_path, linux)
     folder = Path("build/objects-qt-egl")
     folder.mkdir(exist_ok=True)
     objects = [desktop.DesktopImage(e, i, linux, index[e.name], folder) for i, e in enumerate(images)]
@@ -172,6 +175,9 @@ if __name__ == "__main__":
     offline = args[:1] == ["--offline"]
     if offline:
         args = args[1:]
+    partition = args[:1] == ["--partition"]
+    if partition:
+        args = args[1:]
     require(len(args) >= 2 and args[0] == "--pond" and args[2:] in ([], ["--linux"]),
-            "Use [--offline] --pond DIR [--linux]")
-    build(len(args) == 3, offline, args[1])
+            "Use [--offline] [--partition] --pond DIR [--linux]")
+    build(len(args) == 3, offline, args[1], partition=partition)

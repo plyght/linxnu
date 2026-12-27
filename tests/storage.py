@@ -136,11 +136,11 @@ class PreflightTests(unittest.TestCase):
             commands += [["/usr/sbin/diskutil", "info", "-plist", n] for n in ("disk7", "disk7s1", "disk7s2")]
             self.assertEqual(self.calls, commands * 2)
 
-    def apple_fabric(self):
+    def apple_fabric(self, controller="AppleANS3NVMeController"):
         disk, = self.items["physical"]["AllDisksAndPartitions"]
         parent = self.items["disk7"]
         parent.update(VirtualOrPhysical="Unknown", BusProtocol="Apple Fabric", SolidState=True,
-                      DeviceTreePath="IODeviceTree:/arm-io/ans@8F400000/iop-ans-nub/AppleANS3NVMeController",
+                      DeviceTreePath=f"IODeviceTree:/arm-io/ans@8F400000/iop-ans-nub/{controller}",
                       Removable=False, Ejectable=False, ParentWholeDisk="disk7")
         for row in disk["Partitions"]:
             info = self.items[row["DeviceIdentifier"]]
@@ -164,6 +164,16 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(self.invoke(), self.failure)
         self.calls.clear()
         self.assertEqual(self.invoke(change=lambda: self.info.update(BusProtocol="USB")), self.failure)
+
+    def test_apple_fabric_cgv2(self):
+        _, parent = self.apple_fabric("AppleANS3CGv2Controller")
+        self.assertEqual(self.invoke()[0], 0)
+        with patch.dict(self.info, DeviceTreePath=parent["DeviceTreePath"].replace("CGv2", "NVMe")):
+            self.assertEqual(self.invoke(), self.failure)
+        for other in ("AppleANS4CGv2Controller", "AppleANS3CGv3Controller", "AppleANS3CGv2Controller/child"):
+            with self.subTest(controller=other):
+                self.apple_fabric(other)
+                self.assertEqual(self.invoke(), self.failure)
 
     def test_apple_fabric_requires_parent_identity(self):
         with patch.dict(self.info, VirtualOrPhysical="Unknown"):

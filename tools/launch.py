@@ -40,10 +40,10 @@ def metal_buffers(enabled, *, selected=False, partition=False, runner=None):
         runner = desktop_runner(True, selected, partition)
     programs = [BUILD / name for name in ("root-winit", "root-qs-egl", runner)]
     files = [*programs, *(BUILD / "angle" / name for name in ("libEGL.dylib", "libGLESv2.dylib"))]
-    if any(not path.is_file() or not os.access(path, os.X_OK) for path in files):
-        target = "mac-selected-desktop" if selected else "mac-egl-commands"
+    if any(path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK) for path in files):
         if selected and partition:
-            target = "mac-media-selected"
+            raise MetalUnavailable("Build mac-partition and mac-media-selected before using Metal.")
+        target = "mac-selected-desktop" if selected else "mac-egl-commands"
         raise MetalUnavailable(f"Build mac-workstation, mac-quickshell-egl-root and {target} first.")
     mode = "LINXNU_METAL_UPLOAD"
     env = client_env()
@@ -54,7 +54,8 @@ def metal_buffers(enabled, *, selected=False, partition=False, runner=None):
         for program in programs:
             result = subprocess.run([program, "--check-metal-buffers"], env=env, stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=30)
-            if result.returncode or result.stdout != b"Metal buffers ready\n":
+            wayland = selected and program == programs[-1] and result.stdout == b"Wayland commands only\n"
+            if result.returncode or (result.stdout != b"Metal buffers ready\n" and not wayland):
                 raise MetalUnavailable(f"{program.name} could not initialize Metal transfers and shared events.")
     except (OSError, subprocess.SubprocessError) as error:
         raise MetalUnavailable("Metal dependency verification failed.") from error

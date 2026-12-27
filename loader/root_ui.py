@@ -120,6 +120,10 @@ def session_files(files):
     return assets.serialize(resources)
 
 
+def emit_session(scratch, work, files, linux):
+    assets.assemble(scratch, session_files(files), work / "session-config.s", linux, work / "session-config.bin")
+
+
 def emit_qt(out, linux, work, source=None, offline=False):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         scratch = Path(folder).resolve()
@@ -127,7 +131,7 @@ def emit_qt(out, linux, work, source=None, offline=False):
         images, paths = qt.graph(scratch, source is not None)
         plugins = [Path(path[1:]) for path in paths if path]
         manifest(out, linux, images, plugins, files)
-        assets.assemble(scratch, session_files(files), work / "session-config.s", linux, work / "session-config.bin")
+        emit_session(scratch, work, files, linux)
 
 
 if __name__ == "__main__":
