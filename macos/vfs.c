@@ -911,10 +911,10 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             return 0;
         }
         if (y == 5 || y == 6) {
-            if (p->size != 32) return -22;
+            if (p->size != SESSION_FLOCK) return -22;
             memset(p->bytes + 24, 0, 4);
             long rc = call(nr, fd, y == 5 ? 36 : 37, path, 0, 0);
-            if (!rc && y == 5) *out = 32;
+            if (!rc && y == 5) *out = SESSION_FLOCK;
             return rc;
         }
         if ((y != 3 && y != 4) || p->size) return -22;

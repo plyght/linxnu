@@ -1168,6 +1168,15 @@ long session_call(const slot *r) {
         if (y == 0 || y == 1030) return duplicate(x, z, 0, y == 1030);
         if (y == 1) return h.cloexec;
         if (y == 2) { files[x].cloexec = z & 1; return 0; }
+        if (!h.local && (y == 5 || y == 6)) {
+            if (!valid(z, SESSION_FLOCK, 0) || (y == 5 && !valid(z, SESSION_FLOCK, 1))) return -14;
+            memcpy(packet.bytes, (const void *)z, SESSION_FLOCK);
+            long rc = rpc(nr, h.fd, y, 0, SESSION_FLOCK);
+            if (rc < 0) return rc;
+            if (rc || packet.size != (y == 5 ? SESSION_FLOCK : 0)) return -5;
+            if (y == 5) memcpy((void *)z, packet.bytes, SESSION_FLOCK);
+            return 0;
+        }
         if ((y == 3 && h.local) || (y == 4 && status_flags(h.local))) {
             int flags = fcntl(h.fd, F_GETFL);
             if (flags < 0) return error_code();

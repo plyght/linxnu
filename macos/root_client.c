@@ -142,7 +142,7 @@ static long dispatch(struct packet *p, long nr, const long *a) {
         }
         if (a[1] != 5 && a[1] != 6) return -22;
         if (!a[2]) return -14;
-        p->size = 32;
+        p->size = SESSION_FLOCK;
         memcpy(p->bytes, (const void *)a[2], p->size);
         if (a[1] == 5) {
             destination = a[2];

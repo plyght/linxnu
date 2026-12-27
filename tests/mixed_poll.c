@@ -253,6 +253,36 @@ static void capacity(int reader) {
     for (int i = 0; i < PIPES; ++i) assert(!REQUEST(57, pipes[i][1]));
 }
 
+static void record_locks(int local, int mounted) {
+    struct range {
+        int16_t type, whence;
+        int32_t reserved;
+        int64_t start, length;
+        int32_t pid, padding;
+    };
+    _Static_assert(sizeof(struct range) == SESSION_FLOCK, "Linux ARM64 flock size");
+    const struct range writer = {.type = 1, .start = (1L << 33) + 9, .length = 7};
+    struct { word before; struct range range; word after; } query = {41, writer, 43};
+    assert(REQUEST(25, local, 5, (word)&query.range) == -22 && REQUEST(25, local, 6, (word)&writer) == -22);
+    if (!mounted) return;
+    const char *path = "/tmp/record-locks";
+    int first = (int)REQUEST(56, -100, (word)path, 0302, 0600);
+    int second = (int)REQUEST(56, -100, (word)path, 2, 0);
+    assert(first >= 0 && second >= 0 && first != second && !REQUEST(35, -100, (word)path, 0));
+    assert(REQUEST(25, first, 6, 1) == -14 && REQUEST(25, second, 5, 2) == -14);
+    assert(!REQUEST(25, first, 6, (word)&writer));
+    int alias = (int)REQUEST(23, first);
+    assert(alias >= 0 && !REQUEST(57, first) && REQUEST(25, first, 5, (word)&query.range) == -9);
+    assert(!REQUEST(25, alias, 5, (word)&query.range) && query.range.type == 2);
+    query.range = (struct range){.start = writer.start + 1, .length = 1};
+    assert(REQUEST(25, second, 6, (word)&query.range) == -11);
+    assert(!REQUEST(25, second, 5, (word)&query.range));
+    assert(query.range.type == 1 && !query.range.whence && query.range.start == writer.start &&
+           query.range.length == writer.length && query.range.pid == -1 && query.before == 41 && query.after == 43);
+    assert(!REQUEST(57, alias) && !REQUEST(25, second, 6, (word)&writer) && !REQUEST(57, second));
+    puts("PASS Linux byte-range locks distinguish independent opens from duplicates and report the conflicting range");
+}
+
 static void notifications(int counter) {
     int watch = (int)REQUEST(26, 2048);
     assert(watch >= 0 && REQUEST(27, watch, (word)"/tmp", 0x100) == 1);
@@ -320,6 +350,7 @@ int main(int argc, char **argv) {
     assert(REQUEST(73, (word)fds, 5, 0, (word)&result, 8) == -95);
     assert(!pthread_mutex_lock(&lock));
     active = 1;
+    record_locks(low[0], service >= 0);
     mixed_select(low, counter);
     capacity(low[0]);
     mixed_queue(counter, master);
