@@ -24,6 +24,8 @@ To add another installed program to **Apps**, prepare it with `--require NAME` d
 
 For an installed X11 program, add `--x11-app NAME` to both `--setup` and `--pond`. Each launch opens its own Xwayland window in Niri. The installation needs Xwayland, xkbcomp and the keyboard data. The [X11 test](tests/x11_apps.py) checks pointer input in xeyes and display reuse with xsetroot. X11 uses software drawing and has no TCP listener.
 
+The [Xedit test](tests/x11_editor.py) opens an existing document from a disposable Linux home. A second process reads the edited file while the editor is open. After a clean shutdown the test opens the filesystem read-only and checks the document, its backup, permissions and owner.
+
 Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available. Entries that point to wrappers or require arguments stay out of the list.
 
 For installed Wayland utilities, setup accepts `--require wmenu --require fuzzel --require grim`. From Bash, try `printf 'one\ntwo\n' | fuzzel --dmenu` or pipe the list into `wmenu`. The [Wayland test](tests/wayland_menu.py) runs both menus and uses Grim in a second shell to capture Niri while Fuzzel has keyboard focus. The capture includes Linux desktop pixels only.

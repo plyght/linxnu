@@ -1,5 +1,7 @@
 import argparse
 import json
+import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -13,9 +15,20 @@ from elf import require
 from fetch import KEYRING, checked, fetch
 from roots import BASE, BYTES, describe, make_image, materialize
 
-INDEX = "43b989ffdb9fc94f6f26a4ccbb6f6c6c354f9a5a301307e9aed00bb0fd33bd37"
+INDEX = "7f6410f3751cb83ab267532f90ae8e99c490bcf435544fe8342884d8dc932659"
 GEOMETRY = ("usr/share/xkeyboard-config-2/geometry/pc", "pc",
             "76a8d3c15451770719f5ad6b817ac18cb1496ecde9b165763af2ba57cda55336")
+HOME = Path("home/linxnu")
+NOTE = HOME / "notes.txt"
+SIZE = 4 * BYTES
+
+
+def include_data(files, path, data):
+    require(path not in files, "duplicate X11 fixture file " + str(path))
+    entry = tarfile.TarInfo(str(path))
+    entry.mode = 0o644
+    entry.size = len(data)
+    files[path] = entry, data
 
 
 def linux_files(source):
@@ -28,12 +41,32 @@ def linux_files(source):
         for package in inputs.values():
             for member, name, _ in package[2:]:
                 path = Path(member).parent / name
-                include_elf(files, path, (work / path).read_bytes())
-        path = Path("usr/share/X11/xkb/geometry/pc")
-        entry = tarfile.TarInfo(str(path))
-        entry.mode = 0o644
-        files[path] = entry, (work / GEOMETRY[0]).read_bytes()
+                data = (work / path).read_bytes()
+                if path.parent in (Path("usr/bin"), Path("usr/lib")):
+                    include_elf(files, path, data)
+                else:
+                    include_data(files, path, data)
+        include_data(files, Path("usr/share/X11/xkb/geometry/pc"), (work / GEOMETRY[0]).read_bytes())
+    files[HOME][0].mode = 0o700
+    include_data(files, NOTE, b"Afternoon notes\n")
     return files
+
+
+def create_recipe(recipe, files):
+    with tempfile.TemporaryDirectory(dir=recipe.parent) as folder:
+        image = Path(folder, "x11.img")
+        make_image("ext4", files, image, image_size=SIZE)
+        commands = []
+        for path in (HOME, NOTE):
+            commands.extend((f"set_inode_field /{path} uid 1100", f"set_inode_field /{path} gid 1101",
+                             f"stat /{path}"))
+        result = subprocess.run(["debugfs", "-w", "-f", "-", image], input="\n".join(commands) + "\n",
+                                text=True, capture_output=True, check=True, timeout=30)
+        require(len(re.findall(r"^User:\s+1100\s+Group:\s+1101\b", result.stdout, re.M)) == 2,
+                "Linux account does not own its X11 test home and document")
+        subprocess.run(["e2fsck", "-fn", image], check=True, timeout=90)
+        describe(image, files, image_size=SIZE)
+        image.with_suffix(".json").replace(recipe)
 
 
 def main():
@@ -49,12 +82,10 @@ def main():
         require(not path.exists() or path.is_file(), "expected a regular X11 test file")
     image.parent.mkdir(parents=True, exist_ok=True)
     files = linux_files(args.pond)
-    size = 2 * BYTES
     if args.create:
-        make_image("ext4", files, image, image_size=size)
-        describe(image, files, image_size=size)
-    materialize(image, files, image_size=size)
-    print("Verified signed Xwayland, xkbcomp, xeyes and xsetroot in the Linux test installation")
+        create_recipe(recipe, files)
+    materialize(image, files, image_size=SIZE)
+    print("Verified signed Xwayland, xkbcomp, xeyes, xsetroot and xedit in the Linux test installation")
 
 
 if __name__ == "__main__":

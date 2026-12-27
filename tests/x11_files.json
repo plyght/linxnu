@@ -94,6 +94,15 @@
       "cd1f732ea4411192f1fb2a26c0d3601450068b8bc00b1093b9f880748e549af3"
     ]
   ],
+  "extra/libxaw-1.0.16-2-aarch64.pkg.tar.xz": [
+    "b2bc4276fbf0b83bbb277c276128eebe331ad84849ea64eb2b8a6dab26898fba",
+    "d18ee2e67c68e28175d2eadd73c303de210c48147d096ff3781b9e96dead7dca",
+    [
+      "usr/lib/libXaw7.so.7.0.0",
+      "libXaw.so.7",
+      "5445caedd5602cbf888a1cb1e0a7bf835c6fe69cfe06d7e118a7ae3a91604281"
+    ]
+  ],
   "extra/libxcb-1.17.0-1-aarch64.pkg.tar.xz": [
     "329a41249a09b4bb7f9b5f9694c1848c971188243cc1c0a479df4227800214c0",
     "a1bec28878ff180682133e01d06c3db19fb56e174cb8f8f6bcce1e560edbf0a2",
@@ -181,6 +190,15 @@
       "4c830ef295dbe7d5627795e40e599650e073f5fe3085b850548c02f7365718e8"
     ]
   ],
+  "extra/libxpm-3.5.20-1-aarch64.pkg.tar.xz": [
+    "dc82c0773217175b9dac4f2a6859d1e325855ef976f2b274da021cfa94f2d830",
+    "62d9c2693069a8c17b0e33c63e42c32780934f36430823d5288090c3e6c34092",
+    [
+      "usr/lib/libXpm.so.4.11.0",
+      "libXpm.so.4",
+      "97cab8805a892bb82c7d7ae1dbc11527dd603fe1b2bcd35a36246dabd10e5710"
+    ]
+  ],
   "extra/libxshmfence-1.3.3-1-aarch64.pkg.tar.xz": [
     "d137d6cc13a75284267cd56beabfde6094fb1a4f8fb373af555c2e47c0e6b636",
     "453600aa081f78b0abac4271afec2a958b0bb7ede005b7c0cbfd9534b150dd86",
@@ -197,6 +215,125 @@
       "usr/lib/libXt.so.6.0.0",
       "libXt.so.6",
       "17faf86e7c09bd9ce7e50b657617b0cfc3cfcf0157982f8ee5479214fa323e0a"
+    ]
+  ],
+  "extra/xorg-xedit-1.2.5-1-aarch64.pkg.tar.xz": [
+    "cbd24f69d98237660da6952805f03df9b2c2895e971f046d82392c11f93edf1a",
+    "2c2d378875da4248e2972b65dcf1f3226676c54d5ebee726b8cbeea807a79e64",
+    [
+      "usr/bin/xedit",
+      "xedit",
+      "b92f46648e7ca5a427575d689f53277588892028376283434202de00e39b26d6"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/indent.lsp",
+      "indent.lsp",
+      "834dc76d41959719660803fec2eae251a4b9b195311f79618304522415c828ad"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/lisp.lsp",
+      "lisp.lsp",
+      "e6cc9f3c1e4e49ef3d2bbffc9ed30ca5b1f8eeb23b34828e9306b3ea7f9e8b5f"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/auto.lsp",
+      "auto.lsp",
+      "f8837f28df577594a49b4af93fdcb65b3edabdf9344d2c258f8276fb0cd065a7"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/c.lsp",
+      "c.lsp",
+      "47f56800c7807405b613c50dc43abe957968062ac8ae5029b03e7c988adaca4e"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/html.lsp",
+      "html.lsp",
+      "ad9df3417f1be72f7b20f6dc7ca24d3743ed3ea305b4c6a291918ddfc5e1ec28"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/imake.lsp",
+      "imake.lsp",
+      "5c8f6e17e60dbf261f376062c4b70566b830e859b0b196fb7851a00a1c2b2f1f"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/lisp.lsp",
+      "lisp.lsp",
+      "cd1daf3838c54e9fa540ef51ba3409bbac519f184f90ec8e2e660cfdffa8f6d9"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/make.lsp",
+      "make.lsp",
+      "3166910cb8b04169f8d4573443c4f8521e0fa71ffb4e4b963cb6f42bbc8aea88"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/man.lsp",
+      "man.lsp",
+      "eb2b0671a87e2c0883d12dcf224d67a79cac976dbaaa7fbd6b22bc056510547d"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/patch.lsp",
+      "patch.lsp",
+      "97b31681adfa92e8c7216f327a45afe713868f8c32866d508679cc5cf66c019f"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/perl.lsp",
+      "perl.lsp",
+      "f009751a92362b7c86f403e3c001d23c55ab6fff9faf88ee8edb322610da9fca"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/python.lsp",
+      "python.lsp",
+      "a40c6c4890af39040132a54de050f89c3fb137bba64552d2aac15f2b2d45c2c0"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/rpm.lsp",
+      "rpm.lsp",
+      "b4c94c580334ef7429a9bdac604211346a85e4cf492f21dde6498783be587c35"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/sgml.lsp",
+      "sgml.lsp",
+      "0ca06b6124e753abf2f4ebc7e3876c4f898b88716aa11424b4311279932cd6e5"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/sh.lsp",
+      "sh.lsp",
+      "0b598ed81626f8c8acaf384cefe8befc00bf2071d61b75f51f6a2273925652af"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/xconf.lsp",
+      "xconf.lsp",
+      "0ec26c538d124cafd56d622451171d4dcc6f041a9929a0382229493a2697941c"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/xlog.lsp",
+      "xlog.lsp",
+      "0d219b0bb4e61e6d5dd405bc831922c09e4626e7f4a0deaaf59a3294162c774e"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/progmodes/xrdb.lsp",
+      "xrdb.lsp",
+      "6b04cc54ab0ab3905685a6989dfdba869b6829e256684108cb5fda80ffef8592"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/syntax.lsp",
+      "syntax.lsp",
+      "c94ce630fb3a70691b5c601f6f62bee1390f37903c3fa2aaf96684bafee38db9"
+    ],
+    [
+      "usr/lib/X11/xedit/lisp/xedit.lsp",
+      "xedit.lsp",
+      "9b9f544508b8ee0b26d942e53d08e01af386aaea1fa211ddabffaca32b33048d"
+    ],
+    [
+      "usr/share/X11/app-defaults/Xedit",
+      "Xedit",
+      "6b00ccc8bb138f07dea85b25f25557d51c07ffe9fdbb24bb2d24ac8b038ae06d"
+    ],
+    [
+      "usr/share/X11/app-defaults/Xedit-color",
+      "Xedit-color",
+      "9a9fb8a758a5008763d2ada0243cc088f84ff530d702335239a160639b762e75"
     ]
   ],
   "extra/xorg-xeyes-1.3.1-1-aarch64.pkg.tar.xz": [

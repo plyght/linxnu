@@ -560,6 +560,13 @@ on no TCP port. This mode uses shared memory for drawing. X11 OpenGL,
 window management inside that display and general X11 compatibility
 remain unverified.
 
+For Xedit, use `--x11-app xedit` at both steps. Move the pointer inside
+the editor to give it keyboard focus. Type a path in the filename field
+and choose Load. On a writable mount, Save writes the document in Linux.
+Xedit can replace the file and retain the previous contents with a
+`~` suffix. Use Quit in Xedit before closing the outer window so the
+editor can ask about unsaved edits.
+
 Add `--require vkcube` or `--require vulkaninfo` to setup to select those
 installed Arch Vulkan tools. Weston's `--require weston-simple-vulkan`
 adds **Vulkan triangle** to Apps. Setup requires the selected programs and their
@@ -697,6 +704,13 @@ level. It never passes the raw options to Linux. The writable path also
 refuses Aurora's `/var/lib/aurora/firstboot/pending` marker before it
 allows writes. A separate device for home and encrypted volumes remain
 unsupported.
+
+Before switching to read/write, Linxnu asks Linux how many blocks the
+account can use on the root and home filesystems. It stops if either
+reports zero available blocks or a finite inode pool with no entries
+left. Free blocks reserved for root do not count. A successful check
+cannot reserve space for later edits. An application can still run out
+of space or hit a quota during the session.
 
 The [Linux test](../tests/partition_mount.py) changes an existing file
 and creates a second file in the mounted home. After unmount,
