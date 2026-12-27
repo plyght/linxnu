@@ -19,8 +19,8 @@ CTYPE = "usr/lib/locale/C.utf8/LC_CTYPE"
 CTYPE_DIGEST = "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365"
 CONFIG = "etc/xdg/quickshell/shell.qml"
 ARCHIVE = Path("build/qt-assets.bin")
-DIGEST = "df7b814bacc2d48fa50fc8b60a4410ad7b55183ca82508a78a9ead85540fe28c"
-POND_DIGEST = "1a10729528764f0afaeaf488c739ffbd67bfb954b787e998dbd42eafd2f7fa2a"
+DIGEST = "ebd9e530688da110023f4d650ef1439ea11eeb97e31a6f0d296ebccaf844d33c"
+POND_DIGEST = "5237bb07de6efedd2fd4a114aa28f427c8e76a171e281bcd6fd85cfb7e098778"
 PLUGINS = {
     "libqwayland.so": ("platform", 67936, "517b0c096209b17b0b8bb94562954e774c9bad77c130629087a767c156c8cab1"),
     "libxdg-shell.so": ("shell", 199768, "1e28c7339d85c420cdbc98b775c0c6fd0e4076679a1b3e0aa1a32764e5c9afa2"),
@@ -45,7 +45,7 @@ def resources(work, offline, source=None):
         require(len(plugins[name]) == PLUGINS[path.name][1], "invalid Qt plugin size")
         files[name] = checked(plugins[name], digest, name)
     for name, size, digest in (
-        ("shell.qml", 5427, "cc0523f2dcddf15d4675e4fbaf3d9a1986a71905986e35629cd16e30c4ed8fb2"),
+        ("shell.qml", 5452, "df240404a6a93dc794e7c4defaf3a67b73819ffdc348325166d6574f661b2a07"),
         ("CommandWindow.qml", 7258, "1d4b89ab459e28237f91d20461e09455cca559090d21ff90ac0554ebafed867b"),
     ):
         files["etc/xdg/quickshell/" + name] = regular(Path(__file__).with_name(name), size, digest)
@@ -98,12 +98,16 @@ def activate_keyboard(images):
                  if section and name.startswith(prefix)}
     activate = functions.get("21handleWindowActivatedEPNS_14QWaylandWindowE")
     update = functions.get("17handleWaylandSyncEv")
-    require(activate and update and activate + 0xe8 <= image.rx[5] and update + 8 <= image.rx[5],
+    require(activate and update and activate + 0xe8 <= image.rx[5] and update + 0x48 <= image.rx[5],
             "missing Qt Wayland activation handlers")
     pc = activate + 0xe4
     require(pc not in image.refs and image.at("4I", pc - 12) == (0xb00005a1, 0xf943bc21, 0xaa1403e0, 0xd63f0020)
             and image.at("2I", update) == (0xa9bd7bfd, 0x910003fd), "unexpected Qt Wayland activation sequence")
     image.adapt_site(pc, ["blr x1", "mov x0,x20", f"bl {image.text}+{update}"])
+    skip_queued_focus = update + 0x44
+    require(skip_queued_focus not in image.refs and image.at("2I", skip_queued_focus - 4) == (0xeb13001f, 0x54000300),
+            "unexpected Qt Wayland focus comparison")
+    image.refs[skip_queued_focus] = (4, "nop")
 
 
 def build(linux, offline, source=None):

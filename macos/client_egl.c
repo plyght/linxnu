@@ -41,6 +41,9 @@ enum { POOL_COUNT = LX_SLOTS * LX_CLIENT_WINDOWS };
 static struct mapping { int fd; size_t length; void *data; } pools[POOL_COUNT];
 static int failed;
 static int transfer;
+#ifdef LINXNU_VULKAN
+extern int session_graphics;
+#endif
 
 int lx_client_transfer(void) {
     return transfer;
@@ -50,6 +53,9 @@ int lx_frame_pool(size_t length, void **pixels) {
     enum { LX_MFD_CLOEXEC = 1, LX_MFD_ALLOW_SEALING = 2, LX_F_ADD_SEALS = 1033,
            LX_F_SEAL_SEAL = 1, LX_F_SEAL_SHRINK = 2, LX_PROT_RW = 3, LX_MAP_SHARED = 1 };
     if (!length || length > 128u << 20 || !pixels) return -1;
+#ifdef LINXNU_VULKAN
+    if (session_graphics == 2) length = (length + 16383) & ~(size_t)16383;
+#endif
     int i = 0;
     while (i < POOL_COUNT && pools[i].length) ++i;
     if (i == POOL_COUNT) return -1;
@@ -57,16 +63,23 @@ int lx_frame_pool(size_t length, void **pixels) {
     int fd = guest_memfd_create(name, LX_MFD_CLOEXEC | LX_MFD_ALLOW_SEALING);
     if (fd < 0) return -1;
     int alias = -1;
+    int frame = transfer;
+#if defined(__APPLE__) && defined(LINXNU_VULKAN)
+    if (session_graphics == 2) {
+        const char *upload = getenv("LINXNU_METAL_UPLOAD");
+        frame = upload && (!strcmp(upload, "required") || !strcmp(upload, "verify"));
+    }
+#endif
     size_t span = 0;
     if (guest_fcntl(fd, LX_F_ADD_SEALS, LX_F_SEAL_SEAL | LX_F_SEAL_SHRINK)) goto fail;
-    if (transfer) {
+    if (frame) {
         alias = desktop_client_frame(fd, length, guest_ftruncate, &span);
         if (alias < 0) goto fail;
     } else if (guest_ftruncate(fd, (long)length)) goto fail;
     void *area = guest_mmap(NULL, length, LX_PROT_RW, LX_MAP_SHARED, fd, 0);
     if (area == MAP_FAILED) goto fail;
 #ifdef __APPLE__
-    if (alias >= 0) lx_metal_register(area, alias, span);
+    if (alias >= 0 && transfer) lx_metal_register(area, alias, span);
 #endif
     if (alias >= 0) close(alias);
     pools[i] = (struct mapping){ fd, length, area };
@@ -119,6 +132,17 @@ extern const char egl_names[] __asm__("_lx_egl_names");
 
 int desktop_egl_start(void) {
     if (!egl_count || egl_count > sizeof egl_slots / sizeof egl_slots[0]) return 0;
+#ifdef LINXNU_VULKAN
+    if (session_graphics == 2) {
+        const char *slot = egl_names;
+        for (size_t i = 0; i < egl_count; ++i, slot += strlen(slot) + 1) {
+            if (strcmp(slot, "vkGetInstanceProcAddr")) continue;
+            egl_slots[i] = desktop_vulkan_start();
+            return egl_slots[i] != NULL;
+        }
+        return 0;
+    }
+#endif
     const char *mode = getenv(LX_EGL_TRANSFER);
     const char *upload = getenv("LINXNU_METAL_UPLOAD");
 #ifdef __APPLE__
@@ -134,7 +158,8 @@ int desktop_egl_start(void) {
     size_t i = 0;
     while (*name && i < egl_count) {
         void *target;
-        if (!strcmp(name, "eglGetPlatformDisplay")) target = platform_display;
+        if (!strcmp(name, "vkGetInstanceProcAddr")) target = blocked;
+        else if (!strcmp(name, "eglGetPlatformDisplay")) target = platform_display;
         else if (!strcmp(name, "eglCreatePlatformWindowSurface")) target = platform_window;
         else if (!strncmp(name, "glX", 3) || !strncmp(name, "glLoad", 6) ||
                  !strcmp(name, "glOrtho") || !strcmp(name, "glMatrixMode")) target = blocked;
@@ -150,6 +175,13 @@ int desktop_egl_start(void) {
 }
 
 int desktop_egl_stop(void) {
+#ifdef LINXNU_VULKAN
+    if (session_graphics == 2) {
+        if (!desktop_vulkan_stop()) return 0;
+        for (int i = 0; i < POOL_COUNT; ++i) if (pools[i].length) return 0;
+        return !failed;
+    }
+#endif
     for (int i = 0; i < POOL_COUNT; ++i) if (pools[i].length) return 0;
 #ifdef __APPLE__
     return !failed && lx_metal_finish();

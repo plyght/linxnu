@@ -16,6 +16,9 @@ from volumes import digest
 
 
 def check_requests():
+    require(supported({"/usr/bin/vkcube"}, {"vkcube": False}) == () and
+            menu_commands(supported({"/usr/bin/vkcube"})) == {"vkcube": b"exec /usr/bin/vkcube --wsi wayland"},
+            "Vulkan launch did not require the selected Wayland client")
     linked = {"/usr/bin/" + name for name in ("foot", "mg", "nnn", "weston-simple-shm")}
     names = supported(linked)
     require(names == ("foot", "mg", "nnn", "weston-simple-shm"), "Missing file manager")

@@ -49,6 +49,13 @@ extern void *wrap(void *) WL(wl_proxy_create_wrapper);
 extern void unwrap(void *) WL(wl_proxy_wrapper_destroy);
 extern void set_queue(void *,void *) WL(wl_proxy_set_queue);
 extern int dispatch(void *,void *) WL(wl_display_dispatch_queue);
+#ifdef LINXNU_VULKAN
+#ifdef PACKAGED_WAYLAND
+extern int dispatch_timeout(void *,void *,const struct timespec *) WL(wl_display_dispatch_queue_timeout);
+#else
+extern int dispatch_timeout(void *,void *,const struct timespec *) WL(lx_wl_dispatch_timeout);
+#endif
+#endif
 extern int flush(void *) WL(wl_display_flush);
 extern const char callback_interface[] WL(wl_callback_interface);
 extern int roundtrip(void *,void *) WL(wl_display_roundtrip_queue);
@@ -314,8 +321,8 @@ static int present_image(void) {
 }
 
 static void clear_queue(void) {
-    unwrap(w.proxy);
-    destroy_queue(w.queue);
+    if (w.proxy) unwrap(w.proxy);
+    if (w.queue) destroy_queue(w.queue);
     w.proxy = NULL;
     w.queue = NULL;
 }
@@ -439,7 +446,7 @@ static void remove_global(void *ctx, void *registry, uint32_t id) {
     (void)id;
 }
 
-static int setup(void) {
+static int setup(int (*sync_queue)(void *,void *)) {
     static const struct {
         void (*add)(void *,void *,uint32_t,const char *,uint32_t);
         void (*remove)(void *,void *,uint32_t);
@@ -447,23 +454,29 @@ static int setup(void) {
     union arg args[] = {{.obj = NULL}};
     w.queue = create_queue(w.display);
     w.proxy = wrap(w.window->surface);
+    if (!w.queue || !w.proxy) return 0;
     void *wrapper = wrap(w.display);
-    if (!w.queue || !w.proxy || !wrapper) return 0;
+    if (!wrapper) return 0;
     set_queue(w.proxy,w.queue);
     set_queue(wrapper,w.queue);
     void *registry = marshal(wrapper,1,registry_interface,version(w.display),0,args);
     unwrap(wrapper);
-    if (!registry || add_listener(registry,&listener,NULL) || roundtrip(w.display,w.queue)<0) return 0;
+    if (!registry) return 0;
+    int ok = !add_listener(registry,&listener,NULL) && sync_queue(w.display,w.queue) >= 0;
     drop(registry);
-    return direct.limit ? direct.manager != NULL : w.shm != NULL;
+    return ok && (direct.limit ? direct.manager != NULL : w.shm != NULL);
+}
+
+static int discard_buffer(struct lx_image *image) {
+    if (!image->buffer) return 1;
+    marshal(image->buffer,0,NULL,version(image->buffer),1,NULL);
+    image->buffer = NULL;
+    image->pixels = NULL;
+    return !lx_release_pool(image->fd);
 }
 
 static int release_buffer(struct lx_image *image) {
-    if (!image->buffer) return 1;
-    if (image->busy || image->callback) return 0;
-    marshal(image->buffer,0,NULL,version(image->buffer),1,NULL);
-    image->buffer = NULL;
-    return !lx_release_pool(image->fd);
+    return !image->busy && !image->callback && discard_buffer(image);
 }
 
 static int make_buffer(struct lx_image *image) {
@@ -474,15 +487,136 @@ static int make_buffer(struct lx_image *image) {
     if (image->fd < 0) return 0;
     union arg pool_args[] = {{.obj=NULL},{.i=image->fd},{.u=(uint32_t)size}};
     void *pool = marshal(w.shm,0,pool_interface,version(w.shm),0,pool_args);
-    if (!pool) return 0;
-    union arg args[] = {{.obj=NULL},{.i=0},{.i=w.width},{.i=w.height},{.i=4*w.width},{.u=0}};
-    image->buffer = marshal(pool,0,buffer_interface,version(pool),0,args);
-    marshal(pool,1,NULL,version(pool),1,NULL);
+    if (pool) {
+        union arg args[] = {{.obj=NULL},{.i=0},{.i=w.width},{.i=w.height},{.i=4*w.width},{.u=0}};
+        image->buffer = marshal(pool,0,buffer_interface,version(pool),0,args);
+        marshal(pool,1,NULL,version(pool),1,NULL);
+    }
+    if (!image->buffer) {
+        lx_release_pool(image->fd);
+        image->pixels = NULL;
+        return 0;
+    }
     image->width = w.width;
     image->height = w.height;
     static void (*const listener[])(void *,void *) = {image_released};
-    return image->buffer && !add_listener(image->buffer,listener,image);
+    if (!add_listener(image->buffer,listener,image)) return 1;
+    discard_buffer(image);
+    return 0;
 }
+
+static void unmap_window(void) {
+    union arg blank[] = {{.obj=NULL},{.i=0},{.i=0}};
+    marshal(w.proxy,1,NULL,version(w.proxy),0,blank);
+    marshal(w.proxy,6,NULL,version(w.proxy),0,NULL);
+}
+
+#ifdef LINXNU_VULKAN
+static struct wl_egl_window vulkan_window;
+static unsigned vulkan_index = LX_CLIENT_WINDOWS;
+static int vulkan_acquired;
+
+static int vulkan_wait(const int *synced) {
+    struct timespec end;
+    if (clock_gettime(CLOCK_MONOTONIC,&end)) return 0;
+    end.tv_sec += 10;
+    while (synced ? !*synced : direct.done != w.frames || direct.images[direct.current].busy) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
+        struct timespec timeout = {end.tv_sec-now.tv_sec,end.tv_nsec-now.tv_nsec};
+        if (timeout.tv_nsec < 0) {
+            timeout.tv_nsec += 1000000000;
+            --timeout.tv_sec;
+        }
+        if (timeout.tv_sec < 0 || (!timeout.tv_sec && !timeout.tv_nsec) ||
+            dispatch_timeout(w.display,w.queue,&timeout) < 0 || (!synced && w.failed)) return 0;
+    }
+    return 1;
+}
+
+static void vulkan_synced(void *ctx, void *callback, uint32_t time) {
+    (void)callback;
+    (void)time;
+    *(int *)ctx = 1;
+}
+
+static int vulkan_sync(void *display, void *queue) {
+    void *wrapper = wrap(display);
+    if (!wrapper) return -1;
+    set_queue(wrapper,queue);
+    union arg args[] = {{.obj=NULL}};
+    void *callback = marshal(wrapper,0,callback_interface,1,0,args);
+    unwrap(wrapper);
+    if (!callback) return -1;
+    static void (*const listener[])(void *,void *,uint32_t) = {vulkan_synced};
+    int synced = 0;
+    int ok = !add_listener(callback,listener,&synced) && flush(display) >= 0 && vulkan_wait(&synced);
+    drop(callback);
+    return ok ? 0 : -1;
+}
+
+void *lx_vulkan_frame(void *display, void *surface, unsigned width, unsigned height, unsigned *slot) {
+    if (!display || !surface || !slot || !width || !height || width > 8192 || height > 8192 ||
+        (size_t)width*height*4 > (128u<<20) || vulkan_acquired || get_display(surface) != display) return NULL;
+    if (vulkan_index == LX_CLIENT_WINDOWS) {
+        if (!select_window(&vulkan_window)) return NULL;
+        vulkan_index = active_window;
+        vulkan_window = (struct wl_egl_window){.surface=surface,.width=(int)width,.height=(int)height};
+        w.display = display;
+        w.window = &vulkan_window;
+        w.width = vulkan_window.width;
+        w.height = vulkan_window.height;
+        if (!setup(vulkan_sync)) w.failed = 1;
+    }
+    if (!activate(vulkan_index) || w.failed || w.display != display || vulkan_window.surface != surface ||
+        w.frames == UINT32_MAX) return NULL;
+    w.width = vulkan_window.width = (int)width;
+    w.height = vulkan_window.height = (int)height;
+    struct lx_image *image = direct.images+direct.current;
+    if (!vulkan_wait(NULL) || w.failed || image->callback || direct.pending >= LX_SLOTS ||
+        !make_buffer(image) || !image->pixels) {
+        w.failed = 1;
+        return NULL;
+    }
+    *slot = direct.current;
+    vulkan_acquired = 1;
+    return image->pixels;
+}
+
+int lx_vulkan_present(void) {
+    if (!vulkan_acquired || !activate(vulkan_index) || w.failed) return 0;
+    vulkan_acquired = 0;
+    if (!queue_image(direct.images+direct.current,1)) {
+        w.failed = 1;
+        return 0;
+    }
+    direct.current = (direct.current+1)%LX_SLOTS;
+    return 1;
+}
+
+int lx_vulkan_close(void) {
+    if (vulkan_index == LX_CLIENT_WINDOWS) return 1;
+    if (!activate(vulkan_index)) return 0;
+    if (w.frames) {
+        unmap_window();
+        if (vulkan_sync(w.display,w.queue) < 0 || direct.pending || direct.released != w.frames) w.failed = 1;
+    }
+    for (unsigned i=0; i<LX_SLOTS; ++i) {
+        struct lx_image *image = direct.images+i;
+        if (image->callback) drop(image->callback);
+        if (!discard_buffer(image)) w.failed = 1;
+    }
+    if (w.shm) drop(w.shm);
+    clear_queue();
+    fprintf(stderr,"Wayland Vulkan %u submitted, %u released at %dx%d\n",w.frames,direct.released,w.width,w.height);
+    int ok = !w.failed;
+    windows[vulkan_index] = (struct window_state){0};
+    vulkan_index = LX_CLIENT_WINDOWS;
+    vulkan_acquired = 0;
+    vulkan_window = (struct wl_egl_window){0};
+    return ok;
+}
+#endif
 
 static EGLint get_error(void) {
     EGLint error = native_error();
@@ -738,7 +872,7 @@ static EGLSurface create(EGLDisplay dpy, EGLConfig config, struct wl_egl_window 
     w.window = window;
     w.width = window->width;
     w.height = window->height;
-    if ((size_t)w.width*w.height*4 > (128u<<20) || !setup()) return EGL_NO_SURFACE;
+    if ((size_t)w.width*w.height*4 > (128u<<20) || !setup(roundtrip)) return EGL_NO_SURFACE;
     if (window->private_data || window->resize) return EGL_NO_SURFACE;
     direct.config = config;
     if (!allocate_images()) return EGL_NO_SURFACE;
@@ -916,9 +1050,7 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
 #else
         if (pipeline && !wait_previous()) w.failed = 1;
 #endif
-        union arg blank[] = {{.obj=NULL},{.i=0},{.i=0}};
-        marshal(w.proxy,1,NULL,version(w.proxy),0,blank);
-        marshal(w.proxy,6,NULL,version(w.proxy),0,NULL);
+        unmap_window();
         if (roundtrip(w.display,w.queue) < 0 || direct.pending) w.failed = 1;
 #ifdef LINXNU_CLIENT_EGL
         cancelled = retire_callback();

@@ -331,7 +331,7 @@ def generate(path, linux, profile="", installed=None):
     write_bundle(path, linux, objects, programs, files, modules, bool(profile), scripts)
 
 
-def program_record(graph, ids):
+def program_record(graph, ids, *, vulkan_start=None):
     layout = [ids[elf.name] for elf in graph]
     require(layout[1] == 1 and len(ids) <= MAX_IMAGES, "unexpected interpreter or image count")
     app = graph[0]
@@ -340,6 +340,10 @@ def program_record(graph, ids):
     initial = len(graph) - len(extensions)
     require(not extensions or (app.name == "python3.14" and initial >= 2 and graph[initial:] == extensions),
             "unexpected extension layout")
+    if vulkan_start is not None:
+        require(app.name in egl_client.VULKAN_CLIENTS and 2 <= vulkan_start < len(graph) and
+                graph[vulkan_start].name == egl_client.VULKAN_LOADER, "unexpected Vulkan module layout")
+        initial = vulkan_start
     code = app.sections[".text"]
     require(code[3] <= app.entry < code[3] + code[5], "entry outside .text")
     return [len(layout), app.entry, code[3], code[3] + code[5], *layout,

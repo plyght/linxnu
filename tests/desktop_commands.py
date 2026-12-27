@@ -18,9 +18,9 @@ from winit import WIDTH, require
 
 KEYS = {c: start + i for start, row in (
     (2, "1234567890-="), (16, "qwertyuiop[]"), (30, "asdfghjkl;'"),
-    (44, "zxcvbnm,./"), (57, " "), (28, "\n")
+    (43, "\\zxcvbnm,./"), (57, " "), (28, "\n")
 ) for i, c in enumerate(row)}
-SHIFT = dict(zip('!@#$%^&*()_+:"<>?', "1234567890-=;',./"))
+SHIFT = dict(zip('!@#$%^&*()_+:"<>?|', "1234567890-=;',./\\"))
 
 
 def type_line(seat, line, *, interval=0):

@@ -10,6 +10,7 @@ Item {
     property bool sidebar: false
     property var commands: []
     readonly property bool ready: link.connected && commands.length > 0
+    readonly property bool pressing: hit.pressed
     width: sidebar ? parent.width : 92
     height: sidebar ? parent.height : bar.height
     visible: ready
@@ -35,6 +36,7 @@ Item {
         case "nnn": return "Files (nnn)"
         case "weston-simple-shm": return "Wayland demo"
         case "weston-simple-egl": return "OpenGL ES demo"
+        case "vkcube": return "Vulkan cube"
         default: return name
         }
     }

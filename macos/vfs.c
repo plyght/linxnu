@@ -491,7 +491,10 @@ static long measured_source(const struct source *source, const char *name, struc
     const unsigned char *hashes = source_hashes(source);
     if (!hashes) return -8;
     slot how[] = {NONBLOCK | NOFOLLOW, 0, NO_XDEV | NO_MAGICLINKS};
-    if (!command || !strcmp(name, source->path)) how[2] |= NO_SYMLINKS;
+    if (!command && name == source->path && (!strcmp(name, "/usr/lib/libvulkan.so.1") ||
+        !strcmp(name, "/usr/lib/libwayland-client.so.0") || !strcmp(name, "/usr/lib/libffi.so.8"))) {
+        how[0] = NONBLOCK;
+    } else if (!command || !strcmp(name, source->path)) how[2] |= NO_SYMLINKS;
     long fd = call(OPENAT2, CWD, (long)name, (long)how, sizeof how, 0);
     if (fd < 0) return fd;
     static struct packet sums;
@@ -653,6 +656,12 @@ static int inside(const char *path, const char *base) {
     return !strncmp(path, base, n) && (!path[n] || path[n] == '/');
 }
 
+static int session_font(const char *path, const char *base) {
+    size_t n = strlen(base);
+    return !strncmp(path, base, n) &&
+           (inside(path + n, "/fonts/TTF") || inside(path + n, "/licenses/ttf-dejavu"));
+}
+
 static int config_index(const char *path) {
     if (!strcmp(path, "/xdg") || !strcmp(path, "/xdg/") ||
         inside(path, "/xdg/niri") || inside(path, "/xdg/quickshell")) return 0;
@@ -716,8 +725,10 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         memset(p->bytes, 0, n);
         long rc = nr == 113 ? call(nr, x, path, 0, 0, 0) : call(nr, path, n, 0, 0, 0);
 #ifdef LINXNU_SESSION_CONFIG
-        if (nr == 17 && rc > 0 && s->graphical && !strncmp(name, "/run/", 5) && config_index(name + 4) >= 0)
-            memcpy(p->bytes + 1, "etc", 3);
+        if (nr == 17 && rc > 0 && s->graphical && !strncmp(name, "/run/", 5)) {
+            if (session_font(name, "/run/fonts")) memcpy(p->bytes, "/usr/share", 10);
+            else if (config_index(name + 4) >= 0) memcpy(p->bytes + 1, "etc", 3);
+        }
 #endif
         if (rc >= 0) *out = nr == 17 ? (slot)rc : n;
         return rc;
@@ -780,6 +791,7 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         }
 #ifdef LINXNU_SESSION_CONFIG
         int config = s->graphical && !strncmp(name, "/etc/", 5) ? config_index(name + 4) : -1;
+        if (s->graphical && session_font(name, "/usr/share")) config = 1;
         if (config >= 0) {
             dir = config_dirs[config].fd;
             if (dir < 0 || strstr(name, "/.") || strstr(name, "//")) return -13;

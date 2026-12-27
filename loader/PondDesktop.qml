@@ -78,7 +78,8 @@ ShellRoot {
     Loader {
         active: !!Quickshell.env("LINXNU_SHELL")
         source: "CommandWindow.qml"
-        onLoaded: item.inputBlocked = Qt.binding(() => sidebar.popup !== "" || map.dragSession.active)
+        onLoaded: item.inputBlocked = Qt.binding(() => sidebar.popup !== "" || map.dragSession.active ||
+                                                  !!launcher.item?.pressing)
     }
 
     Loader {

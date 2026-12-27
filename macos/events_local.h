@@ -69,7 +69,14 @@ static int receive_command_peer(int fd, int expected) {
 
 static long command_peer(struct object *o, const char *path, int service) {
     if (requests < 3 || session_pid <= 0 || !(services & service)) return -2;
-    if (service == SESSION_WAYLAND && connected) return -111;
+    if (service == SESSION_WAYLAND && connected) {
+        if (mapped_bytes || backing_bytes || pool_socket < 0) return -111;
+        for (int i = 0; i < COUNT; ++i)
+            if (objects[i].kind == DISPLAY || objects[i].kind == SHARED) return -111;
+        close(pool_socket);
+        pool_socket = -1;
+        connected = 0;
+    }
     int pair[2], rc = pair_create(pair);
     if (rc) return rc;
     int32_t request[] = {getpid(), service, peer_uid, peer_gid};

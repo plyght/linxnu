@@ -271,14 +271,16 @@ mac-media-rw: mac-desktop-root mac-quickshell-root
 	$(MAC_CC) $(MEDIA_RW) -o build/media-rw
 define link_mac_commands
 if grep -qx 'Selected graphics EGL' $(1).log; then \
-	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m $(1).s build/root.s -framework Foundation -framework IOSurface -framework Metal -o $(2); \
+	vk=; if grep -qx 'Selected Vulkan' $(1).log; then python3 -B gpu/moltenvk.py || exit 1; vk='-DLINXNU_VULKAN -Ibuild/vulkan-headers macos/vulkan.c'; fi; \
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) $$vk gpu/metal.m $(1).s build/root.s -framework Foundation -framework IOSurface -framework Metal -o $(2); \
 else \
 	$(MAC_CC) $(SELECTED_FLAGS) $(1).s build/root.s -o $(2); \
 fi
 endef
 define link_arm_commands
 if grep -qx 'Selected graphics EGL' $(1).log; then \
-	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) $(1).s build/ref-root.o $$(tail -1 $(1).log) -ldl -o $(2); \
+	vk=; if grep -qx 'Selected Vulkan' $(1).log; then vk='-DLINXNU_VULKAN macos/vulkan.c'; fi; \
+	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) $$vk $(1).s build/ref-root.o $$(tail -1 $(1).log) -ldl -o $(2); \
 else \
 	$(ARM_CC) $(SELECTED_FLAGS) $(1).s build/ref-root.o $$(tail -1 $(1).log) -o $(2); \
 fi
@@ -785,6 +787,15 @@ arm-selected-check: arm-selected-desktop
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/selected_desktop.py $(POND_TEST) $(WINIT_RUN)
 mac-selected-check: mac-selected-desktop
 	python3 -B tests/selected_desktop.py $(POND_TEST)
+.PHONY: arm-vulkan-check mac-vulkan-check
+arm-vulkan-check mac-vulkan-check: INSTALLED_IMAGE = build/desktop-roots/vulkan.img
+arm-vulkan-check mac-vulkan-check: SELECTED_COMMANDS = vkcube vulkaninfo weston-simple-egl
+arm-vulkan-check mac-vulkan-check: SELECTED_LIMIT = 4
+arm-vulkan-check: arm-selected-desktop
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/vulkan_desktop.py $(INSTALLED_IMAGE) $(WINIT_RUN) build/root-winit build/ref-selected-desktop build/dbus-daemon
+mac-vulkan-check: mac-selected-desktop
+	python3 -B gpu/moltenvk.py --offline
+	python3 -B tests/vulkan_desktop.py $(INSTALLED_IMAGE) build/root-winit build/selected-desktop build/dbus-daemon
 arm-egl-commands: arm-workstation
 	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -ldl -o build/ref-desktop-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon

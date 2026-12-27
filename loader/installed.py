@@ -9,7 +9,7 @@ from pathlib import Path
 from catalog import ELFS
 from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, client_resources, generate,
                      program_record, python_files, python_sources, write_bundle)
-from egl_client import check_programs, needs_egl
+from egl_client import VULKAN_CLIENTS, VULKAN_LOADER, WAYLAND_CLIENT, check_programs, needs_egl
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, mapped_size, require, resolve
 from fetch import checked
 from plan import annotations
@@ -163,6 +163,20 @@ class Files:
             graph.append(module)
         require(sum(map(mapped_size, graph)) <= MAX_PLAN, "extension mapping limit reached")
 
+    def vulkan_libraries(self, graph):
+        included = {elf.name for elf in graph}
+        require(VULKAN_LOADER not in included, "expected a dynamically loaded Vulkan library")
+        for library in (VULKAN_LOADER, WAYLAND_CLIENT):
+            if library in included:
+                continue
+            path = Path("usr/lib", library)
+            for elf in resolve(path, self, self.images.__getitem__, library=True):
+                if elf.name not in included:
+                    require(not elf.interp and self.paths[elf.name].parent == path.parent,
+                            "unexpected Vulkan module path or interpreter")
+                    graph.append(elf)
+                    included.add(elf.name)
+
     def command(self, name, names, first, scripts):
         path = Path("usr/bin", name)
         if path not in self:
@@ -223,10 +237,15 @@ class Files:
 
         def include(graph):
             require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
+            vulkan_start = None
+            if graph[0].name in VULKAN_CLIENTS:
+                require(desktop and graph[0].name in required, "Vulkan requires explicit desktop selection")
+                vulkan_start = len(graph)
+                self.vulkan_libraries(graph)
             size = sum(mapped_size(obj.elf) for obj in bundle.objects)
             size += sum(mapped_size(elf) for elf in graph if elf.name not in bundle.ids)
             require(size <= MAX_PLAN, "combined ELF mapping limit reached")
-            bundle.add(graph, self)
+            bundle.add(graph, self, vulkan_start=vulkan_start)
 
         for graph in graphs:
             include(graph)
@@ -237,6 +256,9 @@ class Files:
         order = {name: i for i, name in enumerate(priority)}
         for name in sorted(set(available) - set(names),
                            key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):
+            if name in VULKAN_CLIENTS:
+                excluded[name] = "Vulkan requires explicit desktop selection"
+                continue
             if len(names) == limit:
                 excluded[name] = "command limit reached"
                 continue
@@ -323,6 +345,8 @@ class DesktopSelection:
                 "Redirected desktop output")
         self.files.report(len(self.bundle.programs), self.excluded if verbose else None)
         print("Selected graphics", "EGL" if self.egl else "Wayland")
+        if self.bundle.vulkan:
+            print("Selected Vulkan")
         self.bundle.write(self.files, path)
 
 
@@ -334,13 +358,14 @@ class Bundle:
         self.programs = []
         self.ids = {}
         self.egl = False
+        self.vulkan = False
         self.modules = []
         self.desktop = None
         if desktop:
             from desktop import CommandImages
             self.desktop = CommandImages(profile)
 
-    def add(self, graph, files):
+    def add(self, graph, files, *, vulkan_start=None):
         ids = self.ids.copy()
         pending = []
         for elf in graph:
@@ -353,16 +378,17 @@ class Bundle:
                         pending.append(ThreadImage(elf, ids[elf.name], self.linux, annotations(elf)))
                 except ValueError as error:
                     raise ValueError(f"{elf.name} ({error})") from error
-        record = program_record(graph, ids)
+        record = program_record(graph, ids, vulkan_start=vulkan_start)
         modules = self.modules
         if graph[0].name == "python3.14" and (self.desktop or record[-1] < record[0]):
             modules = python_sources(len(self.programs), graph, files.extension_files or cached_python())
         require(len(files.measured_modules(modules)) + len(files.scripts) +
                 len(client_resources(self.programs + [record], self.objects + pending)) <= MAX_IMAGES,
                 "too many extra source files")
-        if self.desktop and needs_egl(graph):
+        if self.desktop and (vulkan_start is not None or needs_egl(graph)):
             check_programs(self.objects + pending, self.programs + [record])
             self.egl = True
+            self.vulkan |= vulkan_start is not None
         self.ids = ids
         self.modules = modules
         self.objects.extend(pending)

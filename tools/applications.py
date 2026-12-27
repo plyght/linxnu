@@ -21,6 +21,7 @@ COMMANDS = {
     "nnn": TERMINAL + b"/usr/bin/nnn -Aco",
     "weston-simple-shm": b"exec /usr/bin/weston-simple-shm",
     "weston-simple-egl": b"exec /usr/bin/weston-simple-egl",
+    "vkcube": b"exec /usr/bin/vkcube --wsi wayland",
 }
 
 

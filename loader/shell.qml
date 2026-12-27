@@ -5,7 +5,7 @@ ShellRoot {
     Loader {
         active: !!Quickshell.env("LINXNU_SHELL")
         source: "CommandWindow.qml"
-        onLoaded: item.inputBlocked = Qt.binding(() => panel.popup !== "")
+        onLoaded: item.inputBlocked = Qt.binding(() => panel.popup !== "" || !!apps.item?.pressing)
     }
 
     Loader {

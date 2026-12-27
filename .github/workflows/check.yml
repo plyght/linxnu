@@ -400,6 +400,7 @@ jobs:
           . tools/fixtures.sh
           python3 -B loader/pond.py --fetch
           make desktop-reference desktop-index desktop-images POND_SOURCE=build/pond
+          python3 -B loader/vulkan.py --create --pond build/pond
       - uses: actions/upload-artifact@v6
         with:
           name: desktop-index
@@ -469,6 +470,11 @@ jobs:
       - name: Start the private Arch session bus on Apple silicon
         if: runner.os == 'macOS' && !cancelled()
         run: make mac-bus
+      - name: Present the installed Arch Vulkan cube on Metal in Niri
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          python3 -B loader/vulkan.py --pond build/pond
+          make -o mac-winit-root -o mac-quickshell-root -o mac-bus mac-vulkan-check POND_SOURCE=build/pond
       - name: Check the Linux desktop with separately opened images
         if: runner.os == 'macOS' && !cancelled()
         run: make -o desktop-root-files mac-root-session POND_SOURCE=build/pond
@@ -539,11 +545,18 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           test "$(uname -m)" = aarch64
-          sudo apt-get update && sudo apt-get install -y gcc binutils llvm libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri gnupg e2fsprogs btrfs-progs
-          make --keep-going -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-wayland-commands arm-foot arm-egl-commands arm-egl-session arm-quickshell-egl-overlays arm-terminal-ui arm-desktop-persistence arm-installed arm-media-check arm-media-ready arm-media-rw-check arm-scale arm-combined-egl arm-selected-check CC=gcc ARM_RUN= POND_SOURCE=build/pond
+          sudo apt-get update && sudo apt-get install -y gcc binutils llvm libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers gnupg e2fsprogs btrfs-progs
+          make --keep-going -o build/kernel.s -o build/root.s -o build/persistence.s arm-desktop-session arm-notifications arm-wayland-commands arm-foot arm-egl-commands arm-egl-session arm-quickshell-egl-overlays arm-terminal-ui arm-desktop-persistence arm-installed arm-media-check arm-media-ready arm-config-variants arm-media-rw-check arm-scale arm-combined-egl arm-selected-check CC=gcc ARM_RUN= POND_SOURCE=build/pond
           EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/keymap.py build/winit build/qs-client
           python3 -B tests/llvm_annotations.py
           python3 -B tests/installed.py build/ref-inspect build/ref-installed
+      - name: Present the installed Arch Vulkan cube in Niri with Mesa lavapipe
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          python3 -B loader/vulkan.py --pond build/pond
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_DRIVER_FILES"
+          make -o arm-inspect -o arm-winit-root -o arm-quickshell-root -o arm-bus arm-vulkan-check CC=gcc ARM_RUN= POND_SOURCE=build/pond
   desktop:
     env:
       LINXNU_DESKTOP_PACKAGES: aurora

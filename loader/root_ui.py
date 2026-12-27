@@ -110,6 +110,9 @@ def emit(out, linux, files):
 def session_files(files):
     resources = {"run/xdg/niri/config.kdl": Path(__file__).with_name("niri.kdl").read_bytes(),
                  "run/fonts/fonts.conf": files[Path("etc/fonts/fonts.conf")]}
+    for name in assets.RESOURCES[assets.FONTS]:
+        path = Path(name)
+        resources["run/fonts/" + str(path.relative_to("usr/share"))] = files[path]
     for name, data in files.items():
         if name.is_relative_to("etc/xdg/quickshell"):
             require(name.suffix in (".qml", ".js") or name in (Path("etc/xdg/quickshell/LICENSE"),

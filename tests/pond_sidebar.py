@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app_menu import MENU, click
 from applications import available
-from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
+from desktop_commands import KEYS, WIDTH, captures, dismiss, locked, require, send_input, type_line
 from desktop_session import LAYER
 from foot import focused
 from launch import desktop_clients
@@ -46,6 +46,11 @@ def menu_ready(frame):
             len(set(memoryview(label).cast("I"))) >= 15)
 
 
+def prompt(frame):
+    field = region(frame, 190, 714, 380, 34)
+    return field if field.count(bytes.fromhex("fff5f1ff")) >= 8 else None
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
     names = available(bash)
     require("weston-simple-shm" in names, "Missing the Wayland application")
@@ -57,7 +62,9 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
         with desktop_clients(session, root, bus, cwd, errors, bash, [*panel, "--pond-sidebar"],
                              applications=names) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
-            wait_for(session, stream, BASE, ready, "Pond clock, date, workspace or sky missing")
+            initial = wait_for(session, stream, BASE, lambda f: ready(f) and prompt(f),
+                               "Pond clock, date, workspace, sky or command prompt missing")
+            empty = prompt(initial)
             print("PASS Pond daylight wallpaper, clock and live workspace map alongside Bash", flush=True)
             click(session, 80, 36)
             today = bytes.fromhex("f7a6cbff")
@@ -77,11 +84,12 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
             restored = focused(session, qs, shell, "org.quickshell", 1)
             require(restored["id"] == original["id"], "Closing the application lost the terminal")
-            bash_prompt(captures(frames, niri, fresh=True, latest=True), shell, qs)
-            type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && exit 43; exit 44',
+            wait_for(session, captures(frames, niri, fresh=True, latest=True), BASE, lambda f: prompt(f) == empty,
+                     "Search input reached Bash or its empty prompt did not regain focus")
+            type_line(session.seat, 'test "$USER" = linxnu || exit 44; test "$PWD" = /home/linxnu || exit 45; exit 43',
                       interval=0.05)
             status = shell.wait(timeout=40)
-            require(status == 43, f"Bash received stray input, or the account or working directory changed ({status})")
+            require(status == 43, f"Bash failed its account (44) or working directory (45) check ({status})")
             print("PASS Pond kept search input out of Bash, launched a Wayland client and restored the shell", flush=True)
 
 

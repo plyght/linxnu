@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+from assets import FONTS, RESOURCES
 from aurora import compare, report
 from compose import root_files, split_libraries
 from desktop_packages import PROFILE, require
@@ -26,6 +27,9 @@ def verify(source):
         status, lines = check(root)
         require(status == 0 and f"LINXNU_DESKTOP_PACKAGES={PROFILE}." in lines[0], repr(lines))
         print("PASS", lines[0])
+        for name in RESOURCES[FONTS]:
+            (root / name).unlink()
+        require(check(root) == (status, lines), "Private session fonts affected the installation check")
         (root / "usr/bin/niri").unlink()
         panel = root / "usr/bin/quickshell"
         panel.unlink()

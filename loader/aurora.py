@@ -23,7 +23,7 @@ SHELL = {Path("usr/bin/bash"), Path("usr/lib/libreadline.so.8"), Path("usr/lib/l
 
 def requirements():
     resources = json.loads(checked(RESOURCES.read_bytes(), PIN, "desktop resources"))
-    extra = {Path(name): digest for name, digest in resources.items()}
+    extra = {Path(name): digest for name, digest in resources.items() if name not in assets.RESOURCES[assets.FONTS]}
     extra.update({path: catalog.ELFS[path] for path in SHELL})
     extra.update({Path(qt.CTYPE): qt.CTYPE_DIGEST, pond.CORE_INDEX: pond.CORE_DIGEST})
     extra.update(qt_egl.MODULES)
@@ -41,7 +41,7 @@ def requirements():
     profiles = {}
     for name in PROFILES:
         _, files, aliases = desktop_packages(name)
-        require(files.keys().isdisjoint(extra) and len(extra) == 73, "Unexpected desktop input set")
+        require(files.keys().isdisjoint(extra) and len(extra) == 70, "Unexpected desktop input set")
         hashes = {path: digest for path, (_, digest) in files.items()} | extra
         targets = aliases | links
         profiles[name] = {p: (digest, targets.get(p)) for p, digest in hashes.items()}

@@ -1,4 +1,3 @@
-import hashlib
 import os
 import struct
 import subprocess
@@ -12,7 +11,8 @@ from session import client_env
 
 LOADER = Path(__file__).resolve().parents[1] / "loader"
 sys.path.insert(0, str(LOADER))
-from assets import CONFIG
+from assets import CONFIG, FONTS, RESOURCES
+from elf import file_digests
 
 
 def check_file(peer, shell, path, expected, installed, write_error):
@@ -21,7 +21,7 @@ def check_file(peer, shell, path, expected, installed, write_error):
     stats = call(peer, 44)
     if struct.unpack_from("<I", stats)[0] != 0x858458f6 or struct.unpack_from("<Q", stats, 80)[0] & 15 != 15:
         raise ValueError("Expected read-only session configuration on ramfs")
-    if call(peer, DIGEST, 0, len(expected)) != hashlib.sha256(expected).digest():
+    if call(peer, DIGEST, 0, len(expected)) != file_digests(expected):
         raise ValueError("Wrong session configuration digest")
     call(peer, 57)
     call(peer, 56, CWD, 1, body=path, expected=write_error)
@@ -31,11 +31,13 @@ def check_file(peer, shell, path, expected, installed, write_error):
     if call(peer, 17, 0, len(directory) + 1, expected=len(directory) + 1) != directory + b"\0":
         raise ValueError("Wrong configuration directory")
     call(peer, 56, CWD, body=name)
-    if call(peer, 63, 0, len(expected), expected=len(expected)) != expected:
-        raise ValueError("Relative configuration read changed")
+    for pos in range(0, len(expected), 32768):
+        part = expected[pos:pos + 32768]
+        if call(peer, 63, 0, len(part), expected=len(part)) != part:
+            raise ValueError("Relative configuration read changed")
     call(peer, 57)
     call(peer, 49, CWD, body=b"/\0")
-    actual = path.replace(b"/etc/", b"/run/")
+    actual = path.replace(b"/etc/", b"/run/").replace(b"/usr/share/", b"/run/fonts/")
     call(peer, 437, CWD, 0o4000, 5, actual, -18)
     call(shell, 56, CWD, 1, body=actual, expected=write_error)
     if installed is None:
@@ -74,7 +76,7 @@ def verify(root, original="matching", *, user=None):
             peer.settimeout(timeout)
 
 
-def run(path, original, command, user=None, *, redirected=False):
+def run(path, original, command, user=None, *, redirected=False, fonts=None):
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
@@ -96,6 +98,10 @@ def run(path, original, command, user=None, *, redirected=False):
                     call(root.shell, 57)
                     call(root.shell, 56, CWD, 1, body=b"installed-note\0", expected=-30)
                 verify(root, original, user=user)
+                if fonts:
+                    for name, data in fonts.items():
+                        installed = None if original == "missing" else b"local-font\n"
+                        check_file(root.panel, root.shell, b"/" + name.encode() + b"\0", data, installed, -30)
                 if redirected:
                     fd = root.compositor.fileno()
                     check = [*command[:-1], Path("build/root-winit").resolve(), "--check-root-fd", str(fd)]
@@ -117,6 +123,7 @@ def variants(command):
     files = root_files("desktop", os.environ.get("POND_SOURCE") or None, offline=True)
     files = {name: item for name, item in files.items()
              if not name.is_relative_to("etc/xdg") and not name.is_relative_to("etc/fonts")}
+    fonts = {name: files.pop(Path(name))[1] for name in RESOURCES[FONTS]}
 
     def setting(path, data):
         entry = tarfile.TarInfo(path)
@@ -132,13 +139,16 @@ def variants(command):
         link.linkname = "libinput.so.10.other"
         redirected = files | {library: (link, None), library.with_name(link.linkname): files[library]}
         make_image("ext4", redirected, path, "@", 2 * BYTES)
-        run(path, "missing", command, redirected=True)
+        run(path, "missing", command, redirected=True, fonts=fonts)
         setting("etc/xdg/niri/config.kdl", b"local-profile\n")
         setting("etc/xdg/quickshell/shell.qml", b"local-panel\n")
         setting("etc/fonts/fonts.conf", b"local-fonts\n")
+        for name in fonts:
+            setting(name, b"local-font\n")
+        path.unlink()
         path = Path(folder) / "btrfs-16.img"
         make_image("btrfs-16", files, path, "@", 4 * BYTES)
-        run(path, "different", command)
+        run(path, "different", command, fonts=fonts)
 
 
 if __name__ == "__main__":

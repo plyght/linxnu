@@ -24,6 +24,11 @@ enum { LX_CLIENT_SLOTS = LX_SLOTS };
 void lx_drop_connection(void);
 int lx_frame_pool(size_t, void **);
 int lx_release_pool(int);
+#ifdef LINXNU_VULKAN
+void *lx_vulkan_frame(void *, void *, unsigned, unsigned, unsigned *);
+int lx_vulkan_present(void);
+int lx_vulkan_close(void);
+#endif
 int lx_egl_open(struct lx_library, void *, void *);
 int lx_metal_required(void);
 void *lx_egl_resolve(const char *);

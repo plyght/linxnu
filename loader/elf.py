@@ -287,7 +287,7 @@ def mapped_size(elf):
     return ((elf.rx[5] + PAGE - 1) & -PAGE) + ((elf.end - elf.base + PAGE - 1) & -PAGE)
 
 
-def resolve(entry, catalog, read):
+def resolve(entry, catalog, read, *, library=False):
     objects = {}
     queue = [entry]
     size = 0
@@ -296,7 +296,7 @@ def resolve(entry, catalog, read):
             continue
         require(path in catalog, "missing approved dependency " + str(path))
         elf = read(path)
-        if path == entry:
+        if path == entry and not library:
             require(elf.interp and elf.entry and not elf.soname, "invalid main executable")
             queue.append(Path("usr/lib", Path(elf.interp).name))
         else:

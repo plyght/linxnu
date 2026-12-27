@@ -1,13 +1,13 @@
 When you are already running ARM64 Linux, you can check the installation
 locally from this repository with `python3 -ISB loader/aurora.py`. Use your
 regular account. No build or network connection is needed. The check reads
-the kernel's mount list and looks up 190 known files under `/usr`, including
-Bash, Niri, Quickshell, Qt for the Pond panel, fonts and keyboard data.
+the kernel's mount list and looks up 187 known files under `/usr`, including
+Bash, Niri, Quickshell, Qt for the Pond panel and keyboard data.
 It never opens a disk device, starts those programs or changes a package.
 It reports only the storage category, counts, build names and a short list
 of known package paths. Device names and account details stay out of the report.
 
-Exit status 0 means all 190 files matched one build and Linux reported a
+Exit status 0 means all 187 files matched one build and Linux reported a
 recognized layout. Status 1 indicates mismatches, unreadable files or an
 unconfirmed layout. Status 2 means the check could not run. A mapped
 root, including encrypted storage, can have matching files while remaining
@@ -16,7 +16,10 @@ fails. This comparison cannot prove a clean shutdown, inspect filesystem
 metadata, verify every app or confirm access from macOS. Files could also
 change before launch. The Mac repeats its own checks on the selected volume.
 
-The optional macOS preflight only compares metadata. Supply one known Linux GPT
+Aurora can use the Linux data partition type for both Boot and Root. Use the
+GPT partition ID of the filesystem mounted at `/` in Linux. The smaller Boot
+partition, the filesystem UUID inside Btrfs and the GPT partition ID are
+separate. The optional macOS preflight only compares metadata. Supply one known Linux GPT
 `PARTUUID` as a canonical UUID on standard input to
 `python3 tools/storage.py --preflight`. Keep it local. A filesystem UUID,
 volume label or BSD device name cannot substitute for the partition UUID.
@@ -411,14 +414,44 @@ The compositor and sidebar still use Metal. Include `--require weston-simple-egl
 only to require that particular graphics demo. The `--pond` shortcut selects
 `--desktop --selected --pond-sidebar --metal-buffers`.
 
+Add `--require vkcube` or `--require vulkaninfo` to setup to select those
+installed Arch Vulkan tools. Setup requires the matching programs and their
+Linux libraries on the mounted filesystem. The Mac build fetches [MoltenVK
+1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2) when
+either is selected. It verifies the archive, headers and library against
+pinned hashes and checks the library signature. A later Metal preflight
+rechecks the local files offline. Other selections need no Vulkan downloads.
+
+The Linux tools load their own `libvulkan.so.1` and resolve
+`vkGetInstanceProcAddr`. The adapter sends Vulkan calls to the native
+library. For `vkcube --wsi wayland`, it creates a headless swapchain and
+uses a Vulkan transfer command to write BGRA pixels into the Linux client's
+Wayland buffers. The client waits for a fence before presenting. The current
+path supports one window and one graphics queue per process. It requires
+coherent host memory imports. It does not expose `/dev/dri`, run an
+installed GPU driver or establish compatibility with other Vulkan apps.
+
+For the separate test installation, run
+`python3 -B loader/vulkan.py --create --pond build/pond` with the desktop
+image prerequisites on Linux. Use the generated `build/desktop-roots/vulkan.json`
+on the target with the same command minus `--create`. Run
+`make mac-vulkan-check POND_SOURCE=build/pond` or
+`make arm-vulkan-check POND_SOURCE=build/pond CC=gcc ARM_RUN=` with the
+corresponding desktop inputs. The ARM Linux reference needs Vulkan headers
+and Mesa's lavapipe driver. These tests use a disposable ext4 image and
+replace the selected test commands in the build directory.
+
 The two graphical clients see a private, read-only copy of the project's
-Niri, Quickshell and font settings in Linux RAM. Bash still sees the installed
-configuration. The session uses temporary runtime directories and reads
+Niri, Quickshell and font settings in Linux RAM. The same read-only session
+stores verified DejaVu Sans and Mono files and their license under
+`/run/fonts`. Both clients verify the font files against their manifests.
+The Linux installation can use other fonts. Bash still sees its installed
+configuration and fonts. The session uses temporary runtime directories and reads
 application files directly from the selected filesystem. There is no
 second filesystem to import or merge. The [configuration test](../tests/session_config.py)
 uses `make arm-config-variants POND_SOURCE=build/pond` on a Linux development
 host with the cached packages, e2fsprogs and btrfs-progs 6.14. It checks a
-root missing the project settings and another with different installed settings.
+root missing the project settings and fonts and another with different installed files.
 
 **Experimental read/write mount**
 
@@ -556,7 +589,12 @@ against a modified partition.
 `make mac-claims` checks writable device access, geometry, claims and cache
 flushes on marked disk images with 512-byte and 4,096-byte sectors.
 `make mac-media-rw-check POND_SOURCE=build/pond` uses disposable GPT
-attachments. It rejects the internal build on a virtual device, checks
+attachments. Its split Btrfs volume uses 4 KiB sectors, a Linux data
+partition and [Aurora's first-boot UUID change](https://github.com/aurora-silicon/aurora-platform/blob/62869432ce7f722823cbc60507869020da067a12/libexec/aurora-initrd-root#L684-L766).
+The installation UUID must match the root and home entries in `fstab`.
+The device item keeps the original metadata UUID. All superblock mirrors
+must agree, and an unfinished UUID change prevents mounting.
+The test rejects the internal build on a virtual device, checks
 cancellation before writes, edits files in AppKit and reattaches the device
 read-only to verify contents and ownership. It compares every byte outside
 the target partition. `make arm-media-rw-check POND_SOURCE=build/pond`

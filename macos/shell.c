@@ -593,8 +593,8 @@ static int run_processes(int channel) {
 #ifdef __APPLE__
             if (getpid() != initial_pid) return session_reexec(command_requests, broker_pid, command_services);
 #endif
+            session_graphics = bundle_egl[session_args()->program];
             if (!(command_services & SESSION_WAYLAND) || !desktop_egl_start()) return 126;
-            session_graphics = 1;
 #else
             return 126;
 #endif
