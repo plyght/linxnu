@@ -20,6 +20,8 @@ The [M5 Pro board is T6050](https://github.com/aurora-silicon/hardware-validatio
 | Translate Linux calls to Darwin | Would have to reproduce Linux process and device semantics. Does not boot the installed kernel. |
 | Hardware virtualization | Apple's [Virtualization framework](https://developer.apple.com/documentation/virtualization) provides virtual devices. [Virgl and Venus](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md) illustrate GPU translation. For comparison only. Reuse an existing implementation as a baseline before considering any custom hypervisor. No VM backend in linxnu. |
 
+[OrbStack 2.3.0](https://docs.orbstack.dev/release-notes#v2-3-0) added Wayland and X11 windows, Retina support and Vulkan and OpenGL acceleration with compatible Mesa drivers. Its [architecture](https://docs.orbstack.dev/architecture) runs a shared Linux kernel in a VM. The release notes cover apps installed in those machines. They do not establish whether a physical dual-boot installation can be used in place. In linxnu the [Vulkan adapter](../macos/vulkan.c) sends the supported ARM64 clients’ commands to MoltenVK and returns frames to Niri through Wayland. XNU schedules the processes. This path provides neither a guest kernel nor general Mesa compatibility.
+
 ## Evidence and missing work
 
 1. **Host integration.** The lab owns its ARM board. The Mac smoke process is unprivileged. Combining these needs an audited arm64e build, compatible stack bounds, exception state, PAC and preemption handling, a thread lifetime protocol and XNU-safe callbacks. The generated Darwin assembly uses AAPCS64 internally. It cannot be loaded as kernel code. The lab modifies EL1 registers for a blank board. None of that board code belongs on a running Mac.

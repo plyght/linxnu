@@ -6,9 +6,9 @@ import time
 
 from desktop_commands import locked, type_line
 from egl_commands import LAYER, exercise, focused, require
-from launch import BUILD, MetalUnavailable, metal_buffers, running, workstation
+from launch import BUILD, MetalUnavailable, metal_buffers, mounted_workstation, running, workstation
 from launcher import check_log, check_timing, evidence_for, wait_window
-from session import root_image
+from session import root_image, session_owner, shared_root
 from volumes import digest
 
 
@@ -133,7 +133,58 @@ def fullscreen():
             sys.stderr.buffer.write(os.pread(errors.fileno(), 32768, 0))
 
 
+def vulkan_fullscreen():
+    path = BUILD / "desktop-roots" / "vulkan.img"
+    runner = "selected-desktop"
+    proof = re.compile(rb"Metal fullscreen Vulkan cube (\d+)x(\d+) samples sky=(\d+) ink=(\d+) white=(\d+)\n")
+    os.environ["LINXNU_PACING"] = "1"
+    with metal_buffers(True, selected=True), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+        before = digest(path)
+        try:
+            with root_image(path) as image, shared_root(
+                    [BUILD / runner], image, cwd, errors, user="linxnu") as root, mounted_workstation(
+                    root, cwd, True, errors, verify_drawable=True, egl=True, sidebar=True, runner=runner,
+                    show_apps=True, identity=session_owner(root, "linxnu")) as state:
+                session, notice, niri, panel, shell = state
+                original = wait_window(state, errors, True)
+                type_line(session.seat, "vkcube --wsi wayland || exit 24")
+                app = focused(session, panel, shell, None, 2)
+                require(app["title"] == "vkcube" and app["workspace_id"] == original["workspace_id"],
+                        "Missing Vulkan cube beside Bash")
+                notice.sendall(b"V")
+                deadline = time.monotonic() + 30
+                while not proof.search(os.pread(errors.fileno(), 1 << 20, 0)):
+                    require(time.monotonic() < deadline and running(*state), "No Vulkan cube on the Metal drawable")
+                session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
+                require(wait_window(state, errors, True)["id"] == original["id"], "Bash did not regain focus")
+                type_line(session.seat, 'test "$USER:$PWD" = linxnu:/home/linxnu && exit 23; exit 24')
+                require(shell.wait(timeout=35) == 23 and niri.poll() is None and panel.poll() is None,
+                        "Bash did not resume in the installed home after Vulkan")
+        finally:
+            log = os.pread(errors.fileno(), 1 << 20, 0)
+            sys.stderr.buffer.write(log[:32768])
+        check_log(log, True, "ext4")
+        check_timing(log)
+        sample, = proof.findall(log)
+        require(sample[:2] == evidence_for(True).search(log).groups()[:2] and
+                log.index(b"Metal drawable verified") < log.index(b"Metal fullscreen Vulkan cube"),
+                "Vulkan and Pond drew to different outputs")
+        buffers = records(log, rb"Wayland Vulkan (\d+) submitted, (\d+) released at ")
+        copies = sum(map(int, re.findall(rb"Vulkan transferred (\d+) frames", log)))
+        qt = sum(map(int, re.findall(rb"Qt EGL submitted \d+ BGRA bytes, (\d+) frames", log)))
+        total = qt + copies
+        require(log.count(b"Linux Vulkan dispatch through @executable_path/libMoltenVK.dylib") == 1 and
+                copies >= 2 and buffers == [(copies, copies)] and qt and
+                records(log, rb"Metal import (\d+) submitted, (\d+) deferred, (\d+) completed") == [(total,) * 3],
+                "Incomplete fullscreen Vulkan transfers or Metal imports")
+        require(digest(path) == before and log.count(b" unmounted, ") == 1, "Unclean Vulkan filesystem shutdown")
+        print(f"PASS Pond and Vulkan on a completed fullscreen Metal drawable, {copies} Vulkan buffers released")
+
+
 def run(args):
+    if args == ["--vulkan-fullscreen"]:
+        vulkan_fullscreen()
+        return
     metal = sys.platform == "darwin"
     if not metal:
         try:

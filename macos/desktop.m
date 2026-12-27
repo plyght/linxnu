@@ -186,7 +186,7 @@ static int key(void *context, uint16_t code, int32_t value) {
 }
 @end
 
-struct samples { unsigned panel, title, body, input; };
+struct samples { unsigned panel, title, body, input, sky, ink, white; };
 
 static int nearColor(const uint8_t *p, int red, int green, int blue) {
     return p[3] == 255 && abs(p[2]-red) <= 1 && abs(p[1]-green) <= 1 && abs(p[0]-blue) <= 1;
@@ -227,6 +227,10 @@ static struct samples measure(const uint8_t *pixels, size_t width, size_t height
             else if (nearColor(p,0x1b,0x29,0x3b)) ++total.title;
             else if (nearColor(p,0x10,0x18,0x24)) ++total.body;
             else if (nearColor(p,0x17,0x23,0x34)) ++total.input;
+            if (x < width/2) continue;
+            if (nearColor(p,0x99,0xd3,0xff)) ++total.sky;
+            else if (p[2] < 96 && p[1] > p[2]+48 && p[0] > p[2]+72) ++total.ink;
+            else if (p[0] > 244 && p[1] > 244 && p[2] > 244) ++total.white;
         }
     }
     if (sidebar) total.panel = pondSamples(pixels,width,height,pitch,sidebar);
@@ -254,7 +258,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     CGSize _requested, _first;
     unsigned _completed, _resized;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
-    BOOL _verifyDrawable, _verifySidebar, _verified, _entered;
+    BOOL _verifyDrawable, _verifySidebar, _verifyCube, _verified, _entered;
     BOOL _pacing, _eager, _matched, _cancelledTick;
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
@@ -472,7 +476,8 @@ static int present(void *context, const struct lx_frame *frame) {
     });
 }
 - (BOOL)verify:(id<MTLTexture>)texture command:(id<MTLCommandBuffer>)command {
-    if (_verified || (_fullscreen && !_entered)) return YES;
+    BOOL cube = _verifyCube;
+    if ((_verified && !cube) || (_fullscreen && !_entered)) return YES;
     NSUInteger width = texture.width, height = texture.height;
     if (width != _requested.width || height != _requested.height) return YES;
     if (!width || !height || width > 8192 || height > 8192 || width*height > (1u<<25) ||
@@ -492,8 +497,16 @@ static int present(void *context, const struct lx_frame *frame) {
         struct samples total = measure(result.contents,width,height,pitch,sidebar);
         if (!desktopVisible(total,width,height)) return;
         dispatch_async(dispatch_get_main_queue(),^{
-            if (self->_verified || self->_closing || (self->_fullscreen && !self->_entered) ||
+            if (self->_closing || (self->_fullscreen && !self->_entered) ||
                 width != self->_requested.width || height != self->_requested.height) return;
+            if (cube) {
+                if (!self->_verifyCube || total.sky < 1024 || total.ink < 32 || total.white < 4) return;
+                self->_verifyCube = NO;
+                fprintf(stderr,"Metal fullscreen Vulkan cube %zux%zu samples sky=%u ink=%u white=%u\n",
+                        (size_t)width,(size_t)height,total.sky,total.ink,total.white);
+                return;
+            }
+            if (self->_verified) return;
             self->_verified = YES;
             fprintf(stderr,"Metal drawable verified %s %zux%zu samples panel=%u title=%u body=%u input=%u\n",
                 self->_fullscreen ? "fullscreen" : "window",(size_t)width,(size_t)height,
@@ -616,6 +629,11 @@ static int present(void *context, const struct lx_frame *frame) {
         ssize_t n;
         do n = recv(fd,&request,1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        if (n == 1 && request == 'V' && desktop->_verified && desktop->_verifySidebar &&
+            desktop->_entered && !desktop->_requestedClose) {
+            desktop->_verifyCube = YES;
+            return;
+        }
         dispatch_source_cancel(desktop->_closeCheck);
         if (n == 1 && request == 'C' && desktop->_verified && !desktop->_requestedClose)
             [desktop->_window performClose:nil];

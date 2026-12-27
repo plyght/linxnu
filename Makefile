@@ -796,6 +796,10 @@ arm-vulkan-check: arm-selected-desktop
 mac-vulkan-check: mac-selected-desktop
 	python3 -B gpu/moltenvk.py --offline
 	python3 -B tests/vulkan_desktop.py $(INSTALLED_IMAGE) build/root-winit build/selected-desktop build/dbus-daemon
+	python3 -B loader/qt_egl.py --pond "$(POND_SOURCE)"
+	$(MAC_CC) -c build/qt-egl.s -o build/qt-egl.o
+	$(MAC_ROOT_POND)
+	python3 -B tests/metal_desktop.py --vulkan-fullscreen
 arm-egl-commands: arm-workstation
 	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-desktop-root.s build/ref-root.o $$(tail -1 build/ref-desktop-root.log) -ldl -o build/ref-desktop-egl
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/egl_commands.py build/desktop-roots/btrfs-16.img $(WINIT_RUN) $(NOTIFICATION_APPS) build/ref-desktop-egl build/dbus-daemon

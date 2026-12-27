@@ -516,11 +516,12 @@ static struct wl_egl_window vulkan_window;
 static unsigned vulkan_index = LX_CLIENT_WINDOWS;
 static int vulkan_acquired;
 
-static int vulkan_wait(const int *synced) {
+static int vulkan_wait(const int *synced, const struct lx_image *image) {
     struct timespec end;
     if (clock_gettime(CLOCK_MONOTONIC,&end)) return 0;
     end.tv_sec += 10;
-    while (synced ? !*synced : direct.done != w.frames || direct.images[direct.current].busy) {
+    while (synced ? !*synced : image ? image->busy || image->callback :
+           direct.done != w.frames || direct.pending >= LX_SLOTS) {
         struct timespec now;
         if (clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
         struct timespec timeout = {end.tv_sec-now.tv_sec,end.tv_nsec-now.tv_nsec};
@@ -550,7 +551,7 @@ static int vulkan_sync(void *display, void *queue) {
     if (!callback) return -1;
     static void (*const listener[])(void *,void *,uint32_t) = {vulkan_synced};
     int synced = 0;
-    int ok = !add_listener(callback,listener,&synced) && flush(display) >= 0 && vulkan_wait(&synced);
+    int ok = !add_listener(callback,listener,&synced) && flush(display) >= 0 && vulkan_wait(&synced,NULL);
     drop(callback);
     return ok ? 0 : -1;
 }
@@ -573,7 +574,7 @@ void *lx_vulkan_frame(void *display, void *surface, unsigned width, unsigned hei
     w.width = vulkan_window.width = (int)width;
     w.height = vulkan_window.height = (int)height;
     struct lx_image *image = direct.images+direct.current;
-    if (!vulkan_wait(NULL) || w.failed || image->callback || direct.pending >= LX_SLOTS ||
+    if (!vulkan_wait(NULL,image) || w.failed || image->busy || image->callback || direct.pending >= LX_SLOTS ||
         !make_buffer(image) || !image->pixels) {
         w.failed = 1;
         return NULL;
@@ -586,7 +587,8 @@ void *lx_vulkan_frame(void *display, void *surface, unsigned width, unsigned hei
 int lx_vulkan_present(void) {
     if (!vulkan_acquired || !activate(vulkan_index) || w.failed) return 0;
     vulkan_acquired = 0;
-    if (!queue_image(direct.images+direct.current,1)) {
+    struct lx_image *image = direct.images+direct.current;
+    if (!vulkan_wait(NULL,NULL) || w.failed || image->busy || image->callback || !queue_image(image,1)) {
         w.failed = 1;
         return 0;
     }
