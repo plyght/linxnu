@@ -13,6 +13,7 @@ from pathlib import Path
 
 from applications import FOOT, available, discovered_menu, menu
 from pond_settings import preferences
+from pcm_output import Playback
 from private_bus import session_bus
 from pty_bridge import terminal_stream
 from session import client_env, command_stream, desktop, root_image, session_owner, shared_root
@@ -217,7 +218,7 @@ def timing_output(active):
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
                         verified=None, writable=False, clipboard=False, extra=(), network=False, discover=False,
-                        timing=False, x11=()):
+                        timing=False, x11=(), audio=False):
     keywords = None
     if discover and show_apps:
         names, extra, keywords, x11 = discovered_menu(root.shell, [BUILD / runner], verified, extra=extra, x11=x11)
@@ -235,9 +236,14 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         command.append("--clipboard")
     if timing:
         command.append("--timing")
+    if audio:
+        helper = BUILD / "playback"
+        if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
+            raise FileNotFoundError("Build the audio helper with make build/playback first.")
+    sound = contextlib.closing(Playback([BUILD / "playback"])) if audio else contextlib.nullcontext()
     parent, window = socket.socketpair()
-    with parent, window, timing_output(timing) as output, session_bus(
-            [BUILD / "dbus-daemon"], cwd, errors, identity=identity, network=network) as bus, desktop(
+    with parent, window, timing_output(timing) as output, sound as playback, session_bus(
+            [BUILD / "dbus-daemon"], cwd, errors, identity=identity, network=network, playback=playback) as bus, desktop(
                 command, cwd, None, output, errors, notify=window, root=root) as (session, niri):
         window.close()
         parent.settimeout(10)

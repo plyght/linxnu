@@ -34,6 +34,23 @@ void desktop_command_requests(int fd, int pid, int enabled) {
     services = enabled;
 }
 
+int desktop_audio_open(void) {
+    if (requests < 3 || !(services & SESSION_WAYLAND)) return -19;
+    int pair[2];
+    if (pair_create(pair)) return -19;
+    int32_t request[] = {getpid(), SESSION_AUDIO};
+    int sent = desktop_rights(requests, request, sizeof request, pair[1], -1);
+    close(pair[1]);
+    int flags = fcntl(pair[0], F_GETFL);
+    struct timeval timeout = {.tv_sec = 5};
+    if (sent && flags >= 0 && lx_pool_reply(pair[0], 'R', NULL) &&
+        !fcntl(pair[0], F_SETFL, flags & ~O_NONBLOCK) &&
+        !setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) &&
+        !setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout)) return pair[0];
+    close(pair[0]);
+    return -19;
+}
+
 int desktop_open_document(const char *path) {
     if (requests < 3 || !(services & SESSION_WAYLAND) || !path || *path != '/') return 0;
     struct {

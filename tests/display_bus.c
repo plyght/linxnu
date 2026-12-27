@@ -188,6 +188,8 @@ int main(int argc, char **argv) {
     int fd = stream();
     assert(REQUEST(200, fd, (word)&path, sizeof path) == -2);
     desktop_command_requests(channel, getppid(), SESSION_BUS | SESSION_NIRI | SESSION_WAYLAND);
+    assert(desktop_audio_open() == -19);
+    puts("PASS a desktop session without an audio grant refuses playback");
     const struct endpoint invalid[] = {{1, "/tmp/.X11-unix/X16"}, {1, "/tmp/.X11-unix/X00"},
                                        {1, "/tmp/.X11-unix/X1a"}, {1, "/tmp/X0"}, {1, "\0/tmp/.X11-unix/X2\0a"}};
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {

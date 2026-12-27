@@ -5,6 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import alsa
 import plan
 import unwind
 from desktop_packages import ELFS, IMAGE_COUNTS, PROFILE, PROGRAMS, ROOT, desktop_packages
@@ -63,6 +64,9 @@ class DesktopImage(ThreadImage):
         super().__init__(elf, ordinal, linux, annotations)
         self.folder = folder
         self.part = self.name
+
+    def byte_switch(self, pc):
+        return alsa.rate_switch(self, pc) or super().byte_switch(pc)
 
     def call(self, name):
         return "\n".join((self.page(30, name), f"add x30,x30,{self.low(name)}", "blr x30"))

@@ -392,9 +392,9 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py', 'tests/x11_files.json') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py', 'tests/x11_files.json', 'tests/gtk_files.json') }}
           restore-keys: arch-linux-arm-v1-
-      - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu gnupg qemu-user liblzo2-2 e2fsprogs
+      - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu gnupg qemu-user liblzo2-2 e2fsprogs libglib2.0-bin shared-mime-info
       - name: Verify signed packages and run the original Arch desktop tools
         run: |
           . tools/fixtures.sh
@@ -402,6 +402,7 @@ jobs:
           make desktop-reference desktop-index desktop-images POND_SOURCE=build/pond
           python3 -B loader/vulkan.py --create --pond build/pond
           python3 -B tests/x11_image.py --create --pond build/pond
+          python3 -B tests/gtk_image.py --create --pond build/pond
       - uses: actions/upload-artifact@v6
         with:
           name: desktop-index
@@ -409,6 +410,8 @@ jobs:
             build/arch-packages/aurora-alarm.asc
             build/desktop-index.json
             build/desktop-roots/*.json
+            build/desktop-roots/gtk.gschemas
+            build/desktop-roots/gtk.mime
             build/keymap.xkb
           retention-days: 7
   desktop-ui:
@@ -428,7 +431,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py', 'tests/x11_files.json') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py', 'tests/x11_files.json', 'tests/gtk_files.json') }}
       - uses: actions/download-artifact@v7
         with:
           name: desktop-index
@@ -453,7 +456,7 @@ jobs:
           make mac-partition
           test -z "$(find build -name '*.img' -print -quit)"
           test -s build/session-config.s && test -s build/session-config.bin
-          codesign --verify --strict build/media-inspect build/root-winit build/root-qs-egl build/dbus-daemon build/pasteboard
+          codesign --verify --strict build/media-inspect build/root-winit build/root-qs-egl build/dbus-daemon build/pasteboard build/playback
           build/root-winit --check-clipboard-shortcuts
           build/pasteboard --test
       - name: Prepare the shared root and installed Arch executables on Apple silicon
@@ -571,6 +574,23 @@ jobs:
         run: |
           python3 -B tests/x11_image.py --pond build/pond
           make -o build/persistence.s -o arm-inspect -o arm-winit-root -o arm-quickshell-root -o arm-bus arm-x11-check CC=gcc ARM_RUN= POND_SOURCE=build/pond
+      - name: Edit a mounted document through PCManFM and render silent ALSA output
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -B tests/gtk_image.py --pond build/pond
+          export POND_SOURCE=build/pond
+          image=build/desktop-roots/gtk.img
+          set --
+          if [ "$RUNNER_OS" = macOS ]; then
+            target=mac
+          else
+            target=arm
+            set -- CC=gcc ARM_RUN= -o build/persistence.s
+          fi
+          make "$@" -o "$target-inspect" -o "$target-winit-root" -o "$target-quickshell-root" -o "$target-bus" \
+            "$target-file-manager-check" INSTALLED_IMAGE="$image" SELECTED_LIMIT=4 \
+            SELECTED_COMMANDS="--installed-apps pcmanfm l3afpad aplay"
+          make "$@" -o "$target-selected-desktop" "$target-audio-check" INSTALLED_IMAGE="$image"
   desktop:
     env:
       LINXNU_DESKTOP_PACKAGES: aurora
@@ -588,7 +608,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py', 'tests/x11_files.json') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py', 'tests/x11_files.json', 'tests/gtk_files.json') }}
       - uses: actions/download-artifact@v7
         with:
           name: desktop-index

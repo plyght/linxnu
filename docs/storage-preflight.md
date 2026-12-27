@@ -594,6 +594,24 @@ targets take the GTK fixture above with PCManFM, libfm and the text
 association installed. The test renames the document, checks the device
 and inode, opens it in L3afpad, edits it and checks it again after remount.
 
+For audio, prepare `--require aplay` and add `--audio` to `--pond`.
+Playback uses a private socket and the Mac’s current output device. The
+adapter recognizes one signed Arch ARM64 build of alsa-lib 1.2.16.1.
+It supports the default device with blocking, interleaved, signed 16-bit
+little-endian stereo samples at 48 kHz. From the Linux shell, play a
+compatible recording you own with `aplay recording.wav`. The session
+allows four simultaneous players and up to four queued buffers per
+player. It has no microphone path, volume control, resampling service,
+PulseAudio server or PipeWire session.
+
+The audio checks use silence. The Linux reference checks the PCM bytes
+and final drain. The Mac check sends the same data to AVAudioEngine’s
+offline renderer. Neither test can confirm speaker output or latency
+on a physical Mac. The optional `make arm-audio-check` and
+`make mac-audio-check` targets use `INSTALLED_IMAGE` and `POND_SOURCE`
+with the [signed GTK and ALSA fixture](../tests/gtk_image.py). Only
+the test fixture needs the file `/home/linxnu/silence.pcm`.
+
 For a Linux X11 program such as xeyes, pass `--x11-app xeyes` at both
 steps. Repeat the option for additional clients. Setup selects the
 installed Xwayland server, xkbcomp and the requested programs. Before

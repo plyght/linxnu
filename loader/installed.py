@@ -7,6 +7,7 @@ import struct
 import tempfile
 from pathlib import Path
 
+import alsa
 import fm_launch
 import gtk_icons
 from catalog import ELFS
@@ -435,6 +436,8 @@ class DesktopSelection:
             print("Selected GTK icons")
         if fm_launch.prepare(self.bundle.objects, self.bundle.programs):
             print("Selected file manager")
+        if alsa.prepare(self.bundle.objects, self.bundle.programs):
+            print("Selected ALSA playback")
         self.bundle.write(self.files, path)
 
 

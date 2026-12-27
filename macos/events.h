@@ -13,6 +13,7 @@ int desktop_wayland_pair(int *);
 #ifdef LINXNU_DESKTOP_COMMANDS
 void desktop_command_requests(int, int, int);
 int desktop_open_document(const char *);
+int desktop_audio_open(void);
 void desktop_session_duplicate(int, int);
 void desktop_session_close(int);
 void desktop_session_io(int, int, long);

@@ -119,11 +119,12 @@ class DisplayListener:
 
 
 class SessionBus:
-    def __init__(self, control, daemon, identity=None, *, network=False):
+    def __init__(self, control, daemon, identity=None, *, network=False, playback=None):
         self.control = control
         self.daemon = daemon
         self.identity = identity
         self.network = network
+        self.playback = playback
         self.lock = threading.Lock()
         self.displays = {}
         self.display_lock = threading.Lock()
@@ -249,7 +250,7 @@ class SessionBus:
                     anonymous = (peer.family == socket.AF_UNIX and peer.type == kind and
                                  not peer.getsockname() and not peer.getpeername())
                 except OSError as exc:
-                    if service in (16, 32, 64, 256) and exc.errno in (
+                    if service in (16, 32, 64, 128, 256) and exc.errno in (
                             errno.EINVAL, errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
                         return True
                     raise
@@ -257,6 +258,9 @@ class SessionBus:
                     raise ValueError("Expected an anonymous command bus socket")
                 if service == 16:
                     resolve_name(peer, packet[8:])
+                elif service == 128 and desktop is not None:
+                    if self.playback is not None:
+                        self.playback.accept(peer)
                 elif service == 256:
                     target = self.document_target
                     if target is not None and target[0] is desktop:
@@ -358,7 +362,7 @@ class SessionBus:
 
 
 @contextlib.contextmanager
-def session_bus(command, cwd, errors, *, identity=None, network=False):
+def session_bus(command, cwd, errors, *, identity=None, network=False, playback=None):
     owner = []
     config = CONFIG
     if identity is not None:
@@ -378,7 +382,7 @@ def session_bus(command, cwd, errors, *, identity=None, network=False):
             with daemon.stdin:
                 daemon.stdin.write(config)
             address(daemon.stdout)
-            bus = SessionBus(control, daemon, identity, network=network)
+            bus = SessionBus(control, daemon, identity, network=network, playback=playback)
             try:
                 yield bus
             finally:

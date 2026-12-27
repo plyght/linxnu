@@ -506,7 +506,7 @@ def run_desktop(root, args, cwd, report):
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user),
                              extra=args.extra, network=args.network, discover=args.installed_apps,
-                             timing=args.timing, x11=args.x11_app) as state:
+                             timing=args.timing, x11=args.x11_app, audio=args.audio) as state:
         run_window(state)
 
 
@@ -616,6 +616,13 @@ def check_tools(args):
         programs.extend(["dbus-daemon", desktop_runner(args.app_egl, args.selected, True)])
         if args.clipboard:
             programs.append("pasteboard")
+        if args.audio:
+            programs.append("playback")
+            plan = BUILD / "media-selected.log"
+            if (plan.is_symlink() or not plan.is_file() or plan.stat().st_size > 1 << 20 or
+                    b"Selected ALSA playback" not in plan.read_bytes().splitlines()):
+                raise DesktopMismatch("No compatible ALSA playback client was prepared. "
+                                      "Include --require aplay at setup or omit --audio.")
     for name in programs:
         path = BUILD / name
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
@@ -649,6 +656,7 @@ def main():
     parser.add_argument("--timing", action="store_true",
                         help="With --pond, measure frame timing locally and print the results on close")
     parser.add_argument("--clipboard", action="store_true", help="Transfer plain text with Command+Shift+V or C")
+    parser.add_argument("--audio", action="store_true", help="Allow supported Linux programs to play stereo audio")
     parser.add_argument("--network", action="store_true",
                         help="With --pond, allow Linux commands and apps to make outgoing TCP connections "
                              "using the Mac network, including access to local services")
@@ -677,6 +685,8 @@ def main():
     args = parser.parse_args()
     if args.network and not args.pond:
         parser.error("--network requires --pond")
+    if args.audio and not args.pond:
+        parser.error("--audio requires --pond")
     if args.timing and not args.pond:
         parser.error("--timing requires --pond")
     if args.installed_apps and not args.pond and args.setup is None:

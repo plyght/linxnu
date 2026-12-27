@@ -227,7 +227,8 @@ MEDIA_LIBS = build/root.s $(MEDIA_FRAMEWORKS)
 MEDIA_RW_CHECK = $(filter-out %.s %.S,$(MEDIA_ROOT)) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE
 MEDIA_RW = $(MEDIA_ROOT) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
 selected_adapters = $(if $(shell test -f $(1).log && grep -x 'Selected GTK icons' $(1).log),macos/gtk_icons.c) \
-                    $(if $(shell test -f $(1).log && grep -x 'Selected file manager' $(1).log),macos/fm_launch.c)
+                    $(if $(shell test -f $(1).log && grep -x 'Selected file manager' $(1).log),macos/fm_launch.c) \
+                    $(if $(shell test -f $(1).log && grep -x 'Selected ALSA playback' $(1).log),macos/pcm.c)
 MEDIA_COMMANDS = build/media-selected.s $(call selected_adapters,build/media-selected)
 MEDIA_SELECTED = $(SESSION_ROOT) $(MEDIA_SUPPORT) $(MEDIA_COMMANDS)
 MEDIA_SELECTED_RW = $(MEDIA_SELECTED) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
@@ -237,7 +238,13 @@ partition-inputs:
 	python3 -B tools/partition_inputs.py
 build/pasteboard: macos/pasteboard.m | build
 	$(MAC_CC) -fobjc-arc -framework AppKit $< -o $@
-mac-partition: mac-media-inspect build/pasteboard
+build/playback: macos/playback.m macos/channel.h wayland/server.h | build
+	$(MAC_CC) -fobjc-arc -fblocks -framework AVFoundation -framework Foundation $< -o $@
+.PHONY: mac-playback-check
+mac-playback-check: build/playback
+	python3 -ISB -Werror tests/playback.py build/playback
+mac-check: mac-playback-check
+mac-partition: mac-media-inspect build/pasteboard build/playback
 	test -s build/kernel.s && test -s build/persistence.s && test -s build/keymap.xkb
 	python3 -B loader/pond.py --fetch
 	python3 -B loader/desktop_packages.py
@@ -823,6 +830,15 @@ mac-gtk-check mac-file-manager-check: mac-selected-desktop
 	grep -qx 'Selected GTK icons' build/selected-desktop.log
 	$(MAC_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE $(call selected_adapters,build/selected-desktop) build/selected-desktop.s build/persistence.s -o build/gtk-rw
 	python3 -B $(GTK_TEST) "$(INSTALLED_IMAGE)" build/root-winit build/root-qs build/selected-desktop build/gtk-rw build/dbus-daemon
+.PHONY: arm-audio-check mac-audio-check
+arm-audio-check mac-audio-check: SELECTED_COMMANDS = aplay
+arm-audio-check mac-audio-check: SELECTED_LIMIT = 2
+arm-audio-check: arm-selected-desktop
+	grep -qx 'Selected ALSA playback' build/ref-selected-desktop.log
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/pcm_session.py "$(INSTALLED_IMAGE)" $(WINIT_RUN) build/root-winit build/ref-selected-desktop build/dbus-daemon -
+mac-audio-check: mac-selected-desktop build/playback
+	grep -qx 'Selected ALSA playback' build/selected-desktop.log
+	python3 -B tests/pcm_session.py "$(INSTALLED_IMAGE)" build/root-winit build/selected-desktop build/dbus-daemon build/playback
 .PHONY: arm-vulkan-check mac-vulkan-check
 arm-vulkan-check mac-vulkan-check: INSTALLED_IMAGE = build/desktop-roots/vulkan.img
 arm-vulkan-check mac-vulkan-check: SELECTED_COMMANDS = vkcube vulkaninfo weston-simple-egl weston-simple-vulkan wmenu fuzzel grim curl vkgears es2gears_wayland
