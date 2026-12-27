@@ -29,8 +29,10 @@ from volumes import digest as disk_digest, table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import open_partition, received
+from desktop_packages import PROFILE
+from installed import reader
 from media import (MountError, MountRecord, PREPARED, RELEASED, WRITABLE_RELEASED, completed_mount,
-                   read_commands, writable_root, write_commands)
+                   installation, read_commands, writable_root, write_commands)
 from storage import check_target, metadata, partition_id, records
 
 BUILD = Path("build").resolve()
@@ -90,6 +92,10 @@ def offline():
     require("LINXNU_MEDIA_ACCESS" not in client_env(), "Client inherited writable mode")
     options = ("--read-write", "--user", USER)
     for args in (("--inspect", *options), ("--check-desktop", *options), ("--desktop", "--read-write"),
+                 ("--setup", *options), ("--setup", "--user", USER, "--window"), ("--setup",), ("--pond",),
+                 ("--setup", "1", "--user", USER, "--require", "cat"), ("--pond", *options),
+                 ("--setup", "1", "--user", USER, "--foot"), ("--pond", "--user", USER, "--archives", "."),
+                 ("--pond", "--user", "root"), ("--setup", "--user", USER, "--authorize-read"),
                  ("--desktop", "--read-write", "--user", "root"), ("--desktop", "--authorize-read", *options),
                  ("--desktop", *options), ("--prepare-commands", "4", *options), ("--inspect", "--selected"),
                  ("--prepare-commands", "0"), ("--prepare-commands", "257"), ("--prepare-commands", "4", "--selected"),
@@ -426,13 +432,15 @@ def prepare_device():
         with attached(image, sector=4096) as (parent, partition, fd):
             selection = target(uid, source.stat().st_size, 4096, parent, partition)
             shell = read_commands(BUILD / "fixture-inspect", fd, selection, 2, ("cat",))
-            commands = read_commands(BUILD / "fixture-inspect", fd, selection, len(INSTALLED), INSTALLED)
+            command_source = reader([BUILD / "fixture-inspect"], media_handles(fd, selection), RELEASED)
+            profile, _, commands = installation(command_source, len(INSTALLED), INSTALLED)
+            require(profile == PROFILE and commands.files.released, "Wrong automatic profile or reader still open")
         require(shell.names == ("bash", "cat") and not shell.egl, "Wrong plain shell selection")
         require(commands.names == INSTALLED and commands.egl and disk_digest(image) == before,
                 "Incomplete selection or modified partition")
     write_commands(shell, "fixture-shell")
     write_commands(commands, "fixture-selected")
-    print("PASS prepared Bash, cat, Foot, Mg and a graphics app after releasing the Btrfs partition")
+    print(f"PASS detected {profile} and prepared Bash, cat, Foot, Mg and a graphics app from Btrfs")
 
 
 def edit_in_pond(state, original, observer):

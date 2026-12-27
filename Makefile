@@ -13,6 +13,8 @@ linux:
 	bash tools/build-linux.sh "$(LKL)" "$(CROSS_COMPILE)" "$(TARGETFLAGS)"
 build:
 	mkdir -p build
+build/aurora-boot-init: tests/aurora_boot.c | build
+	$(CC) $(A64FLAGS) -static -O2 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes $< -o $@
 vpath %.S lab core
 vpath %.c lab core
 build/%.o: %.c core/host.h core/gate.h | build

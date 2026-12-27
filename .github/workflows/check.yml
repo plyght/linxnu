@@ -56,7 +56,7 @@ jobs:
             build/wayland-index.json
             build/egl-index.json
             build/wayland.sha256
-          retention-days: 1
+          retention-days: 7
   linux-gles:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
@@ -156,12 +156,12 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-system-arm flex bison bc libelf-dev libssl-dev
       - run: make linux
-      - run: make quality terminal
+      - run: make quality terminal build/aurora-boot-init
       - uses: actions/upload-artifact@v6
         with:
           name: darwin-assembly
           path: build/kernel.s
-          retention-days: 1
+          retention-days: 7
   storage:
     runs-on: ubuntu-24.04
     env:
@@ -239,7 +239,7 @@ jobs:
             build/persistence.s
             build/root-index.json
             build/roots/*.json
-          retention-days: 1
+          retention-days: 7
   root:
     needs: [linux-root, programs]
     strategy:
@@ -408,7 +408,7 @@ jobs:
             build/desktop-index.json
             build/desktop-roots/*.json
             build/keymap.xkb
-          retention-days: 1
+          retention-days: 7
   desktop-ui:
     env:
       LINXNU_DESKTOP_PACKAGES: aurora

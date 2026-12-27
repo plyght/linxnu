@@ -30,6 +30,9 @@ def github(path):
         return subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/{path}"],
                                        stderr=subprocess.DEVNULL, timeout=120)
     except (OSError, subprocess.SubprocessError):
+        if path.endswith("/zip"):
+            raise ValueError("Could not download a build input. Check gh access or use --archives DIR "
+                             "with the four original Actions ZIPs.") from None
         raise ValueError("Could not read GitHub Actions. Check gh access to plyght/linxnu and retry.") from None
 
 
@@ -64,17 +67,18 @@ def extract(item, data, folder, profile):
             "GitHub artifact size or digest did not match")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for name in INPUTS[item["name"]]:
-            if name == "desktop-index.json" and profile != "aurora":
+            if name == "desktop-index.json" and profile not in ("aurora", "auto"):
                 continue
             require(archive.namelist().count(name) == 1, "Missing or duplicate build input")
             info = archive.getinfo(name)
             require(0 < info.file_size <= (32 << 20 if name.endswith(".s") else 1 << 20), "Invalid build input size")
-            with (folder / name).open("xb") as out:
+            target = "aurora-index.json" if profile == "auto" and name == "desktop-index.json" else name
+            with (folder / target).open("xb") as out:
                 out.write(archive.read(info))
 
 
 def prepare(revision, build, profile, archives=None):
-    require(profile in ("arch", "aurora", "aurora-262"), "Unknown desktop package build")
+    require(profile in ("arch", "aurora", "aurora-262", "auto"), "Unknown desktop package build")
     require(not build.is_symlink(), "Use a local build directory")
     run, items = artifacts(revision)
     build.mkdir(mode=0o700, exist_ok=True)
@@ -104,11 +108,13 @@ def prepare(revision, build, profile, archives=None):
 def main():
     parser = argparse.ArgumentParser(description="Get the Linux build inputs for the checked-out main commit")
     parser.add_argument("--archives", type=Path, help="Read original Actions ZIPs by artifact name and verify online")
+    parser.add_argument("--for-setup", action="store_true", help="Keep the Aurora index separate until inspection")
     args = parser.parse_args()
     try:
         revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=PROJECT,
                                            text=True, timeout=10).strip()
-        prepare(revision, PROJECT / "build", os.environ.get("LINXNU_DESKTOP_PACKAGES", "arch"), args.archives)
+        profile = "auto" if args.for_setup else os.environ.get("LINXNU_DESKTOP_PACKAGES", "arch")
+        prepare(revision, PROJECT / "build", profile, args.archives)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1

@@ -127,22 +127,22 @@ def matching_profile(source):
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
-def base_libraries(source):
+def base_libraries(source, *, inputs=BASE_INPUTS):
     result = {}
-    for path, (member, size, digest) in BASE_INPUTS.items():
+    for path, (member, size, digest) in inputs.items():
         data = source.read(path.with_name(member))
         require(data and len(data) == size and source.read(path) == data, "unexpected Aurora library " + member)
         result[member] = checked(data, digest, member)
     return result
 
 
-def cache_libraries(libraries):
+def cache_libraries(libraries, *, inputs=BASE_INPUTS):
     require(not any(p.is_symlink() for p in (BASE_CACHE, *BASE_CACHE.parents)), "redirected library cache")
     BASE_CACHE.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=BASE_CACHE.parent) as work:
         folder = Path(work, "libraries")
         folder.mkdir(mode=0o700)
-        for member, size, digest in BASE_INPUTS.values():
+        for member, size, digest in inputs.values():
             if os.path.lexists(BASE_CACHE / member):
                 regular(BASE_CACHE / member, size, digest)
                 continue

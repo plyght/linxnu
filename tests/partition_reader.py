@@ -136,6 +136,14 @@ def check_library_cache():
 def offline():
     check_handoff()
     check_library_cache()
+    for report in ({"bash": True}, {"bash": True, "cat": False}):
+        try:
+            report_lines(report, required=("cat",))
+        except DesktopMismatch as error:
+            require("cat" in str(error), "Missing required command in final setup report")
+        else:
+            raise AssertionError("Setup accepted a missing or changed required program")
+    report_lines({"bash": True, "cat": True, "foot": False}, required=("cat",))
     for sector in (512, 4096):
         uid = uuid4()
         valid = (uid, "disk0", "disk0s4", 2 << 40, sector, 2 << 20, 512 << 30, "ARM64 root")
@@ -166,12 +174,13 @@ def offline():
         result = subprocess.run([*command, mode], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         require(result.returncode == 2 and b"--metal-buffers with --desktop" in result.stderr,
                 "Metal option accepted outside a desktop launch")
-    result = subprocess.run([*command, "--desktop", "--pond-sidebar"], env=dict(client_env(), LINXNU_METAL_SHM="cpu"),
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     status, reason = ((1, b"Metal buffers require macOS") if unprivileged() else
                       (2, b"Metal preflight requires an unprivileged process"))
-    require(result.returncode == status and not result.stdout and reason in result.stderr,
-            "Unavailable Metal transfers did not stop launch before partition input")
+    for options in (("--metal-buffers", "--desktop", "--pond-sidebar"), ("--pond", "--user", "linxnu")):
+        result = subprocess.run([*command[:-1], *options], env=dict(client_env(), LINXNU_METAL_SHM="cpu"),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        require(result.returncode == status and not result.stdout and reason in result.stderr,
+                "Unavailable Metal transfers did not stop launch before partition input")
     print("PASS Metal preflight stops before partition input when transfers are unavailable")
 
 

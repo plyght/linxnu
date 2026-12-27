@@ -136,8 +136,44 @@ matching build to check the remaining required files before launching.
 
 For a partition-only build on Apple silicon, start in a fresh checkout
 with Xcode command line tools, Python 3 with XZ support, GnuPG and the
-GitHub CLI. Use an ordinary Mac account. The following steps never create
-a Linux filesystem image. Only the inspection command opens a partition.
+authenticated GitHub CLI. Use an ordinary Mac account in a foreground
+terminal. Replace `NAME` with your existing Linux username. Use only a
+trusted, cleanly shut down installation with a verified backup.
+
+```sh
+python3 -B loader/media.py --setup --user NAME --authorize-read
+python3 -B loader/media.py --pond --user NAME --authorize-read
+```
+
+The first command prepares and verifies the desktop. The second opens it
+fullscreen with Metal. Each command asks once for the Linux GPT partition
+UUID. Keep that value local. Neither command requests write access or
+creates a Linux disk image. For a terminal in a separate Foot window,
+add `--foot` to both commands. Add `--window` to the launch for a window
+that can be resized.
+
+Setup gets the verified build inputs and builds a reader before asking
+for the partition. It checks the available commands and six libraries to
+select the profile. On Aurora 262 it also checks the installed libsystemd
+and libudev files against their pinned hashes and links. After releasing
+the partition it caches those libraries and the prepared command code on
+the Mac, compiles the desktop and checks Metal. It then reopens the same
+partition read-only to verify the installed files and the user's home.
+macOS may request authorization for both reads. Setup stops on a mismatch
+in any required program. It never installs packages on Linux.
+
+Use `--setup 40` to request up to 40 commands instead of the default 24.
+Repeat `--require NAME` to require particular commands. Setup retrieves
+the signed Arch support package before inspection for explicitly requested
+Python commands. An uncached optional Python entry can be skipped. If
+the GitHub download is unavailable, add `--archives DIR` to setup with
+`darwin-assembly.zip`, `root-data.zip`, `program-data.zip` and
+`desktop-index.zip` from the same successful run. It still verifies the
+revision, lengths and digests online. Run setup again after package
+changes. A different desktop index needs a fresh checkout.
+
+To build and inspect in separate steps, use the commands below. Only
+the inspection command in this block opens a partition.
 
 ```sh
 export LINXNU_DESKTOP_PACKAGES=aurora
@@ -150,7 +186,7 @@ python3 -B loader/media.py --inspect --authorize-read
 from one successful [main workflow](https://github.com/plyght/linxnu/actions/workflows/check.yml)
 matching the checkout's commit. It checks each ZIP against GitHub's digest
 and refuses to overwrite different files. These artifacts expire after
-one day. The command needs authenticated `gh` access. For downloaded
+seven days. The command needs authenticated `gh` access. For downloaded
 Actions ZIPs, `python3 -B tools/partition_inputs.py --archives DIR` checks
 the same metadata online and reads the archives by their original names.
 The Linux build remains available without GitHub artifacts.
@@ -248,6 +284,27 @@ Bash still open unmounted the filesystem. A new read-only mount and
 `btrfs restore` both found the edited document and the Pond clock
 setting. The filesystem and data checksums passed.
 
+The [independent boot check](../tests/aurora_boot.py) used that same
+unlinked filesystem as the only block device on an ARM64 QEMU test
+machine with 4 KiB logical sectors. It verified the installed Aurora
+7.3.0-1-100-ARCH kernel and four modules by SHA-256. The [test init](../tests/aurora_boot.c)
+mounted the existing Btrfs subvolumes under the 16 KiB kernel and ran the
+installed Bash as the test user. It read both lines, the original home
+document and the Pond clock. Bash appended a third line and created
+`boot-note.txt`. After a clean unmount, Linxnu read both changes and
+appended a fourth line. A separate Aurora boot read the result, checked
+ownership and permissions, and left the full filesystem digest unchanged.
+This exercises filesystem compatibility across kernels. The test init
+starts Bash directly. It does not start systemd or macOS.
+
+On Linux, build the test init with `make build/aurora-boot-init` and
+use `python3 -B tests/aurora_boot.py --fd N` with an inherited read-only
+descriptor from the disposable installer test. It accepts only the
+private, unlinked test memfd and expects the four-line result. For the
+first boot, `--write-fixture` requires the disposable read/write descriptor,
+the initial two lines and no existing boot note. The test has no path
+argument for a disk or image.
+
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262` from an existing
 installation, prepare `build/root.s` on macOS, run `make mac-media-inspect`,
 then run `python3 -B loader/media.py --aurora-libs --authorize-read` from
@@ -318,14 +375,14 @@ part of the host user session. Only use software and files you trust.
 
 The selected command set can contain just Bash and ordinary utilities.
 The compositor and sidebar still use Metal. Include `--require weston-simple-egl`
-only to require that particular graphics demo. For a read-only launch run
-`python3 -B loader/media.py --desktop --selected --pond-sidebar --metal-buffers --user NAME --authorize-read`.
+only to require that particular graphics demo. The `--pond` shortcut selects
+`--desktop --selected --pond-sidebar --metal-buffers`.
 
 The two graphical clients see a private, read-only copy of the project's
 Niri, Quickshell and font settings in Linux RAM. Bash still sees the installed
 configuration. The session uses temporary runtime directories and reads
 application files directly from the selected filesystem. There is no
-write-back or partition import. The [configuration test](../tests/session_config.py)
+second filesystem to import or merge. The [configuration test](../tests/session_config.py)
 uses `make arm-config-variants POND_SOURCE=build/pond` on a Linux development
 host with the cached packages, e2fsprogs and btrfs-progs 6.14. It checks a
 root missing the project settings and another with different installed settings.
@@ -341,7 +398,7 @@ Do not run other disk tools or mount the filesystem elsewhere during use.
 
 The partition-only build above already includes the writable service.
 On a disposable installation after the read-only checks, use
-`python3 -B loader/media.py --desktop --selected --pond-sidebar --metal-buffers --user NAME --read-write`.
+`python3 -B loader/media.py --pond --user NAME --read-write`.
 
 For the standard command set, build the writable library with `make linux-persistence` followed by
 `make build/persistence.s` on Linux. Place that assembly alongside

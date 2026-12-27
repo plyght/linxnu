@@ -4,11 +4,13 @@ import struct
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
+import compose
 from compose import PYCONFIG, PYDOC, python_files, utilities
 from elf import ELFS, PYTHON_EXTENSIONS, ROOT, load, require
-from installed import Files, MAX_REQUESTS, ReaderError
+from installed import Files, MAX_REQUESTS, MissingPythonPackage, ReaderError
 
 
 class Inventory:
@@ -43,10 +45,35 @@ def rejected(action, message, kind=ValueError):
     raise AssertionError(f"Expected rejection {message}")
 
 
+def uncached_python(entries):
+    programs = {"python3.14", PYCONFIG.name, PYDOC.name}
+    selection = {name: data for name, data in entries.items() if not name.startswith("/usr/bin/") or
+                 name[9:] in programs | {"bash", "dirname"}}
+    selection["/usr/bin/z-last"] = entries["/usr/bin/cat"]
+    extensions = {"/" + str(path) for path in PYTHON_EXTENSIONS}
+    plain = {name: data for name, data in selection.items() if name not in extensions}
+    with tempfile.TemporaryDirectory() as folder, patch.object(compose, "CACHE", Path(folder)):
+        for name in sorted(programs):
+            rejected(lambda: Files(Inventory(selection)).select(2, (name,), desktop=True),
+                     "make arch-packages", MissingPythonPackage)
+        for source in (selection, plain):
+            files = Files(Inventory(source))
+            bundle, excluded = files.select(4, desktop=True)
+            require(set(excluded) == programs and all("make arch-packages" in reason for reason in excluded.values())
+                    and [bundle.objects[row[4]].elf.name for row in bundle.programs] == ["bash", "dirname", "z-last"]
+                    and not bundle.modules and not files.scripts,
+                    "Missing Python support prevented selection of compatible programs")
+        require(not any(Path(folder).iterdir()), "Selection changed the local package cache")
+        (Path(folder) / Path(compose.PYTHON).name).write_bytes(b"invalid")
+        rejected(lambda: Files(Inventory(selection)).select(2, ("python3.14",), desktop=True),
+                 "SHA-256 mismatch for " + compose.PYTHON)
+
+
 def python_commands(source, commands):
     scripts = python_files(True, extensions=True)
     entries = {**source, "/usr/bin/dirname": commands["usr/bin/dirname"],
                **{"/" + str(path): scripts[path][1] for path in (PYCONFIG, PYDOC, *PYTHON_EXTENSIONS)}}
+    uncached_python(entries)
     request = (PYDOC.name, PYCONFIG.name, "python3.14", "dirname")
     files = Files(Inventory(entries))
     bundle, excluded = files.select(5, request, linux=True, desktop=True)

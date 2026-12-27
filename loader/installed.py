@@ -22,6 +22,18 @@ class ReaderError(ValueError):
     pass
 
 
+class MissingPythonPackage(ValueError):
+    pass
+
+
+def cached_python(*, scripts=False, extensions=False):
+    try:
+        return python_files(scripts, extensions=extensions)
+    except FileNotFoundError as error:
+        raise MissingPythonPackage("Python support needs the signed Arch package in the local cache. "
+                                   "Run make arch-packages before retrying.") from error
+
+
 def receive(sock, size):
     data = bytearray(size)
     view = memoryview(data)
@@ -113,7 +125,7 @@ class Files:
                     require(len(self.paths) < MAX_IMAGES, "too many installed objects")
                     if path in PYTHON_EXTENSIONS:
                         if not self.extension_files:
-                            self.extension_files = python_files(extensions=True)
+                            self.extension_files = cached_python(extensions=True)
                         require(data == self.extension_files[path][1],
                                 "Python extension differs from signed release " + path.name)
                     try:
@@ -162,7 +174,7 @@ class Files:
             if path in (PYDOC, PYCONFIG) or header == b"/usr/bin/python3.14":
                 require(path in (PYDOC, PYCONFIG) and name in self.inventory(), "unapproved Python command")
                 if not self.python:
-                    self.python = python_files(True)
+                    self.python = cached_python(scripts=True)
                 require(data == self.python[path][1], "installed Python command differs from signed release")
                 if path == PYDOC:
                     require("python3.14" in names and "python3.14" in self.inventory(), "include python3.14 with pydoc3.14")
@@ -197,7 +209,7 @@ class Files:
         self.scripts = scripts
         return graphs
 
-    def select(self, limit, required=(), linux=False, *, desktop=False):
+    def select(self, limit, required=(), linux=False, *, desktop=False, profile=None):
         require(1 <= limit <= MAX_IMAGES, "invalid command limit")
         require(not self.images, "selection needs a fresh image reader")
         require(len(set(required)) == len(required), "duplicate required command")
@@ -207,7 +219,7 @@ class Files:
         for name in names:
             require(name in available, "required command missing from inventory " + name)
         graphs = self.programs(names)
-        bundle = Bundle(linux, adjacent=True, desktop=desktop)
+        bundle = Bundle(linux, adjacent=True, desktop=desktop, profile=profile)
 
         def include(graph):
             require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
@@ -248,8 +260,8 @@ class Files:
                 excluded[name] = str(error)
         return bundle, excluded
 
-    def select_desktop(self, limit, required=(), *, linux=False):
-        return DesktopSelection(self, *self.select(limit, required, linux, desktop=True))
+    def select_desktop(self, limit, required=(), *, linux=False, profile=None):
+        return DesktopSelection(self, *self.select(limit, required, linux, desktop=True, profile=profile))
 
     def report(self, count, excluded=None):
         if excluded is not None:
@@ -315,7 +327,7 @@ class DesktopSelection:
 
 
 class Bundle:
-    def __init__(self, linux, *, adjacent=False, desktop=False):
+    def __init__(self, linux, *, adjacent=False, desktop=False, profile=None):
         self.linux = linux
         self.adjacent = adjacent
         self.objects = []
@@ -326,7 +338,7 @@ class Bundle:
         self.desktop = None
         if desktop:
             from desktop import CommandImages
-            self.desktop = CommandImages()
+            self.desktop = CommandImages(profile)
 
     def add(self, graph, files):
         ids = self.ids.copy()
@@ -344,7 +356,7 @@ class Bundle:
         record = program_record(graph, ids)
         modules = self.modules
         if graph[0].name == "python3.14" and (self.desktop or record[-1] < record[0]):
-            modules = python_sources(len(self.programs), graph, files.extension_files)
+            modules = python_sources(len(self.programs), graph, files.extension_files or cached_python())
         require(len(files.measured_modules(modules)) + len(files.scripts) +
                 len(client_resources(self.programs + [record], self.objects + pending)) <= MAX_IMAGES,
                 "too many extra source files")

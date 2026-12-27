@@ -10,9 +10,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from desktop_packages import BASE_CACHE, BASE_INPUTS, base_libraries, cache_libraries, matching_profile, regular
+from desktop_packages import BASE_CACHE, BASE_INPUTS, BASE_LIBS, base_libraries, cache_libraries, matching_profile, regular
 from elf import MAX_IMAGES, NAME, require
-from installed import reader
+from installed import MissingPythonPackage, reader
 from access import interactive, open_partition, unprivileged
 from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
@@ -112,11 +112,11 @@ def inspect(uid, *, authorize=False):
         return inspection_report(files)
 
 
-def library_target():
+def library_target(*, inputs=BASE_INPUTS):
     if (BASE_CACHE.parent.is_symlink() or BASE_CACHE.is_symlink() or
             (BASE_CACHE.exists() and not BASE_CACHE.is_dir())):
         raise DesktopMismatch("Expected a local build/aurora-262 directory.")
-    for member, size, digest in BASE_INPUTS.values():
+    for member, size, digest in inputs.values():
         path = BASE_CACHE / member
         if os.path.lexists(path):
             try:
@@ -151,19 +151,96 @@ def write_commands(commands, stem="media-selected"):
             "Run make mac-media-selected, then use --check-desktop --selected before launch."]
 
 
+def select_commands(files, limit, required, *, profile=None, linux=False):
+    try:
+        return files.select_desktop(limit, required, profile=profile, linux=linux)
+    except MissingPythonPackage as error:
+        raise DesktopMismatch(str(error)) from error
+    except ValueError as error:
+        raise DesktopMismatch("Could not prepare the requested Linux commands. "
+                              "Check the program names and dependencies.") from error
+
+
 def read_commands(binary, fd, selection, limit, required):
     with reader([binary], media_handles(fd, selection), RELEASED) as files:
-        try:
-            return files.select_desktop(limit, required)
-        except ValueError as error:
-            raise DesktopMismatch("Could not prepare the requested Linux commands. "
-                                  "Check the program names and dependencies.") from error
+        return select_commands(files, limit, required)
 
 
 def prepare_commands(uid, args):
     with selected(uid, authorize=args.authorize_read) as (fd, selection):
         commands = read_commands(BUILD / "media-inspect", fd, selection, args.prepare_commands, args.require)
     return write_commands(commands)
+
+
+def build_tools(profile, *targets):
+    env = dict(os.environ, LINXNU_DESKTOP_PACKAGES=profile)
+    try:
+        subprocess.run(["/usr/bin/make", "-s", "-j1", *targets], check=True, stdin=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise DesktopMismatch("Could not build " + ", ".join(targets) + ". Check the build output.") from error
+
+
+def setup_reader(args):
+    if sys.platform != "darwin" or not unprivileged() or os.uname().machine != "arm64":
+        raise DesktopMismatch("Setup requires a regular user in a native Apple silicon terminal.")
+    print("Verifying the build inputs and compiling the read-only partition reader.", flush=True)
+    command = [sys.executable, "-B", "tools/partition_inputs.py", "--for-setup"]
+    if args.archives is not None:
+        command.extend(["--archives", args.archives])
+    try:
+        subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise DesktopMismatch("Could not verify the build inputs for this commit. No partition was opened.") from error
+    if any(name in args.require for name in ("python3.14", "python3.14-config", "pydoc3.14")):
+        build_tools("arch", "arch-packages")
+    build_tools("arch", "mac-media-inspect")
+
+
+def installation(source, limit, required, *, linux=False):
+    from desktop import AURORA_INDEX, INDEXES, INDEX_PATH
+
+    with source as files:
+        inventory = files.inventory()
+        missing = [name for name in ("bash", "niri", "quickshell") if name not in inventory]
+        if missing:
+            raise DesktopMismatch("Missing eligible desktop programs: " + ", ".join(missing) + ".")
+        profile = matching_profile(files)
+        if not profile:
+            raise DesktopMismatch("No desktop build matches all six installed libraries. Leave Linux unchanged.")
+        index = INDEX_PATH
+        if profile == "aurora" and not os.path.lexists(index):
+            index = AURORA_INDEX
+        if os.path.lexists(index) and (index.is_symlink() or not index.is_file() or
+                                      hashlib.sha256(index.read_bytes()).hexdigest() != INDEXES[profile]):
+            raise DesktopMismatch("The build directory has a different desktop index. Use a fresh checkout.")
+        libraries = None
+        if profile == "aurora-262":
+            library_target(inputs=BASE_LIBS)
+            try:
+                libraries = base_libraries(files, inputs=BASE_LIBS)
+            except ValueError as error:
+                raise DesktopMismatch("The installed systemd libraries do not match the Aurora 262 build.") from error
+        commands = select_commands(files, limit, required, profile=profile, linux=linux)
+    require(files.released, "Incomplete partition release")
+    return profile, libraries, commands
+
+
+def setup_desktop(uid, args):
+    from desktop import AURORA_INDEX, INDEX_PATH
+
+    profile, libraries, commands = installation(inspection(uid, authorize=args.authorize_read),
+                                                args.setup, args.require)
+    print(f"Matched {profile}. Released the partition before building {len(commands.names)} commands.", flush=True)
+    if libraries is not None:
+        cache_libraries(libraries, inputs=BASE_LIBS)
+    if profile == "aurora" and not os.path.lexists(INDEX_PATH):
+        os.link(AURORA_INDEX, INDEX_PATH, follow_symlinks=False)
+    write_commands(commands)
+    build_tools(profile, "mac-partition", "mac-media-selected")
+    print("Checking Metal and verifying the Linux desktop and account read-only.", flush=True)
+    with metal_buffers(True, selected=True, partition=True):
+        check_tools(args)
+        return desktop(uid, args)
 
 
 class DesktopMismatch(ValueError):
@@ -412,10 +489,13 @@ def desktop(uid, args):
         require(log.count(RELEASED) == 1 and log.count(b" unmounted, ") == 1, "Missing read-only release")
     if args.desktop:
         return ["Read-only session closed."]
-    return report_lines(report, account=args.user is not None)
+    return report_lines(report, account=args.user is not None, required=args.require)
 
 
-def report_lines(report, *, account=False):
+def report_lines(report, *, account=False, required=()):
+    missing = [name for name in required if not report.get(name)]
+    if missing:
+        raise DesktopMismatch("Required commands did not pass the final check: " + ", ".join(missing) + ".")
     unmatched = sorted(name for name, matched in report.items() if not matched)
     lines = ["Bash, Niri and Quickshell matched this build. No installed programs were started.",
              f"Matched {len(report) - len(unmatched)} of {len(report)} prepared commands and their required files."]
@@ -446,6 +526,10 @@ def main():
                       help="Verify the three pinned Aurora 262 libraries read-only and cache them after release")
     mode.add_argument("--prepare-commands", type=int, metavar="COUNT",
                       help="Prepare up to COUNT commands from the unmounted, read-only partition")
+    mode.add_argument("--setup", type=int, metavar="COUNT", nargs="?", const=24,
+                      help="Build Pond for this installation and check it read-only. Default 24 commands.")
+    mode.add_argument("--pond", action="store_true", help="Open the prepared Pond desktop with Metal")
+    parser.add_argument("--archives", type=Path, metavar="DIR", help="Use local Actions ZIPs for --setup and verify online")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
     mode.add_argument("--desktop", action="store_true", help="Start a matching trusted desktop, read-only by default")
     access = parser.add_mutually_exclusive_group()
@@ -459,21 +543,34 @@ def main():
     commands.add_argument("--app-egl", action="store_true")
     commands.add_argument("--selected", action="store_true", help="Use the commands built by mac-media-selected")
     parser.add_argument("--require", metavar="NAME", action="append", default=[],
-                        help="Include this program in --prepare-commands. Repeat for more programs.")
+                        help="Require this program for --prepare-commands or --setup. Repeat for more programs.")
     parser.add_argument("--qt-egl", action="store_true")
     parser.add_argument("--metal-buffers", action="store_true",
                         help="Require Metal transfers for Quickshell and installed GLES apps before opening the partition")
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     parser.add_argument("--user", help="Check or use the specified regular Linux account and home")
     args = parser.parse_args()
-    if args.prepare_commands is not None:
-        if not 1 <= args.prepare_commands <= MAX_IMAGES:
-            parser.error(f"--prepare-commands accepts 1 to {MAX_IMAGES}")
+    if args.archives is not None and args.setup is None:
+        parser.error("--archives requires --setup")
+    if args.pond or args.setup is not None:
+        if not args.user or args.app_egl:
+            parser.error("--setup and --pond require --user NAME and choose the installed command set automatically")
+        args.desktop = args.pond
+        args.selected = args.pond_sidebar = True
+        args.metal_buffers = args.pond
+        if args.setup is not None and args.foot and "foot" not in args.require:
+            args.require.append("foot")
+    if args.setup is not None and (args.window or args.read_write):
+        parser.error("--setup is read-only and does not open a window")
+    limit = args.setup if args.setup is not None else args.prepare_commands
+    if limit is not None:
+        if not 1 <= limit <= MAX_IMAGES:
+            parser.error(f"Use a command count from 1 to {MAX_IMAGES}")
         if (len(args.require) != len(set(args.require)) or any(not NAME.fullmatch(n) for n in args.require) or
-                len(set(args.require) | {"bash"}) > args.prepare_commands):
+                len(set(args.require) | {"bash"}) > limit):
             parser.error("Use unique program basenames and leave room for Bash.")
     elif args.require:
-        parser.error("--require needs --prepare-commands")
+        parser.error("--require needs --prepare-commands or --setup")
     if (not args.desktop and (args.window or args.app_egl or args.metal_buffers)) or (
             (args.inspect or args.aurora_libs or args.prepare_commands) and (
                 args.selected or args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
@@ -491,17 +588,28 @@ def main():
         if (args.authorize_read or args.read_write) and not interactive():
             parser.error("Partition authorization requires a foreground macOS terminal and a regular user account.")
         with metal_buffers(args.metal_buffers, selected=args.selected, partition=True):
-            check_tools(args)
-            if (args.prepare_commands or args.aurora_libs) and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
+            if (limit or args.aurora_libs) and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
                 raise DesktopMismatch("Run preparation from the project directory with a local build folder.")
+            if args.setup:
+                os.umask(0o077)
+                setup_reader(args)
+            else:
+                check_tools(args)
             if args.read_write:
                 print("Experimental read/write mount. macOS may ask for access. Use only a backed-up partition "
                       "after a full Linux shutdown, with no hibernation or other disk tools running. "
                       "Enter the Linux PARTUUID to continue or press Ctrl+C to stop.", file=sys.stderr)
+            elif args.authorize_read and args.setup:
+                print("Enter the Linux PARTUUID once. macOS may ask for read-only access before and after the build.",
+                      file=sys.stderr)
             elif args.authorize_read:
                 print("Enter the Linux partition UUID. macOS may request approval for read-only access.", file=sys.stderr)
+            elif args.setup or args.pond:
+                print("Enter the Linux PARTUUID for read-only access.", file=sys.stderr)
             uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
-            if args.aurora_libs:
+            if args.setup:
+                result = setup_desktop(uid, args)
+            elif args.aurora_libs:
                 result = prepare_libraries(inspection(uid, authorize=args.authorize_read))
             elif args.prepare_commands:
                 result = prepare_commands(uid, args)

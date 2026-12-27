@@ -7,18 +7,20 @@ from pathlib import Path
 
 import plan
 import unwind
-from desktop_packages import ELFS, IMAGE_COUNTS, PROFILE, PROGRAMS, ROOT
+from desktop_packages import ELFS, IMAGE_COUNTS, PROFILE, PROGRAMS, ROOT, desktop_packages
 from elf import closure, load, require
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "threads"))
 from emit import ThreadImage
 
-INDEX = {
+INDEXES = {
     "arch": "2ec1958643def34ea1871e8eaf026ff6f4d2db903a575aed2cbfd2f5022b77db",
     "aurora": "aa224ba1fb5963ac9676a0f6c560ab1912d476177959092a95203adb5342a121",
     "aurora-262": "a4903f87088680919c8746c6e022a6f48011226a936052f6558f606c92e956a2",
-}[PROFILE]
+}
+INDEX = INDEXES[PROFILE]
 INDEX_PATH = Path("build/desktop-index.json")
+AURORA_INDEX = Path("build/aurora-index.json")
 
 
 def graph(program):
@@ -83,11 +85,18 @@ class DesktopImage(ThreadImage):
 
 
 class CommandImages:
-    def __init__(self):
+    def __init__(self, profile=None):
+        selected = PROFILE if profile is None else profile
+        require(selected in INDEXES, "Unknown command profile")
+        files = ELFS
+        if selected != PROFILE:
+            files = {p: digest for p, (_, digest) in desktop_packages(selected)[1].items()}
+        index_path = AURORA_INDEX if profile == "aurora" and not INDEX_PATH.exists() else INDEX_PATH
         self.verified = {}
-        for catalog, path, digest in ((plan.ELFS, plan.INDEX_PATH, plan.INDEX), (ELFS, INDEX_PATH, INDEX)):
+        for catalog, path, digest in ((plan.ELFS, plan.INDEX_PATH, plan.INDEX), (files, index_path, INDEXES[selected])):
             if not path.is_file():
                 continue
+            require(not path.is_symlink(), "Redirected command operand index")
             encoded = path.read_bytes()
             plan.distro.digest(encoded, digest, "command operand index")
             index = json.loads(encoded)
