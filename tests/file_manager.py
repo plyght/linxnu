@@ -33,11 +33,31 @@ def inode(peer, path):
 def label(frames):
     count = os.fstat(frames.fileno()).st_size // SIZE
     if not count:
-        return False
+        return None
     offset = (count - 1) * SIZE + 16 + 178 * WIDTH * 4
-    rows = os.pread(frames.fileno(), WIDTH * 18 * 4, offset)
-    text = b"".join(rows[(y * WIDTH + 179) * 4:(y * WIDTH + 266) * 4] for y in range(18))
-    return text.count(b"\xff" * 4) > 940 and text.count(b"\0\0\0\xff") > 16
+    rows = os.pread(frames.fileno(), WIDTH * 16 * 4, offset)
+    text = b"".join(rows[(y * WIDTH + 180) * 4:(y * WIDTH + 260) * 4] for y in range(16))
+    red = text[2::4]
+    selected = sum(b - r > 100 for b, r in zip(text[0::4], red)) > 620
+    if not selected and sum(r > 240 for r in red) <= 720:
+        return None
+    ink = bytes(r > 154 if selected else r < 128 for r in red)
+    if 100 <= sum(ink) <= 430:
+        return ink, selected
+    return None
+
+
+def wait_label(app, frames, previous=None, selected=False):
+    deadline = time.monotonic() + 30
+    while running(app) and time.monotonic() < deadline:
+        state = label(frames)
+        if state is not None:
+            ink, active = state
+            changed = previous is None or sum(a != b for a, b in zip(ink, previous)) > 100
+            if changed and (active or not selected):
+                return ink
+        time.sleep(0.04)
+    raise AssertionError("PCManFM did not display the expected file name and selection")
 
 
 def enter_target(session):
@@ -107,13 +127,15 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
 
     def focused(title, count, client="pcmanfm"):
         deadline = time.monotonic() + 60
+        windows = []
         while running(app) and time.monotonic() < deadline:
             windows = session.request("Windows")["Windows"]
             if len(windows) == count:
                 for window in windows:
                     if window["app_id"] == client and window["is_focused"] and window["title"] == title:
                         return window["id"]
-        raise AssertionError(f"File manager did not focus {title!r}")
+        visible = [(w["app_id"], w["title"], w["is_focused"]) for w in windows]
+        raise AssertionError(f"File manager did not focus {title!r} among {visible!r}")
 
     with app.stack, fork_connection(root.shell) as peer, menu(
             names, bash, root, cwd, errors, bus, session, writable=True, extra=extra, x11=x11) as panel:
@@ -121,9 +143,7 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         require(document(peer) == INITIAL and document(peer, REVISED) is None, "Unexpected home contents")
         original = inode(peer, b"notes.txt")
         browser = focused("linxnu", 1)
-        deadline = time.monotonic() + 20
-        while not label(frames):
-            require(time.monotonic() < deadline and running(app), "File manager did not list notes.txt")
+        initial = wait_label(app, frames)
         drag_file(root, session, peer)
         send_input(session.seat, ((3, 218, 152), (1, 272, 1), (1, 272, 0), (1, 60, 1), (1, 60, 0)))
         focused("Rename File", 2)
@@ -135,7 +155,10 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         require(document(peer) is None and inode(peer, REVISED) == original, "Rename changed file identity")
         require(focused("linxnu", 1) == browser, "Original file manager window closed")
         print("PASS second Linux process saw the same inode under the new name in the open desktop", flush=True)
-        send_input(session.seat, ((3, 218, 152), (1, 272, 1), (1, 272, 0), (1, 28, 1), (1, 28, 0)))
+        wait_label(app, frames, initial)
+        send_input(session.seat, ((3, 218, 152), (1, 272, 1), (1, 272, 0)))
+        wait_label(app, frames, initial, selected=True)
+        send_input(session.seat, ((1, 28, 1), (1, 28, 0)))
         editor = focused("revised.txt", 2, "l3afpad")
         control(session.seat, "a")
         type_line(session.seat, "edited in linux", interval=0.035)
