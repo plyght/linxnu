@@ -489,6 +489,15 @@ Its Bash 5.3.20 and cat ran against the mounted root. The whole filesystem
 digest stayed unchanged. The offline data check passed and the kernel
 and four modules matched the 7.4.0-aurora22 pins.
 
+On an Apple silicon runner with `build/root.s` from the `root-data` artifact,
+`make mac-aurora-read` downloads the four parts of this installer and checks
+their SHA-256 hashes, the complete archive and the extracted root. It wraps
+the temporary image in a GPT with 4096-byte sectors and attaches it read-only.
+The check compares installed inputs, builds Bash and cat from that filesystem,
+executes them through a second read-only claim and compares every byte of the
+GPT disk after detach. It accepts no device arguments. Only pushes marked
+`[aurora]` run this job because each download costs 3.4 GB of bandwidth.
+
 A disposable installation from that build kept the original files and
 added missing desktop packages and a test account. Its minimal settings
 cache lacked the desktop schemas. Nautilus exited at startup until the

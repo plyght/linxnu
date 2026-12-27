@@ -240,6 +240,21 @@ jobs:
             build/root-index.json
             build/roots/*.json
           retention-days: 7
+  aurora-read:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[aurora]')
+    needs: linux-root
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: root-data
+          path: build
+      - name: Read the signed Aurora installer on a disposable 4 KiB GPT partition
+        run: make mac-aurora-read
   root:
     needs: [linux-root, programs]
     strategy:

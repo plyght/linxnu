@@ -276,6 +276,13 @@ mac-partition: mac-media-inspect build/pasteboard build/playback
 	LINXNU_METAL_UPLOAD=required build/root-qs-egl --check-metal-buffers
 mac-media-fixture-inspect:
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
+.PHONY: mac-aurora-read mac-aurora-commands
+mac-aurora-read: mac-media-fixture-inspect
+	python3 -B tests/aurora_partition.py
+mac-aurora-commands:
+	test -n "$(AURORA_WORK)" && test -s "$(AURORA_WORK)/commands.s"
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT $(MEDIA_SUPPORT) -DLINXNU_MEDIA_FIXTURE $(AURORA_WORK)/commands.s $(MEDIA_LIBS) -o $(AURORA_WORK)/service
+	$(MAC_CC) $(BUNDLE_SH) -DLINXNU_NIRI_ROOT $(AURORA_WORK)/commands.s build/root.s -o $(AURORA_WORK)/client
 mac-media-check: mac-media-inspect mac-desktop-root mac-media-fixture-inspect mac-media-probe
 	$(MAC_CC) $(MEDIA_PROBE) -DLINXNU_MEDIA_FIXTURE -o build/fixture-probe
 	python3 -B tests/partition_reader.py --devices
