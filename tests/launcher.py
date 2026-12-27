@@ -30,6 +30,15 @@ def wait_window(state, errors, fullscreen):
     raise RuntimeError("Session closed during startup")
 
 
+def close_window(state):
+    require(all(process.poll() is None for process in state[2:]), "Desktop stopped before window close")
+    state[1].sendall(b"C")
+    deadline = time.monotonic() + 10
+    while running(*state):
+        require(time.monotonic() < deadline, "AppKit did not request a clean window close")
+    require(all(process.poll() is None for process in state[2:]), "Desktop exited without an AppKit close request")
+
+
 def check_window(state, errors, fullscreen, *, motion=0, home=False):
     wait_window(state, errors, fullscreen)
     session, _, niri, panel, shell = state

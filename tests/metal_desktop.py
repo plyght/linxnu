@@ -16,32 +16,34 @@ def records(log, pattern):
     return [tuple(map(int, fields)) for fields in re.findall(pattern, log)]
 
 
-def check(log, metal):
+def check(log, metal, *, qt_windows=2):
     renderer = b"ANGLE Metal Renderer" if metal else b"softpipe"
     displays = re.findall(rb"Wayland GLES renderer (.+)", log)
     qt = re.findall(rb"qt.rhi.general: OpenGL VENDOR: .*? RENDERER: (.+?) VERSION: OpenGL ES 3\.", log)
-    require(qt and len(displays) == 4 and all(renderer in name for name in displays + qt),
-            "Missing Niri, two Qt windows or installed app renderer")
+    require(qt and len(displays) == qt_windows + 2 and all(renderer in name for name in displays + qt),
+            "Missing Niri, Qt or installed app renderer")
     require(log.count(b" unmounted, ") == 1 and b"Exiting due to IPC request" in log and
             b"GLES validation " not in log and b"Failed to copy" not in log, "Unclean joint desktop session")
     frames = records(log, rb"Wayland EGL shared buffers (\d+) submitted, (\d+) released, "
                           rb"(\d+) callbacks, (\d+) peak in flight, (\d+) cancelled on unmap")
-    require(len(frames) == 3 and all(sent == released == done + cancelled and cancelled <= 1 and
-                                     sent >= 2 and peak in (1, 2) for sent, released, done, peak, cancelled in frames),
+    require(len(frames) == qt_windows + 1 and all(
+        sent == released == done + cancelled and cancelled <= 1 and sent >= 2 and peak in (1, 2)
+        for sent, released, done, peak, cancelled in frames),
             "Unbalanced EGL buffers")
     total = sum(sent for sent, *_ in frames)
     sizes = re.findall(rb"(?:App|Qt) EGL submitted (\d+) BGRA bytes", log)
     size = sum(map(int, sizes))
-    require(len(sizes) == 3 and size, "Missing Qt or app frame sizes")
+    require(len(sizes) == qt_windows + 1 and size, "Missing Qt or app frame sizes")
     if not metal:
         uploads = records(log, rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
                                rb"(\d+)/(\d+) pools verified, (\d+) bytes matched")
-        require(len(uploads) == 1 and uploads[0][:2] == (0, total) and uploads[0][2] == uploads[0][3] >= 6 and
+        require(len(uploads) == 1 and uploads[0][:2] == (0, total) and
+                uploads[0][2] == uploads[0][3] >= 2 * (qt_windows + 1) and
                 uploads[0][4] == size, "Linux reference rejected a shared frame")
-        print(f"PASS Linux imported {total} frames and {size} bytes from two Quickshell windows and the app")
+        print(f"PASS Linux imported {total} frames and {size} bytes from {qt_windows} Quickshell windows and the app")
         return
     exported = pools = 0
-    for label, windows in ((b"Qt", 2), (b"App", 1)):
+    for label, windows in ((b"Qt", qt_windows), (b"App", 1)):
         sync = re.findall(label + rb" transfer sync (.+)", log)
         require(sync == [b"Metal shared event"] * windows, "Missing Metal producer events")
         rows = records(log, label + rb" Metal shared memory (\d+) GPU transfers, (\d+) CPU copies, "

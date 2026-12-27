@@ -29,13 +29,14 @@ def desktop_runner(egl, selected, partition):
 
 
 @contextlib.contextmanager
-def metal_buffers(enabled, *, selected=False, partition=False):
+def metal_buffers(enabled, *, selected=False, partition=False, runner=None):
     if not enabled:
         yield
         return
     if sys.platform != "darwin" or os.environ.get("LINXNU_METAL_SHM") == "cpu":
         raise MetalUnavailable("Metal buffers require macOS with GPU transfers available.")
-    runner = desktop_runner(True, selected, partition)
+    if runner is None:
+        runner = desktop_runner(True, selected, partition)
     programs = [BUILD / name for name in ("root-winit", "root-qs-egl", runner)]
     files = [*programs, *(BUILD / "angle" / name for name in ("libEGL.dylib", "libGLESv2.dylib"))]
     if any(not path.is_file() or not os.access(path, os.X_OK) for path in files):
@@ -167,7 +168,7 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         raise ValueError("The selected desktop needs to include foot for --foot.")
     command = [BUILD / "root-winit", "--fullscreen" if fullscreen else "--window"]
     if verify_drawable:
-        command.append("--verify-drawable")
+        command.append("--verify-sidebar" if sidebar else "--verify-drawable")
     parent, window = socket.socketpair()
     with parent, window, session_bus(
             [BUILD / "dbus-daemon"], cwd, errors, identity=identity) as bus, desktop(

@@ -202,6 +202,11 @@ process read its new private document before the desktop closed. A later
 session used `cp`, `mv`, `sed` and `grep` on that document. The installed
 `sync` command worked with a file, with `-d`, with `-f` and without arguments.
 A fresh mount and `btrfs restore` recovered all eight expected files.
+With 18 commands prepared from that same filesystem, Bash read the
+document in Pond and created a ninth file before launching
+`weston-simple-egl`. A second client read that file while the graphics
+app was open. After shutdown, the checksum check passed and both readers
+found all nine files in the original home subvolume.
 
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262`, start from the verified
 installer's regular `root.img` file. After preparing `build/root.s` on macOS,
@@ -262,6 +267,13 @@ the local signatures and checks Metal support in Niri, Quickshell and the
 graphics command runner. A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
+
+For a selected command set with Metal, include `--require weston-simple-egl`
+when preparing commands so the runner includes the EGL bridge. After
+building the graphical clients and `mac-media-selected`, check the same
+settings with `--check-desktop --selected --pond-sidebar --user NAME`.
+Use `--selected --pond-sidebar --metal-buffers` with the desktop launch
+to run fullscreen with the sidebar and require Metal transfers.
 
 The two graphical clients see a private, read-only copy of the project's
 Niri, Quickshell and font settings in Linux RAM. Bash still sees the installed
@@ -362,6 +374,9 @@ read-only to verify contents and ownership. It compares every byte outside
 the target partition. `make arm-media-rw-check POND_SOURCE=build/pond`
 uses unlinked Linux filesystems so independent filesystem tools can inspect
 them after shutdown. `make mac-media-selected-check POND_SOURCE=build/pond`
-prepares a small command set from a disposable Btrfs attachment and uses
-it for a fullscreen session. These tests use no internal disk or authorization
-dialog.
+prepares five installed commands from a disposable Btrfs attachment.
+It checks the fullscreen Pond sidebar, Bash and an animated GLES client
+on Metal, reads both documents from another process while the session
+is running, then closes the AppKit window with Bash still open and
+verifies both files after reattachment. These tests use no internal disk
+or authorization dialog.

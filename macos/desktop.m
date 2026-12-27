@@ -192,7 +192,32 @@ static int nearColor(const uint8_t *p, int red, int green, int blue) {
     return p[3] == 255 && abs(p[2]-red) <= 1 && abs(p[1]-green) <= 1 && abs(p[0]-blue) <= 1;
 }
 
-static struct samples measure(const uint8_t *pixels, size_t width, size_t height, size_t pitch) {
+static unsigned pondSamples(const uint8_t *pixels, size_t width, size_t height, size_t pitch, size_t scale) {
+    if (width < 660*scale || height < 300*scale) return 0;
+    unsigned clock = 0, date = 0, map = 0, sky = 0, shades = 0;
+    for (size_t y = 15*scale; y < 124*scale; ++y) {
+        const uint8_t *row = pixels + y*pitch;
+        for (size_t x = 18*scale; x < 155*scale; ++x) {
+            const uint8_t *p = row + 4*x;
+            if (y < 59*scale && x < 108*scale && p[0] >= 220) ++clock;
+            if (y < 59*scale && x >= 115*scale && p[0] >= 200) ++date;
+            if (y >= 82*scale && p[0] >= 170) ++map;
+        }
+    }
+    unsigned char seen[256] = {0};
+    for (size_t y = height/2; y < height; y += 2) {
+        const uint8_t *row = pixels + y*pitch;
+        for (size_t x = 10*scale; x < 156*scale; x += 2) {
+            const uint8_t *p = row + 4*x;
+            if (p[3] != 255) continue;
+            ++sky;
+            if (!seen[p[0]]) { seen[p[0]] = 1; ++shades; }
+        }
+    }
+    return clock >= 32 && date >= 8 && map >= 4 && shades >= 6 ? clock + date + map + sky : 0;
+}
+
+static struct samples measure(const uint8_t *pixels, size_t width, size_t height, size_t pitch, size_t sidebar) {
     struct samples total = {0};
     for (size_t y = 0; y < height; y += 4) {
         const uint8_t *row = pixels + y*pitch;
@@ -204,6 +229,7 @@ static struct samples measure(const uint8_t *pixels, size_t width, size_t height
             else if (nearColor(p,0x17,0x23,0x34)) ++total.input;
         }
     }
+    if (sidebar) total.panel = pondSamples(pixels,width,height,pitch,sidebar);
     return total;
 }
 
@@ -221,13 +247,14 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     LXProjector *_projector;
     LXMetrics *_metrics;
     dispatch_semaphore_t _released;
+    dispatch_source_t _closeCheck;
     struct lx_output _output;
     struct lx_frame _pending;
     struct lx_delivery _delivery;
     CGSize _requested, _first;
     unsigned _completed, _resized;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
-    BOOL _verifyDrawable, _verified, _entered;
+    BOOL _verifyDrawable, _verifySidebar, _verified, _entered;
     BOOL _pacing, _eager, _matched, _cancelledTick;
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
@@ -261,7 +288,8 @@ static int present(void *context, const struct lx_frame *frame) {
     _eager = !eager || !strcmp(eager,"1");
     _fullscreen = !strcmp(argv[1],"--fullscreen");
     _check = !strcmp(argv[1],"--window-check");
-    _verifyDrawable = argc >= 3 && !strcmp(argv[2],"--verify-drawable");
+    _verifySidebar = argc >= 3 && !strcmp(argv[2],"--verify-sidebar");
+    _verifyDrawable = _verifySidebar || (argc >= 3 && !strcmp(argv[2],"--verify-drawable"));
     if (_verifyDrawable) { --argc; ++argv; }
     _argc = argc-1;
     _argv = argv+1;
@@ -280,6 +308,7 @@ static int present(void *context, const struct lx_frame *frame) {
     return self;
 }
 - (void)finish:(int)status {
+    if (_closeCheck) dispatch_source_cancel(_closeCheck);
     [_link invalidate];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     if (_eager) fprintf(stderr,"Metal handoff commits %llu, retried on link %llu, closing without link %d\n",
@@ -457,9 +486,10 @@ static int present(void *context, const struct lx_frame *frame) {
         sourceSize:MTLSizeMake(width,height,1) toBuffer:result destinationOffset:0
         destinationBytesPerRow:pitch destinationBytesPerImage:pitch*height];
     [blit endEncoding];
+    size_t sidebar = _verifySidebar ? (_reportedScale == '2' ? 2 : 1) : 0;
     [command addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         if (finished.status != MTLCommandBufferStatusCompleted) return;
-        struct samples total = measure(result.contents,width,height,pitch);
+        struct samples total = measure(result.contents,width,height,pitch,sidebar);
         if (!desktopVisible(total,width,height)) return;
         dispatch_async(dispatch_get_main_queue(),^{
             if (self->_verified || self->_closing || (self->_fullscreen && !self->_entered) ||
@@ -572,7 +602,29 @@ static int present(void *context, const struct lx_frame *frame) {
     [self requestClose];
     return NSTerminateCancel;
 }
+- (BOOL)watchCloseCheck {
+    int fd = fcntl(_notice,F_DUPFD_CLOEXEC,3);
+    if (fd < 0) return NO;
+    _closeCheck = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,fd,0,dispatch_get_main_queue());
+    if (!_closeCheck) { close(fd); return NO; }
+    __weak LXDesktop *owner = self;
+    dispatch_source_set_cancel_handler(_closeCheck,^{ close(fd); });
+    dispatch_source_set_event_handler(_closeCheck,^{
+        LXDesktop *desktop = owner;
+        if (!desktop || !desktop->_running) return;
+        char request;
+        ssize_t n;
+        do n = recv(fd,&request,1,MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        dispatch_source_cancel(desktop->_closeCheck);
+        if (n == 1 && request == 'C' && desktop->_verified && !desktop->_requestedClose)
+            [desktop->_window performClose:nil];
+    });
+    dispatch_resume(_closeCheck);
+    return YES;
+}
 - (void)start {
+    if (_verifyDrawable && ![self watchCloseCheck]) { [self finish:1]; return; }
     if (![self reportScale]) { [self finish:1]; return; }
     _requested = _layer.drawableSize;
     _view.viewport = _requested;

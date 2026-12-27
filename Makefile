@@ -275,7 +275,7 @@ mac-media-rw-check: mac-media-rw mac-media-desktop mac-persistence-writer
 	$(MAC_CC) $(MEDIA_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-rw
 	python3 -B tests/partition_mount.py --devices
 mac-media-selected-check: MEDIA_COMMANDS = build/fixture-selected.s
-mac-media-selected-check: mac-media-rw-check
+mac-media-selected-check: mac-media-rw-check mac-quickshell-egl-root
 	python3 -B tests/partition_mount.py --prepare-device
 	@$(call link_mac_commands,build/fixture-selected,build/fixture-selected-desktop)
 	$(MAC_CC) $(MEDIA_SELECTED) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-selected-root

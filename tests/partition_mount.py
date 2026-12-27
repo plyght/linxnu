@@ -6,14 +6,19 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from uuid import uuid4
 
 from attached import Rejected, attached, device_pair, diagnostic, require
+from applications import fork_connection
 from desktop_commands import type_line
 from durability import check_filesystem, digest
-from launcher import check_log, wait_window
-from launch import mounted_workstation
+from foot import focused
+from launcher import check_log, check_timing, close_window, wait_window
+from launch import metal_buffers, mounted_workstation, running
+from metal_desktop import check as check_transfers
+from pond_sidebar import BASE
 from shared_root import CWD, HEADER, REPLY, call, read
 from session import (client_env, command_stream, media_handles, root_handles, root_service, selection_bytes,
                      session_owner, shared_root)
@@ -31,6 +36,7 @@ HOME = b"/home/linxnu"
 DOCUMENT = HOME + b"/original\0"
 COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original && echo ordinary > new-note'
 FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
+INSTALLED = ("bash", "cat", "foot", "mg", "weston-simple-egl")
 
 
 def offline_mount_status():
@@ -133,17 +139,21 @@ def statfs(root, writable):
     return meta[:32]
 
 
+def documents(channel):
+    for name, expected in FILES.items():
+        path = HOME + b"/" + name + b"\0"
+        call(channel, 56, CWD, 0, body=path)
+        meta = call(channel, 80)
+        mode, _, uid, gid = struct.unpack_from("<4I", meta, 16)
+        require((mode, uid, gid) == (0o100600, 1100, 1101), "Unexpected file permissions")
+        require(call(channel, 63, 0, 256, expected=len(expected)) == expected, "Wrong document contents")
+        call(channel, 57)
+
+
 def contents(root):
     owner(root)
     statfs(root, False)
-    for name, expected in FILES.items():
-        path = HOME + b"/" + name + b"\0"
-        call(root.shell, 56, CWD, 0, body=path)
-        meta = call(root.shell, 80)
-        mode, _, uid, gid = struct.unpack_from("<4I", meta, 16)
-        require((mode, uid, gid) == (0o100600, 1100, 1101), "Unexpected file permissions")
-        require(call(root.shell, 63, 0, 256, expected=len(expected)) == expected, "Wrong document after remount")
-        call(root.shell, 57)
+    documents(root.shell)
     call(root.shell, 56, CWD, 1, body=DOCUMENT, expected=-30)
     call(root.shell, 56, CWD, 0, body=b"/tmp/volatile\0", expected=-2)
 
@@ -330,11 +340,27 @@ def prepare_device():
         before = disk_digest(image)
         with attached(image, sector=4096) as (parent, partition, fd):
             selection = target(uid, source.stat().st_size, 4096, parent, partition)
-            commands = read_commands(BUILD / "fixture-inspect", fd, selection, 4, ("cat", "foot", "mg"))
-        require(commands.names == ("bash", "cat", "foot", "mg") and disk_digest(image) == before,
+            commands = read_commands(BUILD / "fixture-inspect", fd, selection, len(INSTALLED), INSTALLED)
+        require(commands.names == INSTALLED and commands.egl and disk_digest(image) == before,
                 "Incomplete selection or modified partition")
     write_commands(commands, "fixture-selected")
-    print("PASS read Bash, cat, Foot and Mg from the claimed Btrfs partition and prepared them after release")
+    print("PASS prepared Bash, cat, Foot, Mg and a graphics app after releasing the Btrfs partition")
+
+
+def edit_in_pond(state, original, observer):
+    session, _, _, panel, shell = state
+    type_line(session.seat, COMMAND + " && weston-simple-egl", interval=0.01)
+    app = focused(session, panel, shell, "org.freedesktop.weston.simple-egl", 2)
+    documents(observer)
+    print("PASS a second Linux client sees both files while the graphics app is running", flush=True)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        require(running(*state) and session.request("Layers") == {"Layers": BASE},
+                "Pond or the desktop stopped during animation")
+    session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
+    require(focused(session, panel, shell, "org.quickshell", 1)["id"] == original["id"], "Bash window changed")
+    close_window(state)
+    print("PASS AppKit requested shutdown with Bash and Pond still open", flush=True)
 
 
 def device(kind, *, selected=False):
@@ -378,18 +404,24 @@ def device(kind, *, selected=False):
             selection = target(uid, length, sector, *nodes)
             report = {}
             try:
-                with writable_root(device_handles(selection), work, errors, USER, report, record, service=writer) as root:
+                with writable_root(device_handles(selection), work, errors, USER, report, record, egl=selected,
+                                   service=writer) as root:
                     before_clients(root, report)
                     file_sync(root)
                     if selected:
-                        require(set(report) == {"bash", "cat", "foot", "mg"}, "Wrong command selection")
+                        require(set(report) == set(INSTALLED), "Wrong command selection")
                     refused(writer, device_handles(selection), work, stage=b"claim")
-                    with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True,
-                                             runner="fixture-selected-desktop" if selected else "desktop-root", writable=True,
-                                             show_apps=True, verified=report, identity=session_owner(root, USER)) as state:
-                        wait_window(state, errors, fullscreen)
-                        type_line(state[0].seat, COMMAND + " && exit 21; exit 22")
-                        require(state[4].wait(timeout=30) == 21, "Desktop Bash failed to write the documents")
+                    peer = fork_connection(root.shell) if selected else contextlib.nullcontext()
+                    with peer as observer, mounted_workstation(
+                            root, work, fullscreen, errors, verify_drawable=True, egl=selected, sidebar=selected,
+                            runner="fixture-selected-desktop" if selected else "desktop-root", writable=True,
+                            show_apps=True, verified=report, identity=session_owner(root, USER)) as state:
+                        original = wait_window(state, errors, fullscreen)
+                        if selected:
+                            edit_in_pond(state, original, observer)
+                        else:
+                            type_line(state[0].seat, COMMAND + " && exit 21; exit 22")
+                            require(state[4].wait(timeout=30) == 21, "Desktop Bash failed to write the documents")
                 require(completed_mount(errors), "Missing device flush, close or claim release")
                 record.finish()
             except Exception:
@@ -404,6 +436,9 @@ def device(kind, *, selected=False):
             require(log.count(b"files on read-write Linux root") == 2 and
                     log.count(b"files on read-only Linux root") == 2, "Missing mount transition")
             check_log(log, fullscreen, kind)
+            if selected:
+                check_timing(log)
+                check_transfers(log, True, qt_windows=3)
         after = disk_digest(image)
         require(before != after and edges == boundary(image), "Wrong disk regions changed")
         image.chmod(0o400)
@@ -432,8 +467,10 @@ if __name__ == "__main__":
             elif sys.argv[1] == "--prepare-device":
                 prepare_device()
             elif sys.argv[1] == "--selected-device":
-                device("btrfs-split", selected=True)
-                print("PASS fullscreen AppKit used the commands prepared from a Linux partition")
+                os.environ["LINXNU_PACING"] = "1"
+                with metal_buffers(True, runner="fixture-selected-desktop"):
+                    device("btrfs-split", selected=True)
+                print("PASS fullscreen Pond on Metal used the commands prepared from a Linux partition")
             else:
                 for kind in ("ext4", "btrfs-split"):
                     device(kind)
