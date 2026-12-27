@@ -64,7 +64,7 @@ def register_fields(op):
     if op & 0x3a000000 == 0x38000000:
         fields = (5,) if op & (1 << 26) or op & 0xffc00000 in (0xf9800000, 0xf8800000) else (0, 5)
         return fields + (16,) if op & 0x3b200c00 == 0x38200800 else fields
-    if (op == 0xd63f0240 or op & 0xbfe0fc00 in (0x0e000c00, 0x0e001c00) or
+    if (op in (0xd63f0240, 0xd61f0240) or op & 0xbfe0fc00 in (0x0e000c00, 0x0e001c00) or
             op & 0xff3ffc00 == 0x05203800):
         return (5,)
     return (0, 5, 10, 16)
@@ -229,6 +229,43 @@ class Image:
     def low(self, name):
         return ":lo12:" + name if self.linux else name + "@PAGEOFF"
 
+    def byte_switch(self, pc):
+        text = self.sections[".text"]
+        base = pc + 4
+        require(text[3] + 12 <= pc and base + 1024 <= text[3] + text[5], "switch outside .text")
+        cursor = pc - 4
+        while cursor >= max(text[3] + 8, pc - 36):
+            op = self.at("I", cursor)[0]
+            if op & 31 == 18 or (op & 0xff800000 != 0x52800000 and op & 0xffe0ffe0 != 0x2a0003e0):
+                break
+            cursor -= 4
+        require(cursor >= max(text[3] + 8, pc - 36), "missing switch base")
+        start, load, add = self.at("III", cursor - 8)
+        index = load & 31
+        require(start & 0x9f00001f == 0x10000012 and address(cursor - 8, start) == base and
+                load & 0xffe0fc00 == 0x38606800 and index not in (18, 31) and
+                add == (0x8b000a52 | index << 16), "unsupported indirect branch through x18")
+        self.stats["byte_switches"] += 1
+        require(self.stats["byte_switches"] <= 64, "too many indirect byte switches")
+        label = f"Lswitch_{self.name}_{pc}"
+        seq = ["stp x9,x10,[sp,#-16]!", self.page(9, "Lshadow"), f"ldr x9,[x9,{self.low('Lshadow')}]",
+               self.page(10, self.text, base & -4096), "sub x9,x9,x10", f"sub x9,x9,#{base % 4096}",
+               "lsr x10,x9,#10", f"cbnz x10,{label}_invalid", f"tbnz x9,#0,{label}_invalid",
+               f"tbnz x9,#1,{label}_invalid"]
+
+        def branch(offset, bit):
+            if bit < 2:
+                seq.extend(["ldp x9,x10,[sp],#16", f"b {self.text}+{base + offset}"])
+                return
+            target = offset + (1 << bit)
+            seq.append(f"tbnz x9,#{bit},{label}_{target}")
+            branch(offset, bit - 1)
+            seq.append(f"{label}_{target}:")
+            branch(target, bit - 1)
+
+        branch(0, 9)
+        return [*seq, label + "_invalid:", "brk #0"]
+
     def shadow(self, pc, op):
         shifts = register_fields(op)
         blocked = {(op >> i) & 31 for i in (0, 5, 10, 16)}
@@ -236,6 +273,8 @@ class Image:
         low = self.low("Lshadow")
         if op == 0xd63f0240:
             return [self.page(30, "Lshadow"), f"ldr x30,[x30,{low}]", "blr x30"]
+        if op == 0xd61f0240:
+            return self.byte_switch(pc)
         stack = uses_stack(op)
         size = 48 if stack else 16
         setup = [f"stp x{a},x{b},[sp,#-{size}]!", self.page(a, "Lshadow"), f"ldr x{b},[x{a},{low}]"]

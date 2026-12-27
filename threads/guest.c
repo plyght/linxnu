@@ -41,6 +41,31 @@ static int sentinel(uint64_t input) {
     return shadow == input && vector == input && equal && tls == (uintptr_t)__builtin_thread_pointer();
 }
 
+static int switch_byte(uint8_t index) {
+    uint64_t result = 1;
+    __asm__ volatile("mov x9,#9\n"
+                     "mov x10,#10\n"
+                     "cmp x9,#9\n"
+                     "adr x18,1f\n"
+                     "ldrb w15,[%1,xzr]\n"
+                     "add x18,x18,x15,lsl #2\n"
+                     "mov w16,#16\n"
+                     "mov w17,#17\n"
+                     "br x18\n"
+                     "1:\n.rept 255\nadd %0,%0,#1\n.endr\n"
+                     "nop\n"
+                     "adr x12,1b\n"
+                     "add x12,x12,x15,lsl #2\n"
+                     "ccmp x9,#9,#0,eq\n"
+                     "ccmp x10,#10,#0,eq\n"
+                     "ccmp x16,#16,#0,eq\n"
+                     "ccmp x17,#17,#0,eq\n"
+                     "ccmp x18,x12,#0,eq\n"
+                     "csel %0,%0,xzr,eq"
+                     : "+&r"(result) : "r"(&index) : "x9", "x10", "x12", "x15", "x16", "x17", "x18", "memory", "cc");
+    return result == 256u - index;
+}
+
 static void init(void) {
     initialized++;
 }
@@ -115,6 +140,8 @@ static int requeue(void) {
 
 int main(int argc, char **argv) {
     if (cookie != 0x1beca55e || uninitialized) return 10;
+    for (int i = 0; i < 256; ++i)
+        if (!switch_byte((uint8_t)i)) return 35;
     cookie = 0xdeadbeef;
     pthread_t threads[N];
     void *result;

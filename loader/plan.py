@@ -85,7 +85,7 @@ def read_annotations(elf, lines, *, embedded_data=False):
             fields = [n for n in distro.register_fields(op) if (op >> n) & 31 == 18]
             stack = distro.uses_stack(op)
             require(len(fields) == len(refs) and ("sp" in asm) == stack and
-                    (op & 0xfe000000 != 0xd6000000 or op == 0xd63f0240),
+                    (op & 0xfe000000 != 0xd6000000 or op in (0xd63f0240, 0xd61f0240)),
                     "unsupported platform register operation " + asm)
             shadow.append(pc)
         tls += thread

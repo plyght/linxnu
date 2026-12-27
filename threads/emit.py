@@ -1,5 +1,6 @@
 import io
 import json
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -33,6 +34,21 @@ class ThreadImage(plan.LinkedImage):
         return super().low(name)
 
 
+def check_switch(obj, sites):
+    require(obj.stats["byte_switches"] == 1, "missing indirect switch coverage")
+    pc, = (site for site in sites if obj.at("I", site)[0] == 0xd61f0240)
+    original = obj.image
+    for distance in (20, 16, 12, 4):
+        obj.image = bytearray(original)
+        struct.pack_into("<I", obj.image, pc - distance, 0xd503201f)
+        try:
+            obj.byte_switch(pc)
+        except ValueError:
+            continue
+        raise ValueError("invalid switch pattern accepted")
+    obj.image = original
+
+
 def prepare(kind):
     guest = Path("build", f"{kind}-guest.elf")
     parts = Path("build", f"{kind}-fixture")
@@ -48,6 +64,8 @@ def prepare(kind):
     parts.mkdir(exist_ok=True)
     for linux in (True, False):
         obj = ThreadImage(app, 0, linux, notes)
+        if kind == "thread":
+            check_switch(obj, notes[0])
         prefix = "arm" if linux else "mac"
         descriptor = io.StringIO()
         obj.descriptor(descriptor)
