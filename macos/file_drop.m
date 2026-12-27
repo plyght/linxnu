@@ -19,9 +19,9 @@ static NSURL *dropURL(id<NSDraggingInfo> sender) {
         [value containsString:@"%00"] || [value rangeOfString:@"%2f" options:NSCaseInsensitiveSearch].location != NSNotFound)
         return nil;
     NSURL *url = [NSURL URLWithString:value encodingInvalidCharacters:NO];
+    if (!url.isFileURL || url.isFileReferenceURL || url.hasDirectoryPath || url.query || url.fragment) return nil;
     NSString *path = url.path, *name = url.lastPathComponent;
-    if (!url.isFileURL || url.isFileReferenceURL || url.hasDirectoryPath || url.query || url.fragment ||
-        ![path hasPrefix:@"/"] || [path containsString:@"//"] || [path containsString:@"/../"] ||
+    if (![path hasPrefix:@"/"] || [path containsString:@"//"] || [path containsString:@"/../"] ||
         [path containsString:@"/./"] || [path hasPrefix:@"/net/"] || [path hasPrefix:@"/dev/"] ||
         [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
         !name.length || [name hasPrefix:@"."] || [name containsString:@":"] || [name containsString:@"\\"] ||
@@ -110,7 +110,10 @@ static int dropOpen(NSURL *url) {
         struct iovec io = {bytes,sizeof bytes};
         struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1};
         ssize_t n = recvmsg(_socket,&msg,MSG_DONTWAIT);
-        if (n < 0) return;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return;
+        }
         if (_active && _sent && n == 5 && !(msg.msg_flags & (MSG_TRUNC|MSG_CTRUNC)) &&
             !memcmp(bytes+1,&_active,sizeof _active) && memchr("SCEF",bytes[0],4)) {
             [self finish:bytes[0]];

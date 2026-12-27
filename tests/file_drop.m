@@ -11,12 +11,13 @@
 @implementation LXDropGesture
 @end
 
-static void pump(BOOL (^ready)(void)) {
-    NSTimeInterval limit = NSProcessInfo.processInfo.systemUptime + 65;
+static void pump(const char *stage, int seconds, BOOL (^ready)(void)) {
+    fprintf(stderr,"Waiting for %s\n",stage);
+    NSTimeInterval limit = NSProcessInfo.processInfo.systemUptime + seconds;
     while (!ready()) {
         assert(NSProcessInfo.processInfo.systemUptime < limit);
         @autoreleasepool {
-            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+            [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
         }
     }
 }
@@ -31,7 +32,7 @@ static void offer(NSPasteboard *board, NSString *value, BOOL promised) {
 }
 
 static uint32_t request(int peer, NSURL *source, NSData *expected) {
-    pump(^BOOL{
+    pump("the read-only Finder descriptor", 10, ^BOOL{
         struct pollfd p = {.fd = peer, .events = POLLIN};
         return poll(&p,1,0) == 1;
     });
@@ -112,14 +113,14 @@ static void rejectGestures(LXFileDrop *drop, LXDropGesture *gesture, NSURL *file
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 1 || argc == 2);
+        [NSApplication sharedApplication];
         int pair[2] = {-1,-1};
         if (argc == 2) pair[0] = desktop_socket(argv[1],SOCK_DGRAM);
         else assert(!socketpair(AF_UNIX,SOCK_DGRAM,0,pair));
         assert(pair[0] >= 0);
         char folder[] = "/private/tmp/linxnu-drop-XXXXXX";
         assert(mkdtemp(folder));
-        NSURL *root = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:folder] isDirectory:YES]
-                       URLByResolvingSymlinksInPath];
+        NSURL *root = [NSURL fileURLWithFileSystemRepresentation:folder isDirectory:YES relativeToURL:nil];
         NSURL *file = [root URLByAppendingPathComponent:@"Finder test.bin" isDirectory:NO];
         NSMutableData *contents = [NSMutableData dataWithLength:65537];
         for (NSUInteger i = 0; i < contents.length; ++i) ((unsigned char *)contents.mutableBytes)[i] = (unsigned char)i;
@@ -131,6 +132,7 @@ int main(int argc, char **argv) {
         __block char result = 0;
         LXFileDrop *drop = [[LXFileDrop alloc] initWithSocket:pair[0] completed:^(char status, NSString *name) {
             assert(!result && [name isEqualToString:@"Finder test.bin"]);
+            fprintf(stderr,"Finder drop completed with %c\n",status);
             result = status;
         }];
         assert(drop);
@@ -140,11 +142,21 @@ int main(int argc, char **argv) {
             NSURL *moved = [root URLByAppendingPathComponent:@"moved.bin" isDirectory:NO];
             assert(!rename(file.fileSystemRepresentation,moved.fileSystemRepresentation));
             assert([drop perform:drag]);
-            pump(^BOOL{ return result != 0; });
+            pump("rejection of a moved file", 10, ^BOOL{ return result != 0; });
             assert(result == 'E' && !rename(moved.fileSystemRepresentation,file.fileSystemRepresentation));
         }
         [gesture.draggingPasteboard clearContents];
         assert([gesture.draggingPasteboard writeObjects:@[file]]);
+        NSURL *parsed = dropURL(drag);
+        assert(parsed && [parsed.path isEqualToString:file.path]);
+        struct stat info;
+        assert(!fstatat(AT_FDCWD,parsed.fileSystemRepresentation,&info,AT_SYMLINK_NOFOLLOW_ANY));
+        assert(S_ISREG(info.st_mode) && info.st_nlink == 1 && info.st_uid == geteuid());
+        assert(!(info.st_flags & (UF_HIDDEN|SF_DATALESS)));
+        NSDictionary *keys = [parsed resourceValuesForKeys:@[NSURLIsAliasFileKey,NSURLIsHiddenKey] error:NULL];
+        assert([keys[NSURLIsAliasFileKey] isEqual:@NO] && [keys[NSURLIsHiddenKey] isEqual:@NO]);
+        int probe = dropOpen(parsed);
+        assert(probe >= 0 && !close(probe));
         uint32_t last = 0;
         for (const char *status = argc == 1 ? "ECFS" : "S"; *status; ++status) {
             result = 0;
@@ -160,7 +172,7 @@ int main(int argc, char **argv) {
                 reply(pair[1],*status,number,5);
                 last = number;
             }
-            pump(^BOOL{ return result != 0; });
+            pump("the matching reply", argc == 1 ? 10 : 65, ^BOOL{ return result != 0; });
             assert(result == *status);
         }
         [drop cancel];
