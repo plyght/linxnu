@@ -12,7 +12,7 @@ import pond
 import qt
 import qt_egl
 import root_ui
-from desktop_packages import PROFILES, desktop_packages, require
+from desktop_packages import BASE_LIBS, PROFILES, desktop_packages, require
 from fetch import checked
 from usr_files import entry, measure
 
@@ -72,6 +72,32 @@ def compare_profiles(profiles, lookup):
     return len(paths), results
 
 
+def package_builds(profile):
+    def label(key):
+        return Path(key).name.rsplit("-", 1)[0]
+
+    packages, _, _ = desktop_packages(profile)
+    builds = {Path(path): label(key) for key, spec in packages.items() for path in spec["members"]}
+    if profile == "aurora-262":
+        builds.update(dict.fromkeys(BASE_LIBS, "systemd-libs-262"))
+    for key, (_, _, *members) in catalog.PACKAGES.items():
+        for member, name, _ in members:
+            path = Path(member).with_name(name)
+            if path in SHELL:
+                builds[path] = label(key)
+    for key in (assets.XKB, assets.X11):
+        for path in map(Path, assets.RESOURCES[key]):
+            if path.is_relative_to(assets.XKB_TARGET):
+                path = assets.XKB_LINK / path.relative_to(assets.XKB_TARGET)
+            builds[path] = label(key)
+    builds[Path(qt.CTYPE)] = label(qt.GLIBC)
+    builds[root_ui.winit.WINDOW] = label(root_ui.winit.PACKAGE)
+    builds.update(dict.fromkeys((*qt.ELFS, qt_egl.PLUGIN), label(qt.PACKAGE)))
+    qml = (*pond.ELFS, pond.CORE_INDEX, *qt_egl.QMLDIRS, *qt_egl.CONTROLS)
+    builds.update(dict.fromkeys(qml, label(pond.PACKAGE)))
+    return builds
+
+
 def report(total, results):
     mismatches = {name: sum(map(len, groups.values())) for name, groups in results.items()}
     best = min(mismatches.values())
@@ -82,6 +108,11 @@ def report(total, results):
                    "The Mac still needs to verify partition access, the account and the full session."]
     lines = ["No complete desktop match. Leave the installed packages unchanged."]
     lines.append(f"{', '.join(closest)} matched {total - best} of {total} files.")
+    affected = set()
+    for name in closest:
+        builds = package_builds(name)
+        affected.update(builds[path] for paths in results[name].values() for path in paths)
+    lines.append("This build expects " + ", ".join(sorted(affected)) + ".")
     for reason in results[closest[0]]:
         paths = sorted({path for name in closest for path in results[name][reason]})
         if paths:

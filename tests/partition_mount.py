@@ -17,7 +17,7 @@ from uuid import uuid4
 from attached import Rejected, attached, device_pair, diagnostic, require
 from app_menu import click
 from applications import fork_connection
-from desktop_commands import type_line
+from desktop_commands import KEYS, send_input, type_line
 from durability import check_filesystem, digest
 from editor_session import control
 from foot import focused
@@ -719,7 +719,7 @@ def edit_in_pond(state, original, observer):
         require(time.monotonic() < deadline and running(*state), "Pond switch did not change the Linux setting")
     print("PASS a live Linux process read the new clock format after a Pond click", flush=True)
     call(observer, 79, CWD, 0x100, body=POND_DOCUMENT, expected=-2)
-    click(session, int(80 * scale), int(396 * scale))
+    send_input(session.seat, ((1, 56, 1), (1, KEYS["e"], 1), (1, KEYS["e"], 0), (1, 56, 0)))
     window = focused(session, panel, shell, "org.quickshell", 2)
     require(window["title"] == "Files", "Pond did not open the Linux home")
     time.sleep(0.5)

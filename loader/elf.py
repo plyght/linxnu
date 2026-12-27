@@ -107,9 +107,6 @@ class Elf:
                 and protected_end % 4096 == 0, "invalid RELRO span")
         self.relro = (protected_end & -PAGE) - self.base
         require(self.relro or not self.phdr(3), "executable has no full RELRO page")
-        if self.phdr(7):
-            tls, = self.phdr(7)
-            require(rw[3] <= tls[3] and tls[3] + tls[6] <= self.end and tls[5] <= tls[6], "invalid TLS")
         self.interp = None
         if self.phdr(3):
             ip, = self.phdr(3)
@@ -118,8 +115,24 @@ class Elf:
                     "unsupported interpreter")
         rows = [self.at("IIQQQQIIQQ", shoff + i * shsize) for i in range(shnum)]
         self.read_sections(rows, self.read(rows[names]))
+        if self.phdr(7):
+            tls, = self.phdr(7)
+            if tls[3] < rw[3]:
+                self.check_zero_tls(tls, first_writable)
+            else:
+                require(tls[3] + tls[6] <= self.end and tls[5] <= tls[6], "invalid TLS")
         self.read_dynamic()
         self.headers = self.library_headers() if self.split and not self.interp else self.ph
+
+    def check_zero_tls(self, tls, writable):
+        _, flags, offset, address, physical, stored, size, align = tls
+        require(self.split and not self.interp and flags == 4 and offset == writable[2] and
+                address == physical and stored == 0 and 0 < size <= PAGE and
+                0 < align <= PAGE and not align & (align - 1) and not (address | offset) & (align - 1) and
+                self.rx[5] <= address < self.rx[5] + align and address + size <= self.base, "invalid zero TLS")
+        sections = [(name, row) for name, row in self.sections.items() if row[2] & 0x400]
+        require(len(sections) == 1 and sections[0][0] == ".tbss" and
+                sections[0][1][1:] == (8, 0x403, address, offset, size, 0, 0, align, 0), "invalid TLS section")
 
     def split_layout(self):
         ro = self.loads[0]

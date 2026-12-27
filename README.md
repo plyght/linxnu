@@ -6,6 +6,8 @@ A research prototype for running Linux cooperatively alongside XNU on Apple sili
 
 The [partition launcher](docs/storage-preflight.md) mounts one selected Linux partition in place. With `--read-write`, edits in supported apps go to that filesystem with the existing Linux account's permissions. Closing the window runs Linux sync and unmount. There is no import, overlay, export or extra save operation. **Internal SSD access and crash recovery remain unverified. Do not try this on your only installation.**
 
+The optional `python3 -B loader/media.py --probe --choose --authorize-read` checks filesystem headers from macOS without mounting or installing the desktop. It needs Apple’s command line tools. It reports supported ext4 and Btrfs headers or stops if it detects LUKS encryption. A header match alone cannot identify Root or establish that writes are safe.
+
 For the [Mac partition build](docs/storage-preflight.md), `python3 -B loader/media.py --setup --user NAME --authorize-read` detects the package profile, prepares the installed commands and checks the account with read-only access. It needs no Linux disk image. The build caches adapted executable code on the Mac. Once prepared, `python3 -B loader/media.py --pond --user NAME --authorize-read` opens the fullscreen Metal desktop read-only.
 
 If you do not have the Linux Root PARTUUID handy, add `--choose` to read-only setup or launch. It shows numbered partitions and sizes in the Mac terminal. Boot and Root can both appear as Linux data. Nothing is selected automatically. With `--setup --choose --show-partuuid`, the terminal displays the selected ID after successful verification. Keep that ID private.
@@ -13,6 +15,8 @@ If you do not have the Linux Root PARTUUID handy, add `--choose` to read-only se
 Add `--terminal` to the Pond launch for interactive Bash in the panel. It works even when the Linux installation lacks Foot. If your source bundle includes `linux-inputs.zip`, add `--kit linux-inputs.zip` to setup. The launcher verifies the six Linux build inputs locally before asking for the partition. This removes the GitHub Actions login and seven-day download limit. Setup still needs Internet access for other dependencies.
 
 Click **Files** in Pond’s sidebar to browse the signed-in Linux user’s home and open small text documents. On a writable mount, Ctrl+N starts a document. Type a filename, press Enter, write some text and press Ctrl+S. Another Linux program can read the change immediately. The sidebar includes its own editor and works without a separate Linux file manager.
+
+While the Bash panel or Files has focus, Option+E opens Files. Option+Return opens the installed Foot terminal if it appears in Apps. Control+Shift+Space toggles Apps search and Escape closes it. The first two shortcuts follow [Pond’s bindings](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/config/niri/cfg/keybinds.kdl#L8-L14) with Option as the modifier.
 
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
 

@@ -30,7 +30,7 @@ from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILI
 from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, ReaderError, launcher_records, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, MountCancelled, check_commands, check_desktop, check_desktop_programs,
-                   choose_partition,
+                   choose_partition, probe_report,
                    desktop_root, inspection_report, inspection_status, installation, library_target, prepare_libraries,
                    report_lines, unprivileged)
 
@@ -202,11 +202,27 @@ def check_picker():
 
 def offline():
     check_picker()
+    event = b"Partition rejected at LUKS signature\n"
+    for value in (b"ext4", b"btrfs"):
+        lines = probe_report(0, value + b"\n", RELEASED)
+        require(value.decode() in lines[0].lower() and "mounted" in lines[0], "Missing filesystem probe")
+    for code, output, log in ((0, b"btrfs\n", b""), (0, b"ext4\n", RELEASED * 2),
+                              (0, b"btrfs\n", b"prefix " + RELEASED),
+                              (0, b"ext4\n", event + RELEASED), (125, b"", b""),
+                              (65, b"", RELEASED), (65, b"", event + RELEASED),
+                              (0, b"private\n", RELEASED), (1, b"ext4\n", RELEASED)):
+        try:
+            probe_report(code, output, log)
+        except DesktopMismatch as error:
+            require("private" not in str(error) and ("LUKS" in str(error)) == (code == 65 and event in log),
+                    "Ambiguous or unredacted probe diagnosis")
+        else:
+            raise AssertionError("Accepted a failed probe or an unconfirmed claim release")
+    print("PASS read-only header check accepts only known filesystems after confirmed release")
     check_graphics_profiles()
     check_handoff()
     check_library_cache()
     check_setup_kit()
-    event = b"Partition rejected at LUKS signature\n"
     inspection_status(125, b"unrelated " + event)
     inspection_status(125, event[:-1])
     inspection_status(0, RELEASED)
@@ -261,6 +277,10 @@ def offline():
     require({"LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(client_env()), "Inherited storage handles")
     print("PASS bounded partition selection and invalid device rejection")
     command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--metal-buffers"]
+    for option in ("--read-write", "--desktop", "--metal-buffers", "--show-partuuid"):
+        result = subprocess.run([*command[:-1], "--probe", option], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        require(result.returncode == 2, "Accepted an incompatible partition probe option")
     for flag in ("--n", "--net", "--read-w", "--authorize-r", "--clip", "--installed", "--cho", "--show-part"):
         result = subprocess.run([*command[:-1], "--pond", "--user", "linxnu", flag], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
@@ -584,6 +604,9 @@ def encrypted_device():
         before = digest(path)
         with attached(path) as (parent, child, fd):
             selection = (uid, parent, child, path.stat().st_size, 512, 2 << 20, source.stat().st_size, "data")
+            result = probe(BUILD / "fixture-probe", fd, selection)
+            require(result.returncode == 65 and not result.stdout and result.stderr.count(RELEASED) == 1 and
+                    b"Partition rejected at LUKS signature\n" in result.stderr, "Unexpected encrypted probe")
             try:
                 with reader([FIXTURE], media_handles(fd, selection), RELEASED, report=inspection_status) as files:
                     files.inventory()
@@ -621,6 +644,13 @@ def devices(desktop=False):
                 if desktop:
                     window(fd, selection, kind, folder)
                 else:
+                    result = probe(BUILD / "fixture-probe", fd, selection)
+                    require(result.stdout == kind.split("-")[0].encode() + b"\n" and
+                            probe_report(result.returncode, result.stdout, result.stderr) and
+                            b" unmounted, " not in result.stderr, "Expected a read-only check without a mount")
+                    refused(BUILD / "media-probe", fd, selection, b"internal media")
+                    refused(BUILD / "fixture-probe", fd, (uuid4(), *selection[1:]), b"metadata")
+                    print(f"PASS {kind} headers verified on the selected GPT child without mounting")
                     with reader([FIXTURE], media_handles(fd, selection), RELEASED, report=report) as files:
                         check_summary(files)
                         refused(FIXTURE, fd, selection, b"claim")

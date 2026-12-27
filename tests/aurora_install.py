@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from assets import FONTS, RESOURCES
-from aurora import compare, report
+from aurora import compare, package_builds, report, requirements
 from compose import root_files, split_libraries
 from desktop_packages import PROFILE, require
 from roots import populate
@@ -20,6 +20,8 @@ def check(root):
 
 
 def verify(source):
+    for profile, paths in requirements().items():
+        require(package_builds(profile).keys() == paths.keys(), "Incomplete desktop package diagnostics")
     files = split_libraries(root_files("desktop", source, offline=True))
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder) / "linux"
@@ -42,6 +44,8 @@ def verify(source):
         require(status == 1 and all(any(reason in line and name in line for line in lines)
                                     for reason, name in (("Missing", "niri"), ("Different", "quickshell"),
                                                          ("Could not verify", library.name))), repr(lines))
+        require(all(any(package in line for line in lines) for package in ("niri-", "quickshell-", "qt6-declarative-")),
+                "Missing adapter package builds")
         print("PASS identified absent Niri, changed Quickshell and unexpected Qt library target")
 
 

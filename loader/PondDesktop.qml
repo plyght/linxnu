@@ -177,6 +177,33 @@ ShellRoot {
         exclusiveZone: Theme.sidebarOuterMargin + cardWidth
         mask: Region { item: stack }
 
+        readonly property bool shortcutsReady: popup === "" && !map.dragSession.active && !documents.item?.leaving
+
+        Shortcut {
+            sequence: "Alt+E"
+            context: Qt.ApplicationShortcut
+            autoRepeat: false
+            enabled: sidebar.shortcutsReady && !!documents.item
+            onActivated: access.openHome()
+        }
+
+        Shortcut {
+            sequence: "Alt+Return"
+            context: Qt.ApplicationShortcut
+            autoRepeat: false
+            enabled: sidebar.shortcutsReady && !!launcher.item?.hasTerminal
+            onActivated: launcher.item.launchTerminal()
+        }
+
+        Shortcut {
+            sequence: "Ctrl+Shift+Space"
+            context: Qt.ApplicationShortcut
+            autoRepeat: false
+            enabled: sidebar.launcherReady && !map.dragSession.active && !documents.item?.leaving &&
+                     (sidebar.popup === "" || sidebar.popup === "apps")
+            onActivated: launcher.item.toggle()
+        }
+
         function launch(id) {
             const space = NiriMsg.workspaces.find(row => row.id === id)
             if (!space || !launcherReady || map.dragSession.active)
@@ -336,6 +363,12 @@ ShellRoot {
                     if (!documents.item || map.dragSession.active)
                         return
                     sidebar.popup = ""
+                    if (documents.item.visible) {
+                        const win = Object.values(NiriMsg._windows).find(w =>
+                            w.appId === "org.quickshell" && w.title === "Files")
+                        if (win && !win.isFocused)
+                            NiriMsg.focusWindow(win.id)
+                    }
                     documents.item.show()
                 }
                 Text {

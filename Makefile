@@ -231,6 +231,10 @@ selected_adapters = $$(awk '/^Selected GTK icons$$/ { gtk=1 } /^Selected file ma
 MEDIA_COMMANDS = build/media-selected.s $(call selected_adapters,build/media-selected)
 MEDIA_SELECTED = $(SESSION_ROOT) $(MEDIA_SUPPORT) $(MEDIA_COMMANDS)
 MEDIA_SELECTED_RW = $(MEDIA_SELECTED) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
+.PHONY: mac-media-probe
+MEDIA_PROBE = -DLINXNU_ROOT -DLINXNU_MEDIA_PROBE $(MEDIA_SUPPORT) $(MAC_VOLUME) $(MEDIA_FRAMEWORKS)
+mac-media-probe: | build
+	$(MAC_CC) $(MEDIA_PROBE) -o build/media-probe
 mac-media-inspect:
 	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
 partition-inputs:
@@ -266,7 +270,8 @@ mac-partition: mac-media-inspect build/pasteboard build/playback
 	LINXNU_METAL_UPLOAD=required build/root-qs-egl --check-metal-buffers
 mac-media-fixture-inspect:
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
-mac-media-check: mac-media-inspect mac-desktop-root mac-media-fixture-inspect
+mac-media-check: mac-media-inspect mac-desktop-root mac-media-fixture-inspect mac-media-probe
+	$(MAC_CC) $(MEDIA_PROBE) -DLINXNU_MEDIA_FIXTURE -o build/fixture-probe
 	python3 -B tests/partition_reader.py --devices
 arm-media-check: arm-desktop-root
 	python3 -B tests/partition_reader.py --images $(ARM_RUN) build/ref-inspect

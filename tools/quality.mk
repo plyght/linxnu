@@ -121,6 +121,7 @@ typecheck:
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DLINXNU_PERSISTENCE -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c lab/root.c lab/volume.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/inspect.c
 	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DLINXNU_MEDIA_READER -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/inspect.c macos/storage.c
+	$(HOSTCC) -std=gnu11 -DLINXNU_ROOT -DLINXNU_MEDIA_READER -DLINXNU_MEDIA_PROBE -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/storage.c
 ifeq ($(shell uname -s),Darwin)
 typecheck: mac-check
 quality: format-check lint typecheck check

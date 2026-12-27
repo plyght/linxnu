@@ -149,6 +149,26 @@ def notification_center(bus, caller, cwd, errors, session, stream):
     print("PASS Pond listed two active notifications, replaced one and cleared both", flush=True)
 
 
+def shortcuts(session, stream, panel, shell, original):
+    def chord(*keys):
+        send_input(session.seat, [(1, k, 1) for k in keys] + [(1, k, 0) for k in reversed(keys)])
+
+    def close(window):
+        session.request({"Action": {"CloseWindow": {"id": window["id"]}}})
+        current = focused(session, panel, shell, "org.quickshell", 1)
+        require(current["id"] == original["id"], "Pond shortcut lost the Bash window")
+
+    chord(56, 28)
+    terminal = focused(session, panel, shell, "foot", 2)
+    require(terminal["workspace_id"] == original["workspace_id"], "Foot started on the wrong workspace")
+    close(terminal)
+    chord(29, 42, 57)
+    wait_for(session, stream, [*BASE, MENU], menu_ready, "Shortcut did not open app search")
+    chord(1)
+    wait_for(session, stream, BASE, ready, "Escape did not release the Apps keyboard grab")
+    print("PASS Pond shortcuts opened Foot and Apps and restored Bash", flush=True)
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, caller):
     names = available(bash)
     require("weston-simple-shm" in names, "Missing the Wayland application")
@@ -188,6 +208,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, caller
                                 lambda f: ready(f) and prompt(f) is not None, "Bash input cursor did not return")
             column = prompt(returned)
             require(abs(column - empty) <= 1, f"Search moved the Bash cursor from column {empty} to {column}")
+            shortcuts(session, stream, qs, shell, original)
             choose_north(session, stream)
             print("PASS Pond previewed North on the read-only Linux home and dismissed the picker", flush=True)
             type_line(session.seat, 'test "$USER" = linxnu || exit 44; test "$PWD" = /home/linxnu || exit 45; exit 43',

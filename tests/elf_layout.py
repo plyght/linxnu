@@ -37,6 +37,37 @@ def check(filename, library):
     reject(64 + 56 * elf.ph.index(constants) + 16, "Q", code[3])
     reject(64 + 56 * elf.ph.index(writable) + 8, "Q", constants[2])
     reject(64 + 56 * elf.ph.index(writable) + 4, "I", 7)
+    if library:
+        zero_tls(filename, elf, data)
+
+
+def zero_tls(filename, source, data):
+    template = bytearray(data)
+    tls, = source.phdr(7)
+    index = source.ph.index(tls)
+    header = 64 + 56 * index
+    address = (source.rx[5] + 7) & -8
+    offset = source.loads[-1][2]
+    struct.pack_into("<IIQQQQQQ", template, header, 7, 4, offset, address, address, 0, 16, 8)
+    sections, = struct.unpack_from("<Q", template, 40)
+    row = source.sections[".tdata"]
+    section = template.index(struct.pack("<IIQQQQIIQQ", *row), sections)
+    name = source.sections[".shstrtab"][4] + row[0]
+    template[name:name+7] = b".tbss\0\0"
+    struct.pack_into("<IIQQQQIIQQ", template, section, row[0], 8, 0x403, address, offset, 16, 0, 0, 8, 0)
+    accepted = Elf(filename, template)
+    image, _ = accepted.prepared()
+    require(image[header:header+56] == template[header:header+56], "changed zero TLS header")
+    for location, value in ((header + 32, 1), (header + 40, 0), (header + 48, 3),
+                            (header + 16, address + 8), (header + 8, offset - 8),
+                            (section + 8, 3), (section + 32, 8)):
+        invalid = bytearray(template)
+        struct.pack_into("<Q", invalid, location, value)
+        try:
+            Elf(filename, invalid)
+        except ValueError:
+            continue
+        raise ValueError(f"accepted incompatible zero TLS at {location}")
 
 
 if __name__ == "__main__":

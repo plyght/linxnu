@@ -404,8 +404,16 @@ static int same_file(const struct stat *before, int fd) {
 #endif
 }
 
+#ifdef LINXNU_MEDIA_PROBE
+#if !defined(LINXNU_MEDIA_READER) || defined(LINXNU_BLOCK_WRITES)
+#error The partition probe requires the read-only macOS verifier
+#endif
+int main(void) {
+    if (!getuid() || geteuid() != getuid() || getegid() != getgid()) return 64;
+#else
 long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
                 unsigned long long (*now)(void), exercise_fn exercise) {
+#endif
 #ifdef LINXNU_MEDIA_READER
     if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT") || getenv("LINXNU_DURABILITY")) return -1;
     const char *source = getenv("LINXNU_MEDIA_FD");
@@ -458,6 +466,16 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     if (flock(file.fd, LOCK_EX | LOCK_NB)) return -1;
 #endif
     enum volume_format format = select_volume(&file) ? detect(&file) : VOLUME_UNKNOWN;
+#ifdef LINXNU_MEDIA_PROBE
+    int valid = file.identity && !file.failed && file.count && file.count <= 4 && same_file(&info, file.fd) &&
+                linxnu_lease_live() && linxnu_media_identity(file.fd, &file.target, 0) == file.identity;
+    if (close(file.fd)) valid = 0;
+    if (file.identity && !linxnu_lease_end()) valid = 0;
+    if (!valid) return 125;
+    fputs("PASS selected child read-only, claim released\n", stderr);
+    if (format == VOLUME_UNKNOWN) return 65;
+    return puts(format == VOLUME_EXT4 ? "ext4" : "btrfs") < 0;
+#else
 #ifdef LINXNU_MEDIA_WRITE
     if (format != VOLUME_UNKNOWN && sync_file(&file)) {
         fputs("Partition flush unavailable before mount\n", stderr);
@@ -536,4 +554,5 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
         fputs("Volume rejected or session failed\n", stderr);
     }
     return result;
+#endif
 }

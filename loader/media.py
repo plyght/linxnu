@@ -109,6 +109,27 @@ def luks_detected(log):
     return b"Partition rejected at LUKS signature\n" in log.splitlines(keepends=True)
 
 
+def probe_report(status, output, log):
+    if log.splitlines(keepends=True).count(RELEASED) != 1:
+        raise DesktopMismatch("Could not confirm the partition check and release. No result accepted.")
+    if status == 65 and not output:
+        if luks_detected(log):
+            raise DesktopMismatch(LUKS_REFUSAL)
+        raise DesktopMismatch("The filesystem headers did not pass the read-only check. Leave Linux unchanged.")
+    if status or output not in (b"btrfs\n", b"ext4\n") or luks_detected(log):
+        raise DesktopMismatch("Unexpected partition check result. No result accepted.")
+    name = "Btrfs" if output == b"btrfs\n" else "ext4"
+    return [f"{name} headers matched. No filesystem was mounted.",
+            "This does not verify Linux Root, desktop compatibility or safe writes."]
+
+
+def probe_partition(uid, *, authorize=False):
+    with selected(uid, authorize=authorize) as (fd, selection), media_handles(fd, selection) as (fds, env):
+        result = subprocess.run([BUILD / "media-probe"], stdin=subprocess.DEVNULL, capture_output=True,
+                                pass_fds=fds, env=env, timeout=40)
+    return probe_report(result.returncode, result.stdout, result.stderr)
+
+
 def inspection_status(code, log):
     if code == 125 and luks_detected(log):
         raise DesktopMismatch(LUKS_REFUSAL)
@@ -650,6 +671,8 @@ def report_lines(report, *, account=False, required=()):
 def check_tools(args):
     programs = ["media-inspect"] if args.inspect or args.aurora_libs or args.prepare_commands else [
         service_name(args), "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
+    if args.probe:
+        programs = ["media-probe"]
     if args.desktop:
         programs.extend(["dbus-daemon", desktop_runner(args.app_egl, args.selected, True)])
         if args.clipboard:
@@ -671,6 +694,8 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False,
                                      description="Read one unmounted internal Linux GPT PARTUUID from standard input")
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--probe", action="store_true",
+                      help="Check filesystem headers without mounting or downloading Linux build inputs")
     mode.add_argument("--inspect", action="store_true", help="Resolve dependencies without starting programs")
     mode.add_argument("--aurora-libs", action="store_true",
                       help="Verify the three pinned Aurora 262 libraries read-only and cache them after release")
@@ -783,7 +808,7 @@ def main():
     elif args.require:
         parser.error("--require needs --prepare-commands or --setup")
     if (not args.desktop and (args.window or args.app_egl or args.metal_buffers or args.terminal or args.clipboard)) or (
-            (args.inspect or args.aurora_libs or args.prepare_commands) and (
+            (args.probe or args.inspect or args.aurora_libs or args.prepare_commands) and (
                 args.selected or args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
         parser.error("Use --window, --terminal, --clipboard, --app-egl and --metal-buffers with --desktop or --pond. "
                      "Use account, panel and terminal options to check or start a desktop.")
@@ -799,12 +824,17 @@ def main():
         if (args.authorize_read or args.read_write or args.choose) and not interactive():
             parser.error("Partition authorization requires a foreground macOS terminal and a regular user account.")
         with metal_buffers(args.metal_buffers, selected=args.selected, partition=True):
-            if (limit or args.aurora_libs) and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
+            if (limit or args.aurora_libs or args.probe) and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
                 raise DesktopMismatch("Run preparation from the project directory with a local build folder.")
             if args.setup:
                 os.umask(0o077)
                 setup_reader(args)
             else:
+                if args.probe:
+                    if sys.platform != "darwin" or not unprivileged() or os.uname().machine != "arm64":
+                        raise DesktopMismatch("The partition check requires a regular user on Apple silicon macOS.")
+                    os.umask(0o077)
+                    build_tools("arch", "mac-media-probe")
                 check_tools(args)
             if args.choose:
                 choice = choose_partition()
@@ -828,6 +858,8 @@ def main():
                     if snapshot(uid) != choice or not interactive():
                         raise DesktopMismatch("Could not recheck the selected partition. PARTUUID withheld.")
                     print(f"Verified Linux Root PARTUUID (keep private) {uid}", file=sys.stderr)
+            elif args.probe:
+                result = probe_partition(uid, authorize=args.authorize_read)
             elif args.aurora_libs:
                 result = prepare_libraries(inspection(uid, authorize=args.authorize_read))
             elif args.prepare_commands:

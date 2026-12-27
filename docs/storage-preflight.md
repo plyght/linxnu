@@ -21,7 +21,9 @@ fails. This comparison cannot prove a clean shutdown, inspect filesystem
 metadata, verify every app or confirm access from macOS. Files could also
 change before launch. The Mac repeats its own checks on the selected volume.
 
-[Aurora first boot](https://github.com/aurora-silicon/aurora-platform/blob/94ff350e9f6370fc8ecc8263f1b17cd84c3f77af/README.md)
+The [native installer](https://github.com/aurora-silicon/aurora-installer/blob/f3b9df5745025ddc7dcfc0087171cd0c9f19f9f0/macOS/Sources/AuroraAppleInstallerApp/OnePage/OnePageInstallerView.swift#L309-L317)
+starts with encryption off for Arch in that revision.
+[Aurora first boot](https://github.com/aurora-silicon/aurora-platform/blob/94ff350e9f6370fc8ecc8263f1b17cd84c3f77af/README.md#L33-L38)
 can encrypt the root partition during setup. The downloadable Btrfs image
 does not establish the format of an installed system. If the Mac reader
 sees a LUKS signature on the selected partition, it stops before mounting.
@@ -54,6 +56,18 @@ ID after the desktop and account pass setup, explicitly request it with
 `python3 -B loader/media.py --setup --choose --show-partuuid --user NAME --authorize-read`.
 Keep the terminal output private. The ID is withheld on a failed check.
 Writable launches require the full PARTUUID and reject `--choose`.
+
+For a smaller read-only check, run
+`python3 -B loader/media.py --probe --choose --authorize-read` from the
+source directory in a native Apple silicon terminal. This builds a
+small verifier with Apple’s command line tools. It needs no Linux kit,
+network, Linux username or graphical session. It checks and claims the
+selected unmounted child through IOKit and Disk Arbitration and reads
+up to four 4 KiB blocks for filesystem headers. It never mounts or writes.
+It recognizes a LUKS signature and checks the supported ext4 or Btrfs
+headers. Only a confirmed release yields a filesystem result. A matching
+header alone cannot distinguish Boot from Root, verify an account or
+predict whether a write will succeed.
 
 - Check the whole disk is internal, physical and GPT. Compare names, content,
   sizes and parent links. Require matching partition IDs from both
@@ -255,8 +269,10 @@ installed graphics files against all three profiles. These include Niri,
 Quickshell, their libraries, Qt plugins and keyboard data. The check returns
 file fingerprints and status codes for fixed package paths. Setup lists
 missing, different or unreadable paths from the closest profile. It
-prepares Bash separately from the installation. On Aurora 262 it also
-checks libsystemd and libudev against their pinned hashes and links.
+also shows the expected package versions for those files. Keep the
+installed packages as they are. Setup prepares Bash separately from
+the installation. On Aurora 262 it also checks libsystemd and libudev
+against their pinned hashes and links.
 After releasing the partition it caches those libraries and the prepared
 command code on the Mac, compiles the desktop and checks Metal. It then
 reopens the partition read-only to verify the files and the user's home.

@@ -69,6 +69,15 @@ Item {
         commands = names
     }
 
+    readonly property bool hasTerminal: ready && commands.includes("foot")
+
+    function launchTerminal() {
+        if (!hasTerminal || menu.visible)
+            return
+        link.write("foot\n")
+        link.flush()
+    }
+
     function launch(index) {
         if (!menu.visible || index < 0 || index >= commands.length)
             return
