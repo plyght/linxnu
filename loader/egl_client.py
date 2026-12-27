@@ -2,6 +2,7 @@ import copy
 import struct
 
 from elf import require
+import gtk_egl
 
 LINKED_VULKAN = {
     "weston-simple-vulkan": frozenset("""
@@ -93,17 +94,17 @@ def needs_egl(images):
     return required <= {image.name for image in images}
 
 
-def check_programs(objects, records):
+def check_programs(objects, records, *, gtk_gl=False):
     scratch = []
     for obj in objects:
-        if obj.elf.name in ("libc.so.6", WAYLAND_CLIENT, "libEGL.so.1", "libGLESv2.so.2", VULKAN_LOADER):
+        if obj.elf.name in ("libc.so.6", WAYLAND_CLIENT, "libEGL.so.1", "libGLESv2.so.2", VULKAN_LOADER, gtk_egl.EPOXY):
             obj = copy.copy(obj)
             obj.refs = obj.refs.copy()
             obj.labels = {}
             obj.adapt = []
         scratch.append(obj)
     require(any(obj.elf.name == "libc.so.6" for obj in objects), "missing EGL C runtime")
-    programs(scratch, records)
+    programs(scratch, records, gtk_gl=gtk_gl)
 
 
 def vulkan_imports(graph, initial):
@@ -123,7 +124,7 @@ def vulkan_imports(graph, initial):
     return {"vkGetInstanceProcAddr"}
 
 
-def programs(objects, records):
+def programs(objects, records, *, gtk_gl=False):
     clients = []
     vulkan = set()
     mask = []
@@ -135,9 +136,13 @@ def programs(objects, records):
             vulkan.update(vulkan_imports(graph, record[-1]))
             mask.append(2)
             continue
+        if gtk_gl and not active and gtk_egl.eligible(obj.elf for obj in graph):
+            mask.append(3)
+            continue
         mask.append(int(active))
         if active:
             clients.append(graph[0])
+    require(not gtk_gl or 3 in mask, "no selected app uses the supported GTK 4 Wayland libraries")
     if not any(mask):
         return mask, []
     images = {obj.elf.name: obj for obj in objects}
@@ -147,6 +152,8 @@ def programs(objects, records):
         export(images["libc.so.6"], {"__cxa_atexit": "guest_cxa_atexit"})
         export(images[WAYLAND_CLIENT], {"wl_display_dispatch_queue_timeout": "wl_dispatch_timeout"})
         dispatch(images, (VULKAN_LOADER,), vulkan, slots)
+    if gtk_gl:
+        gtk_egl.prepare(images, slots)
     return mask, slots
 
 

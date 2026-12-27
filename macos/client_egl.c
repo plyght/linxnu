@@ -169,7 +169,11 @@ int desktop_egl_start(void) {
     size_t i = 0;
     while (*name && i < egl_count) {
         void *target;
-        if (!strncmp(name, "vk", 2)) target = blocked;
+        if (!strncmp(name, "vk", 2) || !strcmp(name, "gtkUnavailable")) target = blocked;
+        else if (!strncmp(name, "gtk_optional_", 13)) {
+            target = lx_egl_resolve(name + 13);
+            if (!target) target = blocked;
+        }
         else if (!strcmp(name, "eglGetPlatformDisplay")) target = platform_display;
         else if (!strcmp(name, "eglCreatePlatformWindowSurface")) target = platform_window;
         else if (!strncmp(name, "glX", 3) || !strncmp(name, "glLoad", 6) ||

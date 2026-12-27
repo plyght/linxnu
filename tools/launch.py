@@ -58,9 +58,12 @@ def metal_buffers(enabled, *, selected=False, partition=False, runner=None):
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *files], env=env, check=True,
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         if selected:
-            commands = subprocess.check_output([programs[-1], "--list-command-libraries"], stdin=subprocess.DEVNULL,
+            commands = subprocess.check_output([programs[-1], "--list-command-graphics"], stdin=subprocess.DEVNULL,
                                                env=env, timeout=20)
-            if any(b"libvulkan.so.1" in line.split(b"\t")[1:] for line in commands.splitlines()):
+            modes = [line.partition(b"\t")[2] for line in commands.splitlines()]
+            if not modes or not set(modes) <= {b"default", b"EGL", b"Vulkan", b"GTK GLES"}:
+                raise MetalUnavailable("The command set did not report its graphics requirements. Run setup again.")
+            if b"Vulkan" in modes:
                 subprocess.run([sys.executable, "-B", "gpu/moltenvk.py", "--offline"], check=True, env=env,
                                cwd=BUILD.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         for program in programs:

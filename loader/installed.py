@@ -379,9 +379,16 @@ class Files:
             optional(name)
         return bundle, excluded
 
-    def select_desktop(self, limit, required=(), *, linux=False, profile=None, discover=False):
+    def select_desktop(self, limit, required=(), *, linux=False, profile=None, discover=False, gtk_gl=False):
         launchers = self.launchers() if discover else {}
         bundle, excluded = self.select(limit, required, linux, desktop=True, profile=profile, launchers=launchers)
+        if gtk_gl:
+            try:
+                check_programs(bundle.objects, bundle.programs, gtk_gl=True)
+            except ValueError as error:
+                raise LauncherError("--gtk-gl needs a supported GTK 4 Wayland app and compatible graphics libraries. "
+                                    "Select a matching app or repeat setup without --gtk-gl.") from error
+            bundle.gtk_gl = bundle.egl = True
         return DesktopSelection(self, bundle, excluded, launchers)
 
     def report(self, count, excluded=None):
@@ -445,6 +452,8 @@ class DesktopSelection:
                 "Redirected desktop output")
         self.files.report(len(self.bundle.programs), self.excluded if verbose else None)
         print("Selected graphics", "EGL" if self.egl else "Wayland")
+        if self.bundle.gtk_gl:
+            print("Selected GTK 4 GLES")
         if self.bundle.vulkan:
             print("Selected Vulkan")
         if gtk_icons.prepare(self.bundle.objects, self.bundle.programs):
@@ -466,6 +475,7 @@ class Bundle:
         self.programs = []
         self.ids = {}
         self.egl = False
+        self.gtk_gl = False
         self.vulkan = False
         self.modules = []
         self.desktop = None
@@ -510,7 +520,7 @@ class Bundle:
         with tempfile.TemporaryDirectory(dir=path.parent) as work:
             target = Path(work) / "installed.s"
             write_bundle(target, self.linux, self.objects, self.programs, sources, files.measured_modules(self.modules),
-                         adjacent=self.adjacent, scripts=files.scripts.items())
+                         adjacent=self.adjacent, scripts=files.scripts.items(), gtk_gl=self.gtk_gl)
             target.replace(path)
 
 
@@ -530,9 +540,12 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true")
     actions.add_argument("--desktop", action="store_true")
+    parser.add_argument("--gtk-gl", action="store_true", help="Prepare GTK 4 Wayland apps for OpenGL ES")
     parser.add_argument("--installed-apps", action="store_true",
                         help="Prioritize installed desktop entries and select their display helpers")
     args = parser.parse_intermixed_args()
+    if args.gtk_gl and (not args.desktop or args.select is None):
+        parser.error("--gtk-gl requires --desktop and --select")
     if args.installed_apps and (not args.desktop or args.select is None):
         parser.error("--installed-apps requires --desktop and --select")
     command = [*shlex.split(args.runner), args.reader.resolve()]
@@ -564,7 +577,8 @@ def main():
                 print(name)
             return
         if args.desktop and args.select is not None:
-            selection = files.select_desktop(args.select, args.programs, linux=args.linux, discover=args.installed_apps)
+            selection = files.select_desktop(args.select, args.programs, linux=args.linux,
+                                             discover=args.installed_apps, gtk_gl=args.gtk_gl)
         elif args.select is not None:
             bundle, excluded = files.select(args.select, args.programs, args.linux)
             count = len(bundle.programs)

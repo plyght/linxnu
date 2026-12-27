@@ -590,7 +590,7 @@ jobs:
           make -k "$@" -o "$target-inspect" -o "$target-winit-root" -o "$target-quickshell-root" -o "$target-bus" \
             "$target-file-manager-check" "$target-gnome-check" "$target-audio-check" \
             INSTALLED_IMAGE="$image" SELECTED_LIMIT=7 \
-            SELECTED_COMMANDS="--installed-apps pcmanfm l3afpad aplay nautilus gnome-text-editor sqlite3"
+            SELECTED_COMMANDS="--gtk-gl --installed-apps pcmanfm l3afpad aplay nautilus gnome-text-editor sqlite3"
   desktop:
     env:
       LINXNU_DESKTOP_PACKAGES: aurora

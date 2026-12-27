@@ -65,9 +65,10 @@ def exercise(editor, x11, cwd, image, check, errors, compositor, panel, bash, wr
                 "Document or backup changed after reopening the Linux filesystem")
         if after_remount is not None:
             after_remount(reader.shell)
+    return log
 
 
-def run(path, *args, editor, x11=(), after_remount=None):
+def run(path, *args, editor, x11=(), after_remount=None, check_session=None):
     require(len(args) >= 5, "Expected Niri, Quickshell, commands, writable service and dbus-daemon")
     commands = [[*args[:-5], Path(binary).resolve()] for binary in args[-5:]]
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as errors, root_image(path) as original:
@@ -80,8 +81,10 @@ def run(path, *args, editor, x11=(), after_remount=None):
             image.flush()
             os.fsync(image.fileno())
             try:
-                exercise(editor, x11, cwd, image, check, errors, *commands, after_remount=after_remount)
+                log = exercise(editor, x11, cwd, image, check, errors, *commands, after_remount=after_remount)
+                if check_session is not None:
+                    check_session(log)
             except Exception:
-                sys.stderr.buffer.write(os.pread(errors.fileno(), 16384, 0))
+                sys.stderr.buffer.write(os.pread(errors.fileno(), 32768, 0))
                 raise
         require(not os.listdir(cwd) and before == digest(path), "Host directory or source image changed")

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -60,7 +61,7 @@ def focused(app, session, client, title, browser=None):
 def close(app, session, window):
     require(app.process.poll() is None, "GNOME application exited before verification")
     session.request({"Action": {"CloseWindow": {"id": window}}})
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
     while running(app):
         require(time.monotonic() < deadline, "GNOME application did not exit")
     require(app.process.poll() == 0, "GNOME application failed on exit")
@@ -162,6 +163,59 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
     return {b"notes.txt": None, REVISED: UPDATED}
 
 
+def graphics(log):
+    apps = sorted(re.findall(rb"GTK GLES completed /usr/bin/([^\n]+)", log))
+    require(apps == [b"gnome-text-editor", b"nautilus"], "Both GNOME applications must complete with GLES")
+    metal = sys.platform == "darwin"
+    renderer = b"ANGLE Metal Renderer" if metal else b"llvmpipe"
+    displays = re.findall(rb"Wayland GLES renderer (.+)", log)
+    reports = re.findall(rb"Wayland EGL shared buffers (\d+) submitted, (\d+) released, "
+                         rb"(\d+) callbacks, (\d+) peak in flight, (\d+) cancelled on unmap", log)
+    windows = re.findall(rb"App EGL submitted (\d+) BGRA bytes, (\d+) frames at (\d+)x(\d+)", log)
+    require(len(displays) == len(windows) + 1 and all(renderer in name for name in displays) and
+            len(reports) == len(windows) >= 3, "Missing renderer, GNOME window or rename popover")
+    counts = []
+    for report in reports:
+        sent, released, done, peak, cancelled = map(int, report)
+        require(sent == released == done + cancelled and cancelled <= 1 and 1 <= peak <= min(sent, 2),
+                "Incomplete GTK buffer retirement")
+        counts.append(sent)
+    require(sorted(counts) == sorted(int(w[1]) for w in windows) and all(int(w[0]) for w in windows),
+            "Mismatched GTK frame counts")
+    total = sum(counts)
+    size = sum(int(w[0]) for w in windows)
+    if metal:
+        transfers = re.findall(rb"App Metal shared memory (\d+) GPU transfers, (\d+) CPU copies, "
+                               rb"(\d+)/(\d+) pools verified", log)
+        require(len(transfers) == 2 and all(int(a) and not int(b) and not int(c) and int(d)
+                                            for a, b, c, d in transfers) and
+                sum(int(row[0]) for row in transfers) == total, "Missing GTK GPU transfers or CPU fallback")
+        for stage, expected in ((b"App export", 2), (b"import", 1)):
+            rows = re.findall(rb"Metal " + stage + rb" (\d+) submitted, (\d+) deferred, (\d+) completed", log)
+            require(len(rows) == expected and all(a == b == c for a, b, c in rows)
+                    and sum(int(row[0]) for row in rows) == total, "Incomplete GTK Metal transfer")
+        imported = re.findall(rb"Niri Metal transfers (\d+) snapshots, (\d+) pools, (\d+) BGRA bytes", log)
+        require(len(imported) == 1 and tuple(map(int, imported[0])) ==
+                (total, sum(int(row[3]) for row in transfers), size), "Niri missed a GTK Metal frame")
+    else:
+        uploads = re.findall(rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
+                             rb"(\d+)/(\d+) pools verified, (\d+) bytes matched", log)
+        require(len(uploads) == 1 and tuple(map(int, uploads[0])) ==
+                (0, total, int(uploads[0][3]), int(uploads[0][3]), size) and int(uploads[0][3]) >= len(windows),
+                "Niri missed a GTK reference frame")
+    print(f"PASS GTK 4 Nautilus and Text Editor on {renderer.decode()}, "
+          f"{total} frames, {size} bytes across {len(windows)} windows")
+
+
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), *sys.argv[2:], editor=manage, after_remount=check_databases)
+    args = sys.argv[2:]
+    gl = args[:1] == ["--gtk-gl"]
+    if gl:
+        args.pop(0)
+        if sys.platform == "darwin":
+            os.environ["LINXNU_METAL_UPLOAD"] = "required"
+        else:
+            os.environ.update(LINXNU_METAL_UPLOAD="verify", LINXNU_APP_TRANSFER="verify", LINXNU_METAL_PIPELINE="1")
+    run(Path(sys.argv[1]), *args, editor=manage, after_remount=check_databases,
+        check_session=graphics if gl else None)
     print("PASS GNOME rename, contents, ownership and permissions after a read-only remount")

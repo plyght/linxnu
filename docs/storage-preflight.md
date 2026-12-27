@@ -659,6 +659,22 @@ the editor, saves, verifies the contents while both windows are open,
 then checks contents, permissions and ownership after a read-only remount.
 Setup and launch leave the user's file associations intact.
 
+For GTK 4 rendering through OpenGL ES, add `--gtk-gl` to setup only.
+Setup checks the exact builds of GTK, libepoxy, libwayland-egl and
+libwayland-client. It stops if no selected app qualifies. The
+[adapter](../loader/gtk_egl.py) routes the supported libepoxy calls
+to the Wayland EGL bridge. It requests GLES in the selected app
+processes without writing settings to the Linux home. The Mac path
+uses ANGLE and Metal. The Linux reference uses Mesa llvmpipe.
+The test checks frame releases, transfers and the application renderers.
+These checks cannot establish the refresh rate on a physical display.
+
+GTK [uses transparent texture borders](https://github.com/GNOME/gtk/blob/4.24.2/gsk/gpu/gskgldevice.c#L143-L194).
+If the [Metal backend](https://github.com/google/angle/blob/c053bf85793bbb83016b1196d04e5df3594b9bcc/src/libANGLE/renderer/metal/DisplayMtl.mm#L963)
+lacks that sampler mode, the bridge repeats the outermost pixel.
+Images with transparent edges can look different. Setup without
+`--gtk-gl` keeps the default GTK rendering path.
+
 Nautilus created its SQLite tag database on the writable test home.
 After a clean close, the test checks four tables and the starred-file
 schema on a fresh read-only mount. This does not check the whole database.

@@ -711,7 +711,7 @@ static int compatible(EGLDisplay dpy,EGLConfig config) {
 
 static EGLBoolean choose(EGLDisplay dpy, const EGLint *requested, EGLConfig *configs, EGLint count, EGLint *found) {
     EGLint settings[65];
-    if (dpy != w.native || !found || count < 0) return EGL_FALSE;
+    if (dpy != w.native || !found || (configs && count < 0)) return EGL_FALSE;
     int n=0, types=0;
     while (requested && n < 64 && requested[n] != EGL_NONE) {
         settings[n] = requested[n];
@@ -1158,7 +1158,7 @@ static void copy_image(GLuint src, GLenum source, GLint level, GLint sx, GLint s
 }
 #endif
 
-#if !defined(__APPLE__) || defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
+#if !defined(__APPLE__) || defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT) || defined(LINXNU_DESKTOP_COMMANDS)
 static int gl_extension(const char *name) {
     const char *list = (const char *)gl_string(GL_EXTENSIONS);
     size_t size = strlen(name);
@@ -1174,18 +1174,31 @@ static int gl_extension(const char *name) {
 
 #endif
 
+#if defined(LINXNU_WINIT) || defined(LINXNU_DESKTOP_COMMANDS)
+static int native_border(void) {
+    const char *version = (const char *)gl_string(GL_VERSION);
+    return (version && !strncmp(version,"OpenGL ES 3.2",13)) ||
+           gl_extension("GL_EXT_texture_border_clamp") || gl_extension("GL_OES_texture_border_clamp");
+}
+#endif
+
+#ifdef LINXNU_DESKTOP_COMMANDS
+extern int gtk_active __asm__("_lx_gtk_active");
+static void (*native_sampler)(GLuint,GLenum,GLint);
+
+static void gtk_sampler(GLuint sampler, GLenum pname, GLint value) {
+    if (value == 0x812d && (pname == GL_TEXTURE_WRAP_S || pname == GL_TEXTURE_WRAP_T) && !native_border())
+        value = GL_CLAMP_TO_EDGE;
+    native_sampler(sampler,pname,value);
+}
+#endif
+
 #if defined(PACKAGED_WAYLAND) || defined(LINXNU_WINIT)
 static PFNGLSHADERSOURCEPROC native_shader;
 
 #ifdef LINXNU_WINIT
 static PFNGLTEXPARAMETERIPROC native_parameter;
 static EGLContext resize_context;
-
-static int native_border(void) {
-    const char *version = (const char *)gl_string(GL_VERSION);
-    return (version && !strncmp(version,"OpenGL ES 3.2",13)) ||
-           gl_extension("GL_EXT_texture_border_clamp") || gl_extension("GL_OES_texture_border_clamp");
-}
 
 static void texture_parameter(GLenum target, GLenum pname, GLint value) {
     if (value == 0x812d && target == GL_TEXTURE_2D &&
@@ -1408,6 +1421,12 @@ static void delete_textures(GLsizei count, const GLuint *names) {
 #endif
 
 void *lx_egl_resolve(const char *name) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (gtk_active && native_proc && name && !strcmp(name,"glSamplerParameteri")) {
+        native_sampler = (void (*)(GLuint,GLenum,GLint))native_proc(name);
+        return native_sampler ? gtk_sampler : NULL;
+    }
+#endif
 #ifdef LINXNU_WINIT
     if (name && !strcmp(name,"glTexParameteri") && native_parameter) return texture_parameter;
 #ifdef __APPLE__

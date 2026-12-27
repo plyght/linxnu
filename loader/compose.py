@@ -358,13 +358,13 @@ def client_resources(programs, objects):
             if objects[record[4]].elf.name == "weston-image" for path, (size, digest) in DECORATIONS.items()]
 
 
-def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False, scripts=()):
+def write_bundle(path, linux, objects, programs, files, modules=(), adjacent=False, scripts=(), *, gtk_gl=False):
     require(len(files) == len(objects) and 0 < len(programs) <= MAX_IMAGES, "invalid program table")
     extras = [(i, p, len(data), file_digests(data)) for i, p, data in modules]
     extras.extend((MAX_IMAGES, p, len(data), file_digests(data)) for p, data in scripts)
     extras.extend(client_resources(programs, objects))
     require(len(extras) <= MAX_IMAGES, "too many extra source files")
-    mask, slots = egl_client.programs(objects, programs)
+    mask, slots = egl_client.programs(objects, programs, gtk_gl=gtk_gl)
     with path.open("w") as target:
         loader = objects[1]
         adapters = loader.adapt

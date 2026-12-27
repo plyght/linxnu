@@ -75,6 +75,7 @@ static int command_resumed;
 
 #if defined(BUNDLE) || defined(LINXNU_CLIENT_EGL)
 void *egl_slots[256] __asm__("_lx_egl_slots");
+int gtk_active __asm__("_lx_gtk_active");
 #endif
 #if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
 int session_graphics;
@@ -538,14 +539,34 @@ static word *session_stack(void) {
     const word random_bytes = (word)cursor;
     cursor -= launch->used;
     memcpy(cursor, launch->data, launch->used);
-    word info[SESSION_ARGS + 3];
+    static const char *const settings[] = {
+        "GDK_BACKEND=wayland", "GDK_DISABLE=gl-api:glx:vulkan:dmabuf", "GSK_RENDERER=gl",
+        "GDK_GL_DISABLE=base-instance:buffer-storage:external-objects:blend-func-extended:debug"
+    };
+    enum { GRAPHICS_SETTINGS = sizeof settings / sizeof *settings };
+    word info[SESSION_ARGS + 3 + GRAPHICS_SETTINGS];
     unsigned used = 0;
     info[used++] = launch->argc;
     for (unsigned i = 0; i < launch->argc; ++i)
         info[used++] = (word)cursor + launch->offsets[i];
     info[used++] = 0;
-    for (unsigned i = 0; i < launch->envc; ++i)
-        info[used++] = (word)cursor + launch->offsets[launch->argc + i];
+    word base = (word)cursor;
+    unsigned preset = 0;
+#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+    if (gtk_active) preset = GRAPHICS_SETTINGS;
+#endif
+    for (unsigned i = 0; i < preset; ++i) {
+        size_t length = strlen(settings[i]) + 1;
+        cursor -= length;
+        memcpy(cursor, settings[i], length);
+        info[used++] = (word)cursor;
+    }
+    for (unsigned i = 0; i < launch->envc; ++i) {
+        word value = base + launch->offsets[launch->argc + i];
+        unsigned j = 0;
+        while (j < preset && strncmp((const char *)value, settings[j], strcspn(settings[j], "=") + 1)) ++j;
+        if (j == preset) info[used++] = value;
+    }
     info[used++] = 0;
 #ifdef BUNDLE
     const unsigned char *program = (const unsigned char *)images[0].text;
@@ -602,6 +623,7 @@ static int run_processes(int channel) {
             if (getpid() != initial_pid) return session_reexec(command_requests, broker_pid, command_services);
 #endif
             session_graphics = bundle_egl[session_args()->program];
+            gtk_active = session_graphics == 3;
             if (!(command_services & SESSION_WAYLAND) || !desktop_egl_start()) return 126;
 #else
             return 126;
@@ -619,6 +641,7 @@ static int run_processes(int channel) {
 #ifdef LINXNU_DESKTOP_COMMANDS
 #ifdef LINXNU_CLIENT_EGL
         if (session_graphics && (!desktop_egl_stop() || status == LONG_MIN)) return 126;
+        if (gtk_active) fprintf(stderr, "GTK GLES completed %.79s\n", module_path(0));
 #endif
         if (command_events) desktop_events_reset();
         command_events = 0;
@@ -895,7 +918,8 @@ int main(int argc, char **argv) {
 #endif
 #if defined(BUNDLE) && defined(LINXNU_DESKTOP_COMMANDS)
     int libraries = argc == 2 && !strcmp(argv[1], "--list-command-libraries");
-    if (libraries || (argc == 2 && !strcmp(argv[1], "--list-commands"))) {
+    int graphics = argc == 2 && !strcmp(argv[1], "--list-command-graphics");
+    if (graphics || libraries || (argc == 2 && !strcmp(argv[1], "--list-commands"))) {
         if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT) return 125;
         for (slot i = 0; i < bundle_count; ++i) {
 #ifndef LINXNU_CLIENT_EGL
@@ -905,6 +929,11 @@ int main(int argc, char **argv) {
             slot app = program->objects[0];
             if (!program->count || program->count > BUNDLE_LIMIT || app >= glibc_count ||
                 fputs(bundle_files[app].path, stdout) == EOF) return 125;
+            if (graphics) {
+                static const char *const backends[] = {"default", "EGL", "Vulkan", "GTK GLES"};
+                unsigned index = bundle_egl[i];
+                if (index >= sizeof backends / sizeof *backends || printf("\t%s", backends[index]) < 0) return 125;
+            }
             if (libraries) {
                 for (slot j = 1; j < program->count; ++j) {
                     slot index = program->objects[j];

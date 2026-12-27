@@ -186,9 +186,9 @@ def write_commands(commands, stem="media-selected"):
             "Run make mac-media-selected, then use --check-desktop --selected before launch."]
 
 
-def select_commands(files, limit, required, *, profile=None, linux=False, discover=False):
+def select_commands(files, limit, required, *, profile=None, linux=False, discover=False, gtk_gl=False):
     try:
-        return files.select_desktop(limit, required, profile=profile, linux=linux, discover=discover)
+        return files.select_desktop(limit, required, profile=profile, linux=linux, discover=discover, gtk_gl=gtk_gl)
     except (MissingPythonPackage, LauncherError) as error:
         raise DesktopMismatch(str(error)) from error
     except ValueError as error:
@@ -247,7 +247,7 @@ def check_desktop_programs(files):
     return profiles[0]
 
 
-def installation(source, limit, required, *, linux=False, discover=False):
+def installation(source, limit, required, *, linux=False, discover=False, gtk_gl=False):
     from desktop import AURORA_INDEX, INDEXES, INDEX_PATH
     from desktop_inputs import read_pond
 
@@ -270,7 +270,7 @@ def installation(source, limit, required, *, linux=False, discover=False):
                 libraries = base_libraries(files, inputs=BASE_LIBS)
             except ValueError as error:
                 raise DesktopMismatch("The installed systemd libraries do not match the Aurora 262 build.") from error
-        commands = select_commands(files, limit, required, profile=profile, linux=linux, discover=discover)
+        commands = select_commands(files, limit, required, profile=profile, linux=linux, discover=discover, gtk_gl=gtk_gl)
         shell = read_pond(files)
     require(files.released, "Incomplete partition release")
     return profile, libraries, commands, shell
@@ -281,7 +281,8 @@ def setup_desktop(uid, args):
     from pond import seed_shell
 
     source = inspection(uid, authorize=args.authorize_read)
-    profile, libraries, commands, shell = installation(source, args.setup, args.require, discover=args.installed_apps)
+    profile, libraries, commands, shell = installation(source, args.setup, args.require,
+                                                      discover=args.installed_apps, gtk_gl=args.gtk_gl)
     print(f"Matched {profile}. Released the partition before building {len(commands.names)} commands.", flush=True)
     if args.installed_apps:
         selected = sum(name in commands.names and (not terminal or "foot" in commands.names)
@@ -751,6 +752,7 @@ def main():
     parser.add_argument("--x11-app", metavar="NAME", action="append", default=[],
                         help="Prepare an X11 program and its helpers with --setup or add it to Apps with --pond. "
                              "Repeat for more programs.")
+    parser.add_argument("--gtk-gl", action="store_true", help="Prepare compatible GTK 4 apps for OpenGL ES at setup")
     parser.add_argument("--installed-apps", action="store_true",
                         help="Prioritize installed launchers during setup or list the verified programs in Pond.")
     parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
@@ -775,6 +777,8 @@ def main():
         parser.error("--drag-out requires --pond")
     if args.timing and not args.pond:
         parser.error("--timing requires --pond")
+    if args.gtk_gl and args.setup is None:
+        parser.error("--gtk-gl requires --setup")
     if args.installed_apps and not args.pond and args.setup is None:
         parser.error("--installed-apps requires --pond or --setup")
     if (args.app or args.terminal_app) and not args.pond:
