@@ -5,6 +5,24 @@
 #include <math.h>
 #include <string.h>
 
+static void screens(void) {
+    assert(lx_display_millihertz(120,1.0/120) == 120000);
+    assert(lx_display_millihertz(144,1.0/144) == 120000);
+    assert(lx_display_millihertz(120,1001.0/120000) == 119880);
+    assert(lx_display_millihertz(60,1001.0/60000) == 59940);
+    assert(lx_display_millihertz(60,1.0/60) == 60000);
+    assert(lx_display_millihertz(59,1001.0/60000) == 59940);
+    assert(lx_display_millihertz(60,1.0/120) == 60000);
+    assert(lx_display_millihertz(24,1001.0/24000) == 23976);
+    assert(lx_display_millihertz(0,1.0/90) == 90000);
+    assert(lx_display_millihertz(0,0) == 60000);
+    assert(lx_display_millihertz(144,NAN) == 120000);
+    assert(lx_display_millihertz(75,INFINITY) == 75000);
+    assert(lx_display_millihertz(90,-1) == 90000);
+    assert(lx_display_millihertz(60,2.0) == 60000);
+    puts("PASS AppKit screen intervals preserve fractional rates and cap requests at 120 Hz");
+}
+
 static void cadence(void) {
     struct lx_pacing p = {
         .ticks = 8,
@@ -176,6 +194,7 @@ static void suspend_delivery(void) {
 int main(void) {
     assert(!lx_microseconds(NAN) && !lx_microseconds(INFINITY) && !lx_microseconds(-1));
     assert(!lx_microseconds(1e20) && lx_microseconds(1.0/120) == 8333);
+    screens();
     cadence();
     summary();
     missing();

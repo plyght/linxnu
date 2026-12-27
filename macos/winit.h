@@ -10,6 +10,14 @@ int desktop_winit_control(const char *, int);
 #ifdef LINXNU_WINDOW
 enum { LX_WAIT_METAL = 1, LX_WAIT_LINK = 2 };
 
+static inline int lx_display_millihertz(long maximum, double minimum_interval) {
+    int hz = maximum <= 0 ? 60 : maximum < 120 ? (int)maximum : 120;
+    if (!(minimum_interval > 0 && minimum_interval <= 1.0)) return hz*1000;
+    double rate = minimum_interval <= 1.0/120 ? 120000 : 1000.0/minimum_interval;
+    if (maximum > 0 && rate >= (hz+1)*1000) return hz*1000;
+    return (int)(rate+0.5);
+}
+
 struct lx_delivery {
     unsigned waiting;
     int offscreen;

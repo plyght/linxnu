@@ -305,7 +305,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
     char _reportedScale;
-    int _reply, _argc, _notice, _reportedHz;
+    int _reply, _argc, _notice, _reportedMillihertz;
     char **_argv;
 }
 @property (nonatomic, readonly) int status;
@@ -373,13 +373,14 @@ static int present(void *context, const struct lx_frame *frame) {
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
-- (int)refresh {
+- (int)refreshMillihertz {
     NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
-    int hz = (int)MIN(120,MAX(1,screen.maximumFramesPerSecond));
-    _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30,hz),hz,hz);
-    if (_running && !_closing && _window.screen && hz != _reportedHz &&
-        [_view send:LX_REFRESH code:0 value:hz*1000]) _reportedHz = hz;
-    return hz;
+    int rate = lx_display_millihertz(screen.maximumFramesPerSecond,screen.minimumRefreshInterval);
+    float hz = rate/1000.0f;
+    _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30.0f,hz),hz,hz);
+    if (_running && !_closing && _window.screen && rate != _reportedMillihertz &&
+        [_view send:LX_REFRESH code:0 value:rate]) _reportedMillihertz = rate;
+    return rate;
 }
 - (BOOL)reportScale {
     if (_notice < 0) return YES;
@@ -404,12 +405,12 @@ static int present(void *context, const struct lx_frame *frame) {
     if ([_view send:LX_RESIZE code:(uint16_t)next.width value:(int32_t)next.height]) _requested = next;
 }
 - (void)windowDidChangeScreen:(NSNotification *)notification {
-    [self refresh];
+    [self refreshMillihertz];
     [self resize];
     [self updateVisibility];
 }
 - (void)applicationDidChangeScreenParameters:(NSNotification *)notification {
-    [self refresh];
+    [self refreshMillihertz];
     [self resize];
     [self updateVisibility];
 }
@@ -472,7 +473,7 @@ static int present(void *context, const struct lx_frame *frame) {
         if (lx_delivery_suspend(&_delivery)) [self complete:LX_WAIT_LINK];
         [self deferHidden];
     } else {
-        [self refresh];
+        [self refreshMillihertz];
         [self resize];
         if (!_check && !_closing && [_window isKeyWindow]) [_view focus];
         if (!_closing && (_pending.image || _pacing)) _link.paused = NO;
@@ -694,16 +695,16 @@ static int present(void *context, const struct lx_frame *frame) {
     if (![self reportScale]) { [self finish:1]; return; }
     _requested = _layer.drawableSize;
     _view.viewport = _requested;
-    int hz = [self refresh];
-    _reportedHz = hz;
+    _reportedMillihertz = [self refreshMillihertz];
+    double hz = _reportedMillihertz/1000.0;
     _output = (struct lx_output){.width=(uint32_t)_requested.width,.height=(uint32_t)_requested.height,
-        .millihertz=(uint32_t)hz*1000,.context=(__bridge void *)self,.present=present};
+        .millihertz=(uint32_t)_reportedMillihertz,.context=(__bridge void *)self,.present=present};
     int socket = desktop_winit_view(&_output);
     if (socket < 0) { [self finish:1]; return; }
     [_view connect:socket];
     if (_clipboard) _view.clipboardNotice = _notice;
     _running = YES;
-    fprintf(stderr,"Window starts at %ux%u, display link requests %d Hz\n",_output.width,_output.height,hz);
+    fprintf(stderr,"Window starts at %ux%u, display link requests %.6g Hz\n",_output.width,_output.height,hz);
     if (_fullscreen) [_window toggleFullScreen:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {

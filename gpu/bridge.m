@@ -192,7 +192,7 @@ static void presentation(const unsigned long long *times, unsigned long long sub
 - (void)finish {
     [self finishCheckFrom:0 summaryHz:0];
 }
-- (void)finishCheckFrom:(unsigned)first summaryHz:(int)hz {
+- (void)finishCheckFrom:(unsigned)first summaryHz:(double)hz {
     dispatch_group_wait(_pending,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     @synchronized (self) {
         fprintf(stderr,"Metal submitted %llu, shown %llu, dropped %llu, unreported %llu, idle ticks %llu, no drawable %llu\n",
@@ -203,7 +203,7 @@ static void presentation(const unsigned long long *times, unsigned long long sub
         if (hz) {
             struct lx_pacing_report report;
             lx_pacing_measure(&_pacing,_times,_submitted,&report);
-            printf("AppKit initially requested %d Hz.\n",hz);
+            printf("AppKit initially requested %.6g Hz.\n",hz);
             printf("Metal submitted %llu frames, %llu shown, %llu dropped, %llu unreported.\n",
                    _submitted,_shown,_dropped,_submitted-_shown-_dropped);
             printf("Recent timing includes idle gaps and covers up to %d frames.\n",HISTORY);

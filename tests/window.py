@@ -88,7 +88,10 @@ def metal_report(log, eager, timing, summary=None):
         require(b"Pacing display links" not in log, "Unexpected display link sampling")
     gaps = sorted(b-a for a, b in zip(stamps[resized-1:], stamps[resized:]) if 0 < a < b)
     if summary is not None:
-        hz, = fields(rb"^Window starts at \d+x\d+, display link requests (\d+) Hz$")
+        rates = re.findall(rb"^Window starts at \d+x\d+, display link requests (\d+(?:\.\d{1,3})?) Hz$",
+                           log, re.MULTILINE)
+        require(len(rates) == 1 and 1 <= float(rates[0]) <= 120, "Invalid AppKit display link request")
+        hz = rates[0].decode("ascii")
         count = len(gaps)
         actual = (f"Metal presentation interval, {count} samples, median {gaps[(count-1)//2]/1000:.3f} ms, "
                   f"95th percentile {gaps[(95*count-1)//100]/1000:.3f} ms." if gaps else
