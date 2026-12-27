@@ -94,7 +94,8 @@ static _Noreturn void shell(const char *mode) {
 int main(int argc, char **argv) {
     struct utsname kernel;
     if (getpid() != 1 || argc != 2 || (strcmp(argv[1], "read") && strcmp(argv[1], "write")) ||
-        uname(&kernel) || strcmp(kernel.release, "7.3.0-1-100-ARCH") || sysconf(_SC_PAGESIZE) != 16384) return 1;
+        uname(&kernel) || (strcmp(kernel.release, "7.3.0-1-100-ARCH") && strcmp(kernel.release, "7.4.0-aurora22")) ||
+        sysconf(_SC_PAGESIZE) != 16384) return 1;
     setbuf(stdout, NULL);
     int writable = !strcmp(argv[1], "write");
     filesystem(writable);

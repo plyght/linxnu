@@ -6,7 +6,7 @@ FocusScope {
     property var options: []
     readonly property var terms: query.text.trim().toLowerCase().split(/\s+/)
     readonly property var matches: options.filter(option => {
-        const text = (option.label + " " + option.value).toLowerCase()
+        const text = (option.label + " " + option.value + " " + option.keywords).toLowerCase()
         return terms.every(term => text.includes(term))
     })
     property int selection: 0

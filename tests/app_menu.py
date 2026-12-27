@@ -1,7 +1,35 @@
 from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
+from applications import MAX_DESKTOP, desktop_entries, desktop_terms
 
 
 MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
+
+
+def check_metadata():
+    entry = b"[Desktop Entry]\nType=Application\nName=nnn\n"
+    data = (entry + b"Comment=Terminal file manager\nExec=nnn %f\nTerminal=true\n"
+            b"Keywords=File;Manager;Management;Explorer;Launcher\n")
+    words = desktop_terms(data)
+    require(words == "nnn file manager management explorer launcher terminal", "Lost installed desktop search terms")
+    require(desktop_terms(entry + b"GenericName=Prompt\nKeywords=3D;\nHidden=false\nNoDisplay=false\n") ==
+            "nnn prompt 3d", "Incorrect desktop keywords or visibility")
+    require(desktop_terms(entry + b"Name[fr]=Autre\nComment=/home/private\nExec=anything --command\n"
+                          b"[Desktop Action Open]\nName=New\nHidden=true\n") == "nnn",
+            "Unrelated desktop fields reached search")
+    for suffix in (b"Hidden=true", b"NoDisplay=true", b"NoDisplay=bad", b"Name=other", b"broken",
+                   b"Hidden=false\nHidden=true", b"Keywords=\xff", b"Comment=\0", b"Comment=\x1b[3m"):
+        require(desktop_terms(entry + suffix) is None, "Accepted a hidden or malformed desktop entry")
+    for data in (b"", b"Name=nnn", b"[Desktop Entry]\nType=Link\nName=nnn\n",
+                 b"[Desktop Entry]\nType=Application\n", entry + b"Comment=" + b"x" * MAX_DESKTOP):
+        require(desktop_terms(data) is None, "Accepted an incomplete or oversized desktop entry")
+    require(len(desktop_terms(entry + b"Keywords=" + b"x" * 2048)) == 320, "Unbounded search terms")
+    try:
+        desktop_entries(None, ("../other",))
+    except ValueError:
+        pass
+    else:
+        raise ValueError("Unverified desktop file requested")
+    print("PASS mounted application search terms, visibility and malformed desktop records")
 
 
 def click(session, x, y):

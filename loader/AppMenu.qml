@@ -9,6 +9,7 @@ Item {
     required property var bar
     property bool sidebar: false
     property var commands: []
+    property var keywords: []
     readonly property bool ready: link.connected && commands.length > 0
     readonly property bool pressing: hit.pressed
     width: sidebar ? parent.width : 92
@@ -49,13 +50,20 @@ Item {
             link.connected = false
             return
         }
-        if (commands.length || !Array.isArray(apps) || !apps.length || apps.length > 32
-                || !apps.every((name, i) => typeof name === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,62}$/.test(name)
-                               && apps.indexOf(name) === i)) {
+        if (commands.length || !Array.isArray(apps) || !apps.length || apps.length > 32) {
             link.connected = false
             return
         }
-        commands = apps
+        const entries = apps.map(app => Array.isArray(app) ? app : [app, ""])
+        const names = entries.map(entry => entry[0])
+        if (!entries.every((entry, i) => entry.length === 2 && typeof entry[0] === "string"
+                           && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,62}$/.test(entry[0]) && names.indexOf(entry[0]) === i
+                           && typeof entry[1] === "string" && /^[a-z0-9 ]{0,320}$/.test(entry[1]))) {
+            link.connected = false
+            return
+        }
+        keywords = entries.map(entry => entry[1])
+        commands = names
     }
 
     function launch(index) {
@@ -129,7 +137,9 @@ Item {
             active: menu.controls && menu.visible
             source: "AppSearch.qml"
             onLoaded: {
-                item.options = button.commands.map(value => ({ value, label: button.title(value) }))
+                item.options = button.commands.map((value, i) => ({
+                    value, label: button.title(value), keywords: button.keywords[i]
+                }))
                 item.selected.connect(value => button.launch(button.commands.indexOf(value)))
                 item.dismissed.connect(button.dismiss)
                 item.focusQuery()

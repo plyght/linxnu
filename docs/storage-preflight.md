@@ -173,9 +173,12 @@ fullscreen with Metal. Each command asks once for the Linux GPT partition
 UUID. Keep that value local. Neither command requests write access or
 creates a Linux disk image. On the expanded Pond sidebar, **Home · Read-only**
 or **Home · Read/write** shows the Linux mount flags for the account's
-home directory. For a terminal in a separate Foot window,
-add `--foot` to both commands. Add `--window` to the launch for a window
-that can be resized.
+home directory. Add `--terminal` to the launch for interactive Bash in
+the panel. It uses a private terminal, Readline and session history.
+It skips Bash startup files and leaves the history file alone. This
+works with Bash alone. For a separate terminal with full-screen editor
+support, use `--foot` during setup and launch. Add `--window` to the
+launch for a window that can be resized.
 
 Setup gets the verified build inputs and builds a reader before asking
 for the partition. It checks the available commands and six libraries to
@@ -333,13 +336,32 @@ their contents and ownership. The three Btrfs superblocks at 64 KiB,
 64 MiB and 256 GiB agreed, and the offline filesystem and data checksum
 check passed.
 
+The [newer signed minimal image](https://github.com/aurora-silicon/alarm-aurora/releases/tag/payload-arch-minimal-52023102833)
+matched the `aurora` profile for all 93 desktop files present. A disposable
+instance kept those files and added missing desktop files and a test
+account. After [Aurora’s first-boot UUID change](https://github.com/aurora-silicon/aurora-platform/blob/62869432ce7f722823cbc60507869020da067a12/libexec/aurora-initrd-root#L684-L766),
+the launcher refused the stale root and home entries in `fstab` and
+the whole filesystem digest stayed unchanged. The test updated those
+entries under Aurora’s own 7.4.0-aurora22 kernel. The Mac launcher never
+rewrites them.
+
+The Linux reference build selected 24 commands on that installation.
+In Pond, the test changed the clock to 24-hour time, created a document
+in Bash, ran the installed Vulkan cube using Mesa lavapipe and edited
+the document in Mg through Foot. A second connection saw the edit on
+the same inode while the desktop was open. Two independent Aurora boots
+under QEMU and an intervening Linxnu session exchanged the edits described
+above on that same 4,822,401,024-byte Btrfs filesystem. The final read-only
+boot preserved the full digest. The data checksum check passed.
+
 On Linux, build the test init with `make build/aurora-boot-init` and
 use `python3 -B tests/aurora_boot.py --fd N` with an inherited read-only
 descriptor from the disposable installer test. It accepts only the
 private, unlinked test memfd and expects the four-line result. For the
 first boot, `--write-fixture` requires the disposable read/write descriptor,
 the initial two lines and no existing boot note. The test has no path
-argument for a disk or image.
+argument for a disk or image. Add `--kernel 7.4.0-aurora22` for the newer
+image. Both choices pin the kernel and all four modules by size and SHA-256.
 
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262` from an existing
 installation, prepare `build/root.s` on macOS, run `make mac-media-inspect`,
@@ -413,6 +435,15 @@ The selected command set can contain just Bash and ordinary utilities.
 The compositor and sidebar still use Metal. Include `--require weston-simple-egl`
 only to require that particular graphics demo. The `--pond` shortcut selects
 `--desktop --selected --pond-sidebar --metal-buffers`.
+
+Pond searches the prepared applications by their labels and command names.
+For a matching entry under `/usr/share/applications`, it also indexes words
+from the installed name, generic name, comment and keywords. For example,
+the Arch entry for nnn includes “Explorer”. Linxnu uses bounded reads of
+root-owned entries in root-owned directories and ignores their launch
+instructions. Missing entries retain the built-in labels. Hidden entries
+and malformed records stay out of the menu. Bash can still run the verified
+commands.
 
 Add `--require vkcube` or `--require vulkaninfo` to setup to select those
 installed Arch Vulkan tools. Setup requires the matching programs and their

@@ -20,7 +20,7 @@ CTYPE_DIGEST = "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365
 CONFIG = "etc/xdg/quickshell/shell.qml"
 ARCHIVE = Path("build/qt-assets.bin")
 DIGEST = "ebd9e530688da110023f4d650ef1439ea11eeb97e31a6f0d296ebccaf844d33c"
-POND_DIGEST = "5237bb07de6efedd2fd4a114aa28f427c8e76a171e281bcd6fd85cfb7e098778"
+POND_DIGEST = "c9e3469a8844dd3007ca7dba6f4a827bdc0720270b5aa4b28523f57e7ec0c9dc"
 PLUGINS = {
     "libqwayland.so": ("platform", 67936, "517b0c096209b17b0b8bb94562954e774c9bad77c130629087a767c156c8cab1"),
     "libxdg-shell.so": ("shell", 199768, "1e28c7339d85c420cdbc98b775c0c6fd0e4076679a1b3e0aa1a32764e5c9afa2"),

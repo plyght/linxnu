@@ -24,6 +24,7 @@ check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import partition_reader, launcher, session_config, metal_desktop, selected_desktop'
 	PYTHONPATH=tests python3 -B -c 'import partition_mount, winit, winit_plan, root_ui, qt_egl; assert root_ui.winit is qt_egl.winit is winit_plan and winit is not winit_plan and callable(winit_plan.render.export_client)'
 	PYTHONPATH=tests python3 -B -c 'import desktop_apps, persistence, pond_sidebar; desktop_apps.check_requests()'
+	PYTHONPATH=tests python3 -B -c 'import app_menu; app_menu.check_metadata()'
 	PYTHONPATH=tests python3 -B -c 'import pond_sidebar'
 	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline
 	LINXNU_MEDIA_ACCESS=read-write python3 -B tests/partition_mount.py --offline

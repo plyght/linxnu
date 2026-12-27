@@ -1,8 +1,12 @@
 import concurrent.futures
+import configparser
 import contextlib
 import json
+import re
 import select
 import socket
+import stat
+import struct
 import subprocess
 import time
 
@@ -15,6 +19,7 @@ INTERACTIVE = b"/usr/bin/bash --noprofile --norc -i"
 FOOT = FOOT_ENV + b"foot" + FOOT_OPTIONS + INTERACTIVE
 TERMINAL = FOOT_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
+MAX_DESKTOP = 16384
 COMMANDS = {
     "foot": TERMINAL + INTERACTIVE,
     **{name: TERMINAL + editor + b" /tmp/note" for name, editor in EDITORS.items()},
@@ -72,6 +77,73 @@ def fork_connection(source):
     except BaseException:
         client.close()
         raise
+
+
+def desktop_terms(data):
+    if not 0 < len(data) <= MAX_DESKTOP or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", data):
+        return None
+    desktop = configparser.RawConfigParser(delimiters=("=",), comment_prefixes=("#",))
+    desktop.optionxform = str
+    try:
+        desktop.read_string("\n".join(line.strip() for line in data.decode("utf-8").split("\n")))
+    except (UnicodeError, configparser.Error):
+        return None
+    if desktop.defaults() or desktop.sections()[:1] != ["Desktop Entry"]:
+        return None
+    fields = desktop["Desktop Entry"]
+    if (fields.get("Type") != "Application" or not fields.get("Name") or
+            any(fields.get(key, "false") != "false" for key in ("Hidden", "NoDisplay"))):
+        return None
+    terms = {}
+    for key in ("Name", "GenericName", "Keywords", "Comment"):
+        text = fields.get(key, "")
+        if "/" not in text and "\\" not in text:
+            terms.update(dict.fromkeys(re.findall(r"[a-z0-9]+", text.lower())))
+    return " ".join(terms)[:320].rstrip()
+
+
+def desktop_entries(channel, entries):
+    if any(name not in COMMANDS for name in entries):
+        raise ValueError("Unexpected desktop entry")
+
+    def inspect(fd):
+        status, info = filesystem_request(channel, 80, fd, limit=128)
+        if status or len(info) != 128:
+            return 0, 0
+        mode, links, uid = struct.unpack_from("<III", info, 16)
+        if uid or mode & 0o022 or (stat.S_ISREG(mode) and links != 1):
+            return 0, 0
+        return mode, struct.unpack_from("<Q", info, 48)[0]
+
+    flags = 0o100000 | 0o4000
+    parent = -100
+    result = {}
+    with contextlib.ExitStack() as stack:
+        for component in (b"/usr\0", b"share\0", b"applications\0"):
+            parent, _ = filesystem_request(channel, 56, parent, flags | 0o40000, body=component)
+            if parent == -2:
+                return dict.fromkeys(entries, "")
+            if parent < 0:
+                return {}
+            stack.callback(filesystem_request, channel, 57, parent)
+            if not stat.S_ISDIR(inspect(parent)[0]):
+                return dict.fromkeys(entries, "")
+        for name in entries:
+            fd, _ = filesystem_request(channel, 56, parent, flags, body=name.encode("ascii") + b".desktop\0")
+            if fd == -2:
+                result[name] = ""
+            if fd < 0:
+                continue
+            try:
+                mode, size = inspect(fd)
+                if not stat.S_ISREG(mode) or not 0 < size <= MAX_DESKTOP:
+                    continue
+                count, data = filesystem_request(channel, 67, fd, size, limit=size)
+                if count == len(data) == size and (terms := desktop_terms(data)) is not None:
+                    result[name] = terms
+            finally:
+                filesystem_request(channel, 57, fd)
+    return result
 
 
 def requests(buffer, data, names):
@@ -143,7 +215,10 @@ def serve(control, entries, command, root, cwd, errors, bus, session):
             ready = select.select(sockets, [], [], 0.25 if apps else None)[0]
             apps = [app for app in apps if app.service(ready)]
             if control in ready:
-                data = control.recv(512)
+                try:
+                    data = control.recv(512)
+                except ConnectionResetError:
+                    return
                 if not data:
                     return
                 buffer, pending = requests(buffer, data, entries)
@@ -162,8 +237,14 @@ def menu(names, command, root, cwd, errors, bus, session, *, writable=False):
     entries = menu_commands(names, writable=writable)
     parent, panel = socket.socketpair()
     with parent, panel, fork_connection(root.shell) as channel, concurrent.futures.ThreadPoolExecutor(1) as pool:
-        parent.sendall(json.dumps(names, separators=(",", ":")).encode("ascii") + b"\n")
-        worker = pool.submit(serve, parent, entries, command, channel, cwd, errors, bus, session)
+        visible = desktop_entries(channel, entries)
+        if not visible:
+            yield None
+            return
+        options = [[name, terms] if terms else name for name, terms in visible.items()]
+        parent.sendall(json.dumps(options, separators=(",", ":")).encode("ascii") + b"\n")
+        worker = pool.submit(serve, parent, {name: entries[name] for name in visible}, command, channel,
+                             cwd, errors, bus, session)
         try:
             yield panel
         finally:

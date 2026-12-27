@@ -18,6 +18,16 @@ FILES = {
     "kernel/lib/raid/raid6/raid6_pq.ko": (114049, "3b27a4ba73edb9ea6031410985b20bb2a3af277c2c6eac6c1652de0070876f33"),
     "kernel/fs/btrfs/btrfs.ko": (3282105, "3c0088287237e70971e2e1be2304d7b6f483b08143c5e246ded74f1e817437e1"),
 }
+KERNELS = {
+    MODULES.name: FILES,
+    "7.4.0-aurora22": {
+        "vmlinuz": (38652416, "4551d920f7e51701577f8ea446767edd1271e55c4c6308735afe794c51348b55"),
+        "kernel/drivers/virtio/virtio_mmio.ko": (23681, "b61b7439edab1483189e9d900c1b31761c74426220ac3095875abb3967474c7c"),
+        "kernel/lib/raid/xor/xor.ko": (22689, "f8406623b92ec0901184f050cd5eb808e36ba18866949918d26df17e50444b82"),
+        "kernel/lib/raid/raid6/raid6_pq.ko": (114121, "874a90a6bf9698a2ad55260debc530711705c399cf553f43345e3d7035532da5"),
+        "kernel/fs/btrfs/btrfs.ko": (3292913, "c560ce7e6c02e0c529113e22de409e5298830df628002f9230acabec024ce52b"),
+    },
+}
 
 
 def require(condition, message):
@@ -43,15 +53,15 @@ def disposable(fd, writable):
         yield disk
 
 
-def restore(fd, directory):
-    for name in FILES:
-        parts = (MODULES / name).parts
+def restore(fd, directory, kernel=MODULES.name):
+    for name in KERNELS[kernel]:
+        parts = (MODULES.with_name(kernel) / name).parts
         pattern = "^/(|" + "(|/".join(part.replace(".", "[.]") for part in parts) + ")" * len(parts) + "$"
         subprocess.run(["btrfs", "restore", "--path-regex", pattern, f"/proc/self/fd/{fd}", directory],
                        pass_fds=(fd,), stdin=subprocess.DEVNULL, check=True, timeout=60)
 
 
-def initramfs(directory, init):
+def initramfs(directory, init, kernel=MODULES.name):
     archive = bytearray()
 
     def member(name, mode, data=b"", major=0, minor=0):
@@ -67,8 +77,8 @@ def initramfs(directory, init):
         member(name, stat.S_IFDIR | 0o755)
     member("dev/console", stat.S_IFCHR | 0o600, major=5, minor=1)
     member("init", stat.S_IFREG | 0o755, init)
-    for name, (size, digest) in FILES.items():
-        path = directory / MODULES / name
+    for name, (size, digest) in KERNELS[kernel].items():
+        path = directory / MODULES.with_name(kernel) / name
         info = path.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_size == size and
                 hashlib.sha256(data := path.read_bytes()).hexdigest() == digest, "Unexpected Aurora file " + name)
@@ -78,22 +88,22 @@ def initramfs(directory, init):
     return archive
 
 
-def boot(fd, init, writable=False):
+def boot(fd, init, writable=False, *, kernel=MODULES.name):
     info = init.lstat()
     require(stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= 4 << 20, "Build the ARM64 test init first")
     executable = init.read_bytes()
     require(executable.startswith(b"\x7fELF\x02\x01") and executable[18:20] == b"\xb7\x00", "Expected ARM64 init")
     with disposable(fd, writable) as disk, tempfile.TemporaryDirectory() as folder:
         directory = Path(folder)
-        restore(disk, directory)
+        restore(disk, directory, kernel)
         image = directory / "initrd"
-        image.write_bytes(initramfs(directory, executable))
+        image.write_bytes(initramfs(directory, executable, kernel))
         mode = "write" if writable else "read"
         drive = f"if=none,id=one,file=/proc/self/fd/{disk},format=raw,readonly=" + ("off" if writable else "on")
         command = [
             "qemu-system-aarch64", "-nodefaults", "-machine", "virt,gic-version=3", "-cpu", "max",
             "-smp", "2", "-accel", "tcg,thread=multi", "-m", "640", "-display", "none", "-serial", "stdio",
-            "-monitor", "none", "-nic", "none", "-no-reboot", "-kernel", directory / MODULES / "vmlinuz",
+            "-monitor", "none", "-nic", "none", "-no-reboot", "-kernel", directory / MODULES.with_name(kernel) / "vmlinuz",
             "-initrd", image, "-append", "console=ttyAMA0 loglevel=5 panic=1 rdinit=/init -- " + mode,
             "-drive", drive, "-device", "virtio-blk-device,drive=one,logical_block_size=4096,"
             "physical_block_size=4096,discard=off,write-zeroes=off",
@@ -113,10 +123,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False,
                                      description="Boot Aurora's 16 KiB kernel on the disposable desktop test memfd")
     parser.add_argument("--fd", type=int, required=True)
+    parser.add_argument("--kernel", choices=tuple(KERNELS), default=MODULES.name)
     parser.add_argument("--init", type=Path, default=Path("build/aurora-boot-init"))
     parser.add_argument("--write-fixture", action="store_true", help="First pass only, edit the test documents")
     args = parser.parse_args()
     try:
-        boot(args.fd, args.init, args.write_fixture)
+        boot(args.fd, args.init, args.write_fixture, kernel=args.kernel)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

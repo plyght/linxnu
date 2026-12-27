@@ -22,6 +22,7 @@ from launch import metal_buffers, mounted_workstation, running
 from metal_desktop import check as check_transfers
 from pond_settings import Preferences, Unavailable
 from pond_sidebar import BASE
+from pty_bridge import terminal_stream
 from shared_root import CWD, HEADER, REPLY, call, read
 from session import (client_env, command_stream, media_handles, root_handles, root_service, selection_bytes,
                      session_owner, shared_root)
@@ -95,6 +96,8 @@ def offline():
                  ("--setup", *options), ("--setup", "--user", USER, "--window"), ("--setup",), ("--pond",),
                  ("--setup", "1", "--user", USER, "--require", "cat"), ("--pond", *options),
                  ("--setup", "1", "--user", USER, "--foot"), ("--pond", "--user", USER, "--archives", "."),
+                 ("--setup", "--user", USER, "--terminal"), ("--inspect", "--terminal"),
+                 ("--check-desktop", "--terminal"), ("--pond", "--user", USER, "--terminal", "--foot"),
                  ("--inspect", "--kit", "local.zip"), ("--pond", "--user", USER, "--kit", "local.zip"),
                  ("--setup", "--user", USER, "--kit", "local.zip", "--archives", "."),
                  ("--setup", "--kit", "local.zip", *options),
@@ -173,6 +176,16 @@ def contents(root):
     documents(root.shell)
     call(root.shell, 56, CWD, 1, body=DOCUMENT, expected=-30)
     call(root.shell, 56, CWD, 0, body=b"/tmp/volatile\0", expected=-2)
+
+
+def terminal_readback(command, root, work, errors):
+    with terminal_stream(command, root, work, errors) as (client, shell):
+        client.settimeout(30)
+        require(client.recv(4096), "Missing Bash prompt on the mounted home")
+        client.sendall(b'test -t 0 && test "$PWD" = "$HOME" && test "$UID" = 1100 && test -z "$HISTFILE" && '
+                       b'test "$(cat original)" = changed && test "$(cat new-note)" = ordinary && exit 21; exit 22\r')
+        require(shell.wait(timeout=30) == 21, "Interactive Bash could not read the mounted home")
+    print("PASS interactive Bash read both persisted documents on a private terminal", flush=True)
 
 
 def prepare(image, source, command, work, errors):
@@ -373,6 +386,8 @@ def linux(kind, prefix, source):
                 with shared_root(binary("ref-session-root"), check, work, errors, user=USER) as root:
                     contents(root)
                     require(clock_value(root.shell, b"24"), "Linux clock setting did not persist")
+                    if kind == "btrfs-split":
+                        terminal_readback(binary("ref-desktop-root"), root, work, errors)
                 require(not os.listdir(work) and digest(check.fileno()) == after and disk_digest(source) == first,
                         "A read-only remount or the original fixture changed")
         except Exception:
@@ -567,6 +582,7 @@ def device(kind, *, selected=False):
                 contents(root)
                 if selected:
                     require(clock_value(root.shell, b"12"), "Pond setting did not survive reattachment")
+                    terminal_readback([BUILD / "fixture-shell-desktop"], root, work, log)
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
         require(after == disk_digest(image) and not os.listdir(work) and first == disk_digest(source),
                 "Readback changed the device or the original fixture")

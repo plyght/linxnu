@@ -319,9 +319,9 @@ def resources(work, root, offline):
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
-                                                     6871, "7d8162d4abd8321c27c0e88cc86dd0d9f4950ccf1797ce5c5481cabf9f498fe4")
+                                                     7347, "c91b79744b43bef767f3b68371f76c8a5831006cddb56810081f0801db6b750a")
     files["etc/xdg/quickshell/AppSearch.qml"] = regular(Path(__file__).with_name("AppSearch.qml"),
-                                                       1684, "a53c94b54e0427910e1cedbb739afe0a981a920ef0695f028ff3ec59692bc468")
+                                                       1708, "6295a34e1eb6d1365e2445f1314c35e92de9f0dc172f42651f40a731c80a3867")
     files["etc/xdg/quickshell/WorkspaceMap.qml"] = regular(Path(__file__).with_name("WorkspaceMap.qml"),
                                                          3611, "b143b37c37b9f15c45fd9250cf12f53a4d6d00c5b85dd6af8c91826cba81fe6f")
     files["etc/xdg/quickshell/NiriEvents.qml"] = regular(Path(__file__).with_name("NiriEvents.qml"),
