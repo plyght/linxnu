@@ -841,6 +841,10 @@ static long epoll_control(const word *r, thread_range valid, struct object *o) {
         if (!valid(r[3], sizeof event, 0)) return -14;
         memcpy(&event, (void *)r[3], sizeof event);
         if (event.flags & ~(TASKS | ONCE | EDGE)) return -22;
+        if (target && !target->domain) event.flags &= ~PRI;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (file && session_tcp_handle(fd) < 0) event.flags &= ~PRI;
+#endif
     }
     struct watch *slot = NULL, *match = NULL;
     for (int i = 0; i < WATCHES; ++i) {

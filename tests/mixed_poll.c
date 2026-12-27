@@ -197,6 +197,10 @@ static void mixed_select(const int low[2], int counter) {
     assert(!memcmp(reads, wanted, sizeof reads));
     assert(!memcmp(writes, (word[WORDS]){[HIGH] = 3}, sizeof writes));
     assert(!memcmp(exceptions, (word[WORDS]){0}, sizeof exceptions));
+    int queue = (int)REQUEST(20, 0);
+    assert(queue >= 0 && !epoll_update(queue, 1, reader, POLLIN | POLLPRI, 0));
+    assert(!epoll_update(queue, 1, pair[0], POLLIN | POLLPRI, 1));
+    assert(received(queue, 0) == 3 && !REQUEST(57, queue));
     char byte;
     assert(REQUEST(63, reader, (word)&byte, 1) == 1 && byte == 'x');
     assert(REQUEST(63, pair[0], (word)&byte, 1) == 1 && byte == 'y');
