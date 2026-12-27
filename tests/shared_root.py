@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import mmap
 import os
@@ -22,6 +23,8 @@ REPLY = struct.Struct("<qQ")
 LOCK = struct.Struct("<hh4xqqi4x")
 CWD = -100
 DIGEST = 0x10000
+WAL_REGION = 0x10003
+WAL_BYTES = 32768
 
 
 def read(sock, length):
@@ -319,6 +322,73 @@ def command_timing(stream):
     print(f"Bash /usr/bin/true median {statistics.median(samples):.1f} us/command across three batches of 30")
 
 
+def wal_region(peer, offset=0, access=3, expected=0):
+    peer.sendall(HEADER.pack(WAL_REGION, 0, offset, access, 0, 0, 0))
+    data, fds, flags, _ = socket.recv_fds(peer, REPLY.size, 1)
+    try:
+        if not data or flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC):
+            raise ValueError("Missing SQLite memory descriptor reply")
+        result = REPLY.unpack(data + read(peer, REPLY.size - len(data)))
+        if result != (expected, 0) or len(fds) != int(expected == 0):
+            raise ValueError(f"Unexpected WAL region reply {result} with {len(fds)} descriptors")
+        if expected:
+            return None
+        info = os.fstat(fds[0])
+        mode = os.O_RDWR if access == 3 else os.O_RDONLY
+        if fcntl.fcntl(fds[0], fcntl.F_GETFL) & os.O_ACCMODE != mode:
+            raise ValueError("Incorrect access mode for SQLite index memory")
+        if (info.st_size, info.st_nlink, info.st_uid) != (WAL_BYTES, 0, os.geteuid()) or info.st_mode & 0o077:
+            raise ValueError("Unprotected SQLite index memory")
+        return mmap.mmap(fds[0], WAL_BYTES, flags=mmap.MAP_SHARED, prot=access)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def check_wal(root):
+    first, second, reader = root
+    path = b"/tmp/shared-index.db-shm\0"
+    exclusive, shared, unlock = (LOCK.pack(t, 0, 128, 1, 0) for t in (1, 0, 2))
+    call(first, 56, CWD, 0o302, 0o600, path)
+    call(second, 56, CWD, 2, 0, path)
+    call(reader, 56, CWD, 0, 0, path)
+    wal_region(first, expected=-13)
+    call(first, 25, 0, 6, body=exclusive)
+    call(first, 46, 0, 3)
+    call(second, 25, 0, 6, body=shared, expected=-11)
+    call(first, 25, 0, 6, body=shared)
+    wal_region(first, expected=-13)
+    call(first, 68, 0, 1, 2 * WAL_BYTES - 1, b"\0", 1)
+    wal_region(first, 1, expected=-22)
+    wal_region(first, access=7, expected=-22)
+    wal_region(first, 32 * WAL_BYTES, expected=-22)
+    wal_region(second, expected=-13)
+    for peer in (second, reader):
+        call(peer, 25, 0, 6, body=shared)
+    wal_region(reader, expected=-13)
+    with wal_region(first) as a, wal_region(second) as b, wal_region(reader, access=1) as c, \
+            wal_region(second, WAL_BYTES) as other:
+        a[:4] = b"live"
+        b[4:8] = b"data"
+        if c[:8] != b"livedata" or a[:8] != c[:8] or other[:8] != bytes(8):
+            raise ValueError("Independent connections lost the WAL index or aliased adjacent regions")
+        call(first, 25, 0, 6, body=unlock)
+        wal_region(first, expected=-13)
+        call(first, 25, 0, 6, body=exclusive, expected=-11)
+        for peer in (second, reader):
+            call(peer, 57)
+        call(first, 25, 0, 6, body=exclusive)
+        call(first, 46, 0, 3)
+        call(first, 25, 0, 6, body=shared)
+        call(first, 68, 0, 1, WAL_BYTES - 1, b"\0", 1)
+        with wal_region(first) as fresh:
+            if fresh[:] != bytes(WAL_BYTES) or a[:8] != b"livedata":
+                raise ValueError("SQLite index reused a previous mapping after its exclusive reset")
+    call(first, 57)
+    call(first, 35, CWD, body=path)
+    print("PASS independent Linux connections shared a locked WAL index and isolated the next generation")
+
+
 def account(path, command, cwd, errors):
     with root_image(path) as image, shared_root(command, image, cwd, errors, user="linxnu") as root:
         if session_owner(root, "linxnu") != (1100, 1101):
@@ -333,6 +403,7 @@ def account(path, command, cwd, errors):
                 call(peer, nr, expected=-38)
             call(peer, 57)
             peer.settimeout(None)
+        check_wal(root)
         with command_stream(command, root, cwd, errors) as (stream, shell):
             stream.settimeout(45)
             command_timing(stream)

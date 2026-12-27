@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,6 +34,9 @@ struct peer {
     int graphical;
     unsigned char digestible[SESSION_MAX];
     struct watch *watch[SESSION_MAX];
+#ifdef LINXNU_SESSION_USER
+    struct wal_handle *wal[SESSION_MAX];
+#endif
     int received, outgoing;
     size_t used, pending;
     struct packet *packet;
@@ -110,6 +114,13 @@ static long call(long nr, long a, long b, long c, long d, long e) {
 
 static long single(long nr, long a) { return call(nr, a, 0, 0, 0, 0); }
 static long close_linux(long fd) { return single(57, fd); }
+static int queue_descriptor(struct peer *s, int fd) {
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0) return -24;
+    s->outgoing = copy + 1;
+    return 0;
+}
+
 static long open_linux(long dir, const char *p, long flags, long mode) {
     return call(56, dir, (long)p, flags, mode, 0);
 }
@@ -147,7 +158,139 @@ static int prepare(void) {
 
 #endif
 
+#ifdef LINXNU_SESSION_USER
+struct wal_region {
+    int reader, writer;
+};
+struct wal_index {
+    struct wal_index *next;
+    slot device, inode;
+    unsigned users;
+    int initialized;
+    struct wal_region regions[SESSION_WAL_REGIONS];
+};
+struct wal_handle {
+    struct wal_index *index;
+    unsigned refs;
+    int writable, lock;
+};
+static struct wal_index *indexes;
+static unsigned region_count;
+enum { WAL_DMS = 128, WAL_SHARED = 1, WAL_EXCLUSIVE = 2, WAL_LIMIT = 64 };
+
+static int wal_stat(int fd, slot *info) {
+    return !call(80, fd, (long)info, 0, 0, 0) && account.uid &&
+           (info[2] & 0170022) == 0100000 && info[2] >> 32 == 1 && (unsigned)info[3] == account.uid;
+}
+
+static struct wal_handle *wal_open(int fd, const char *path, slot flags) {
+    size_t n = strlen(path);
+    slot info[16];
+    if (n <= 4 || strcmp(path + n - 4, "-shm") || (flags & (010000000 | 1)) || !wal_stat(fd, info)) return NULL;
+    struct wal_handle *handle = calloc(1, sizeof *handle);
+    if (!handle) return NULL;
+    struct wal_index *index = indexes;
+    while (index && (index->device != info[0] || index->inode != info[1])) index = index->next;
+    if (!index) {
+        index = calloc(1, sizeof *index);
+        if (!index) { free(handle); return NULL; }
+        index->device = info[0];
+        index->inode = info[1];
+        index->next = indexes;
+        indexes = index;
+    }
+    ++index->users;
+    *handle = (struct wal_handle){index, 1, !!(flags & 2), 0};
+    return handle;
+}
+
+static struct wal_handle *wal_share(struct wal_handle *handle) {
+    if (handle) ++handle->refs;
+    return handle;
+}
+
+static void wal_reset(struct wal_index *index) {
+    for (unsigned i = 0; i < SESSION_WAL_REGIONS; ++i) {
+        struct wal_region *region = &index->regions[i];
+        if (!region->writer) continue;
+        close(region->writer - 1);
+        close(region->reader - 1);
+        *region = (struct wal_region){0};
+        --region_count;
+    }
+    index->initialized = 0;
+}
+
+static void wal_close(struct wal_handle *handle) {
+    if (!handle || --handle->refs) return;
+    struct wal_index *index = handle->index;
+    free(handle);
+    if (--index->users) return;
+    struct wal_index **link = &indexes;
+    while (*link != index) link = &(*link)->next;
+    *link = index->next;
+    wal_reset(index);
+    free(index);
+}
+
+static void wal_lock(struct wal_handle *handle, const unsigned char *record) {
+    if (!handle) return;
+    int16_t type, whence;
+    int64_t start, length;
+    memcpy(&type, record, 2);
+    memcpy(&whence, record + 2, 2);
+    memcpy(&start, record + 8, 8);
+    memcpy(&length, record + 16, 8);
+    if (!whence && start >= 0 && length >= 0 &&
+        (start > WAL_DMS || (length && length <= WAL_DMS - start))) return;
+    handle->lock = 0;
+    if (whence || start != WAL_DMS || length != 1) return;
+    if (type == 0) handle->lock = WAL_SHARED;
+    if (type == 1) handle->lock = WAL_EXCLUSIVE;
+}
+
+static int wal_backing(struct wal_region *region) {
+    char path[] = "/tmp/.linxnu-wal.XXXXXX";
+    int writer = mkstemp(path);
+    if (writer < 0) return 0;
+    int reader = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    struct stat a, b;
+    if (unlink(path) || reader < 0 || fcntl(writer, F_SETFD, FD_CLOEXEC) ||
+        fstat(writer, &a) || fstat(reader, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino ||
+        !S_ISREG(a.st_mode) || a.st_nlink || a.st_uid != geteuid() || (a.st_mode & 077) ||
+        ftruncate(writer, SESSION_WAL_BYTES)) {
+        close(writer);
+        if (reader >= 0) close(reader);
+        return 0;
+    }
+    *region = (struct wal_region){reader + 1, writer + 1};
+    return 1;
+}
+
+static long wal_region(struct peer *s, slot token, int fd, slot offset, slot access) {
+    if (fd < 0) return -9;
+    if ((access != 1 && access != 3) || offset % SESSION_WAL_BYTES ||
+        offset / SESSION_WAL_BYTES >= SESSION_WAL_REGIONS) return -22;
+    struct wal_handle *handle = s->wal[token];
+    slot info[16];
+    if (!handle || handle->lock != WAL_SHARED || ((access & 2) && !handle->writable) ||
+        !wal_stat(fd, info) || info[6] < offset + SESSION_WAL_BYTES) return -13;
+    struct wal_index *index = handle->index;
+    if (!index->initialized || info[0] != index->device || info[1] != index->inode) return -13;
+    struct wal_region *region = &index->regions[offset / SESSION_WAL_BYTES];
+    if (!region->writer) {
+        if (region_count >= WAL_LIMIT || !wal_backing(region)) return -12;
+        ++region_count;
+    }
+    return queue_descriptor(s, (access == 1 ? region->reader : region->writer) - 1);
+}
+#endif
+
 static long close_handle(struct peer *s, int i) {
+#ifdef LINXNU_SESSION_USER
+    wal_close(s->wal[i]);
+    s->wal[i] = NULL;
+#endif
     struct proc_snapshot *data = s->snapshots[i];
     if (data && !--data->refs) free(data);
     s->snapshots[i] = NULL;
@@ -199,6 +342,7 @@ static int discard(struct peer *s) {
     int result = 0;
     if (s->channel >= 0) close(s->channel);
     if (s->received) close(s->received - 1);
+    if (s->outgoing) close(s->outgoing - 1);
     free(s->packet);
     if (s->cwd >= 0 && close_linux(s->cwd)) result = -1;
     for (int i = 0; i < SESSION_MAX; ++i)
@@ -225,6 +369,9 @@ static long replicate(struct peer *src, int fd) {
         dst->handles[j] = (int)clone + 1;
         dst->snapshots[j] = share_snapshot(src->snapshots[j]);
         dst->watch[j] = share_watch(src->watch[j]);
+#ifdef LINXNU_SESSION_USER
+        dst->wal[j] = wal_share(src->wal[j]);
+#endif
     }
     dst->mask = src->mask;
     dst->channel = fd;
@@ -271,7 +418,10 @@ static long create_watch(struct peer *s, slot flags) {
     w->next = watches;
     watches = w;
     s->watch[token] = share_watch(w);
-    s->outgoing = w->ends[0] + 1;
+    if (queue_descriptor(s, w->ends[0])) {
+        close_handle(s, (int)token);
+        return -24;
+    }
     return token;
 }
 
@@ -698,6 +848,7 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     if (passed >= 0) return -22;
     if (nr == 81) return p->size ? -22 : single(nr, 0);
 #ifdef LINXNU_SESSION_USER
+    if (nr == SESSION_WAL_REGION) return p->size ? -22 : wal_region(s, x, fd, y, z);
     if (nr == SESSION_ACCOUNT) {
         if (!account.name || x != (slot)account.uid || p->size) return -13;
         *out = strlen(account.name) + 1;
@@ -852,6 +1003,9 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
                              0100000 | 0200000 | 0400000 | 01000000 | CLOEXEC_LINUX |
                              010000000)) return -22;
             long token = remember(s, open_linux(dir, name, translate_flags(y & ~CLOEXEC_LINUX), z & 0777));
+#ifdef LINXNU_SESSION_USER
+            if (token >= 0) s->wal[token] = wal_open(lookup(s, token), name, y);
+#endif
 #if defined(LINXNU_ROOT) && defined(LINXNU_THREADS)
             if (token >= 0 && !(y & (3 | 010000000))) {
                 long rc = snapshot_open(s, (int)token);
@@ -900,6 +1054,9 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (token >= 0) {
             s->snapshots[token] = share_snapshot(data);
             s->watch[token] = share_watch(s->watch[x]);
+#ifdef LINXNU_SESSION_USER
+            s->wal[token] = wal_share(s->wal[x]);
+#endif
         }
         return token;
     }
@@ -915,6 +1072,9 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             memset(p->bytes + 24, 0, 4);
             long rc = call(nr, fd, y == 5 ? 36 : 37, path, 0, 0);
             if (!rc && y == 5) *out = SESSION_FLOCK;
+#ifdef LINXNU_SESSION_USER
+            if (!rc && y == 6) wal_lock(s->wal[x], p->bytes);
+#endif
             return rc;
         }
         if ((y != 3 && y != 4) || p->size) return -22;
@@ -934,7 +1094,17 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         }
         return rc;
     }
-    case 46: return call(nr, fd, y, 0, 0, 0);
+    case 46: {
+        long rc = call(nr, fd, y, 0, 0, 0);
+#ifdef LINXNU_SESSION_USER
+        struct wal_handle *handle = s->wal[x];
+        if (!rc && handle && handle->lock == WAL_EXCLUSIVE && (y == 0 || y == 3)) {
+            wal_reset(handle->index);
+            handle->index->initialized = 1;
+        }
+#endif
+        return rc;
+    }
     case 50: return replace_directory(s, single(23, fd));
     case 52: return call(nr, fd, y & 0777, 0, 0, 0);
     case 57: return close_handle(s, (int)x);
@@ -1028,6 +1198,7 @@ static int serve(struct peer *s) {
     ssize_t n = session_send(s->channel, result + s->used, s->pending, s->outgoing - 1, MSG_DONTWAIT);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     if (n <= 0) return -1;
+    if (s->outgoing) close(s->outgoing - 1);
     s->outgoing = 0;
     s->pending -= (size_t)n;
     s->used = s->pending ? s->used + (size_t)n : 0;

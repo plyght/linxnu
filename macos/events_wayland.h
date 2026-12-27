@@ -860,6 +860,20 @@ static long backing_map(const word *r, struct object *o) {
     return (long)start;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+long desktop_wal_map(int host, word access) {
+    int fd = backing_install(host, CE, access == 1, 7);
+    if (fd < 0) {
+        close(host);
+        return fd;
+    }
+    word request[6] = {0, SESSION_WAL_BYTES, access, 1, (word)fd, 0};
+    long result = backing_map(request, lookup(fd));
+    release(fd);
+    return result;
+}
+#endif
+
 int desktop_events_valid(word pointer, word length, int writing) {
     if (!length || !mapped_bytes) return 0;
     for (int i = 0; i < MAX_MAPS; ++i) {

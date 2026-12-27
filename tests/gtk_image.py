@@ -15,7 +15,7 @@ from elf import Elf, require
 from fetch import CACHE, KEYRING, LIMIT, checked, download, members, verify
 from roots import BASE, BYTES, describe, make_image, materialize
 
-INDEX = "ad253d465bd0665290004ba9949ffbed5702d00f7adfde3beeacb1e89b3d1bcf"
+INDEX = "8d3fe4e8879922eaf299acf921644b1d063430ebbcbbb8c3a3a8f10fc606f6e2"
 IMAGE = Path("build/desktop-roots/gtk.img")
 SIZE = 4 * BYTES
 HOME = Path("home/linxnu")
@@ -132,7 +132,7 @@ def ownership(image):
     commands = []
     paths = {path: ("directory", 0o755, 0, 0) for path in (
         Path("home"), Path("usr"), Path("usr/bin"), Path("usr/lib"), Path("usr/share"), APPS)}
-    for name in ("l3afpad", "pcmanfm", "aplay", "nautilus", "gnome-text-editor"):
+    for name in ("l3afpad", "pcmanfm", "aplay", "nautilus", "gnome-text-editor", "sqlite3"):
         paths[Path("usr/bin", name)] = ("regular", 0o755, 0, 0)
     for name in ("l3afpad.desktop", "pcmanfm.desktop", "org.gnome.Nautilus.desktop",
                  "org.gnome.TextEditor.desktop", "mimeinfo.cache"):

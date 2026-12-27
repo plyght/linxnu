@@ -10,6 +10,7 @@ from pathlib import Path
 import alsa
 import fm_launch
 import gtk_icons
+import sqlite_wal
 from catalog import ELFS
 from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, TRACKER_PARSER, ThreadImage, UTILITIES, client_resources,
                      generate, program_record, python_files, python_sources, write_bundle)
@@ -448,6 +449,8 @@ class DesktopSelection:
             print("Selected Vulkan")
         if gtk_icons.prepare(self.bundle.objects, self.bundle.programs):
             print("Selected GTK icons")
+        if sqlite_wal.prepare(self.bundle.objects):
+            print("Selected SQLite WAL index")
         for manager in fm_launch.prepare(self.bundle.objects, self.bundle.programs):
             print("Selected", manager)
         if alsa.prepare(self.bundle.objects, self.bundle.programs):

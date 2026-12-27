@@ -161,6 +161,17 @@ static int allocated(slot i) {
     return i < SESSION_MAX && files[i].fd >= 0;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+long session_wal_map(const slot *r) {
+    if (r[0] || r[1] != SESSION_WAL_BYTES || (r[2] != 1 && r[2] != 3) || r[3] != SESSION_WAL_MAP ||
+        r[5] % SESSION_WAL_BYTES || r[5] / SESSION_WAL_BYTES >= SESSION_WAL_REGIONS) return -22;
+    if (!allocated(r[4]) || files[r[4]].local || files[r[4]].monitor) return -9;
+    int host;
+    long rc = session_wal_region(channel, files[r[4]].fd, r[5], r[2], &host);
+    return rc < 0 ? rc : desktop_wal_map(host, r[2]);
+}
+#endif
+
 static int free_slot(slot min) {
     for (slot i = min; i < SESSION_MAX; ++i)
         if (!allocated(i)) return (int)i;

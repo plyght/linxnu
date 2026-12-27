@@ -442,6 +442,11 @@ long ash_syscall(const word *r) {
     }
 #endif
 #ifdef LINXNU_DESKTOP_COMMANDS
+    if (r[8] == 222 && r[3] == SESSION_WAL_MAP) {
+        if (!command_events && !desktop_events_start()) return -24;
+        command_events = 1;
+        return session_wal_map(r);
+    }
     if (command_requests >= 0 && !command_events) {
         switch (r[8]) {
         case 19: case 20: case 74: case 85: case 198: case 199:

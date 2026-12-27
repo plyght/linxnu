@@ -827,7 +827,7 @@ mac-x11-check: mac-selected-desktop check-display-bus
 	python3 -B tests/x11_editor.py $(INSTALLED_IMAGE) build/root-winit build/root-qs build/selected-desktop build/x11-rw build/dbus-daemon
 .PHONY: arm-gtk-check mac-gtk-check arm-file-manager-check mac-file-manager-check
 .PHONY: arm-gnome-check mac-gnome-check arm-gtk-runtime mac-gtk-runtime
-arm-gnome-check mac-gnome-check: SELECTED_COMMANDS = --installed-apps nautilus gnome-text-editor
+arm-gnome-check mac-gnome-check: SELECTED_COMMANDS = --installed-apps nautilus gnome-text-editor sqlite3
 arm-gnome-check mac-gnome-check: GTK_TEST = tests/gnome_session.py
 mac-file-manager-check: build/test-file-promise
 arm-file-manager-check mac-file-manager-check: SELECTED_COMMANDS = --installed-apps pcmanfm l3afpad
@@ -835,15 +835,18 @@ arm-file-manager-check mac-file-manager-check: GTK_TEST = tests/file_manager.py
 arm-gtk-check mac-gtk-check: GTK_TEST = tests/gtk_editor.py
 arm-gtk-check mac-gtk-check: SELECTED_COMMANDS = --installed-apps l3afpad
 arm-gtk-check mac-gtk-check: SELECTED_LIMIT = 2
-arm-file-manager-check mac-file-manager-check arm-gnome-check mac-gnome-check: SELECTED_LIMIT = 3
+arm-file-manager-check mac-file-manager-check: SELECTED_LIMIT = 3
+arm-gnome-check mac-gnome-check: SELECTED_LIMIT = 4
 arm-gtk-runtime: arm-selected-desktop build/ref-persistence.o
 	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE $(call selected_adapters,build/ref-selected-desktop) build/ref-selected-desktop.s build/ref-persistence.o $$(tail -1 build/ref-selected-desktop.log) -o build/ref-gtk-rw
 arm-gtk-check arm-file-manager-check arm-gnome-check: arm-gtk-runtime
+	$(if $(filter arm-gnome-check,$@),grep -qx 'Selected SQLite WAL index' build/ref-selected-desktop.log)
 	$(if $(filter-out arm-gnome-check,$@),grep -qx 'Selected GTK icons' build/ref-selected-desktop.log)
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B $(GTK_TEST) "$(INSTALLED_IMAGE)" $(WINIT_RUN) build/root-winit build/root-qs build/ref-selected-desktop build/ref-gtk-rw build/dbus-daemon
 mac-gtk-runtime: mac-selected-desktop
 	$(MAC_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE $(call selected_adapters,build/selected-desktop) build/selected-desktop.s build/persistence.s -o build/gtk-rw
 mac-gtk-check mac-file-manager-check mac-gnome-check: mac-gtk-runtime
+	$(if $(filter mac-gnome-check,$@),grep -qx 'Selected SQLite WAL index' build/selected-desktop.log)
 	$(if $(filter-out mac-gnome-check,$@),grep -qx 'Selected GTK icons' build/selected-desktop.log)
 	python3 -B $(GTK_TEST) "$(INSTALLED_IMAGE)" build/root-winit build/root-qs build/selected-desktop build/gtk-rw build/dbus-daemon
 .PHONY: arm-audio-check mac-audio-check

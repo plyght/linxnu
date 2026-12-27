@@ -639,9 +639,25 @@ the editor, saves, verifies the contents while both windows are open,
 then checks contents, permissions and ownership after a read-only remount.
 Setup and launch leave the user's file associations intact.
 
-Nautilus reported missing services for indexing and network locations,
-and its tag database failed to initialize. Read-only homes can also
-trigger a misleading home directory warning.
+Nautilus created its SQLite tag database on the writable test home.
+After a clean close, the test checks four tables and the starred-file
+schema on a fresh read-only mount. This does not check the whole database.
+Other tables require GNOME's own SQLite functions. Search indexing and
+network locations still lack services. A read-only home can trigger a
+misleading home directory warning.
+
+The [SQLite adapter](hosted.md) supports the verified Arch ARM64 builds
+of libsqlite3 and the sqlite3 command from SQLite 3.55.0. On the ARM
+Linux test system, the [transaction check](../tests/sqlite_session.py)
+started a writer and updated a row from 41 to 42. A second process
+read 41 before commit, and a competing writer reported a locked database.
+A read-only remount returned 42 and passed SQLite's full integrity check
+for this test database. To run the command from Bash, add
+`--require sqlite3` at setup and `--app sqlite3` at launch. The
+database and its transaction log stay on Linux. Only the temporary index
+uses shared host memory. Opening a WAL database can fail when the
+filesystem is read-only, when SQLite cannot establish its locks or
+when the index exceeds 1 MiB. Do not open another OS's live database.
 
 Setup checks the installed TinySPARQL 3.12.0 parser used by Nautilus
 and includes its dependencies in the same verified program. Linux

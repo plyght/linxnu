@@ -42,7 +42,7 @@ def control(seat, keys):
         send_input(seat, ((1, 29, 1), (1, KEYS[letter], 1), (1, KEYS[letter], 0), (1, 29, 0)))
 
 
-def exercise(editor, x11, cwd, image, check, errors, compositor, panel, bash, writer, daemon):
+def exercise(editor, x11, cwd, image, check, errors, compositor, panel, bash, writer, daemon, *, after_remount=None):
     service = ["/usr/bin/env", "LINXNU_DURABILITY=write", *writer]
     record = MountRecord(uuid4(), cwd.parent / "status")
     report = {}
@@ -63,9 +63,11 @@ def exercise(editor, x11, cwd, image, check, errors, compositor, panel, bash, wr
     with shared_root(bash, check, cwd, errors, user="linxnu") as reader:
         require(expected and all(document(reader.shell, name) == data for name, data in expected.items()),
                 "Document or backup changed after reopening the Linux filesystem")
+        if after_remount is not None:
+            after_remount(reader.shell)
 
 
-def run(path, *args, editor, x11=()):
+def run(path, *args, editor, x11=(), after_remount=None):
     require(len(args) >= 5, "Expected Niri, Quickshell, commands, writable service and dbus-daemon")
     commands = [[*args[:-5], Path(binary).resolve()] for binary in args[-5:]]
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as errors, root_image(path) as original:
@@ -78,7 +80,7 @@ def run(path, *args, editor, x11=()):
             image.flush()
             os.fsync(image.fileno())
             try:
-                exercise(editor, x11, cwd, image, check, errors, *commands)
+                exercise(editor, x11, cwd, image, check, errors, *commands, after_remount=after_remount)
             except Exception:
                 sys.stderr.buffer.write(os.pread(errors.fileno(), 16384, 0))
                 raise

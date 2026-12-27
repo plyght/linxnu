@@ -121,6 +121,11 @@
     "d2adedb13434a26cc8f7b165e798df2cfd9fdf14e39afa56ec6dcf8fe4fd3d45",
     "66e05ffddf13039b0d407ae970f1d9a28d84e9cd7eaeb07e8b870a10da0ff154",
     [
+      "usr/bin/sqlite3",
+      "sqlite3",
+      "927efb943b845e81c609e7707b621de764039a12c4e9c45c09d09c8e869dd068"
+    ],
+    [
       "usr/lib/libsqlite3.so.3.55.0",
       "libsqlite3.so.0",
       "de5e459b7bbffb2f55ec1d95af13fdce766ba4e6e4d812e4690a568ebc2b5ea8"

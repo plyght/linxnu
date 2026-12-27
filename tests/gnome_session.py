@@ -12,6 +12,7 @@ from editor_session import INITIAL, control, document, run
 from file_manager import REVISED, inode
 from gtk_editor import UPDATED
 from shared_root import CWD, call
+from sqlite_session import TAGS, check_databases, transaction
 from x11_apps import running
 
 FILE_LABEL = (68, 185, 78, 22)
@@ -140,6 +141,7 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
             entries = json.loads(stream.readline(65537))
         visible = {item if isinstance(item, str) else item[0] for item in entries}
         require({"nautilus", "gnome-text-editor"} <= visible, "Missing GNOME document handlers in Apps")
+        call(peer, 437, CWD, 0o4000, 5, TAGS + b"\0", expected=-2)
         association = b"[Default Applications]\ntext/plain=org.gnome.TextEditor.desktop;\n"
         call(peer, 34, CWD, 0o700, body=b".config\0")
         call(peer, 56, CWD, 0o301, 0o600, b".config/mimeapps.list\0")
@@ -156,9 +158,10 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
             require(focused(files, session, "org.gnome.Nautilus", "Home")["id"] == browser,
                     "Closing the editor affected Nautilus")
             close(files, session, browser)
+    transaction(root, bash, cwd, errors)
     return {b"notes.txt": None, REVISED: UPDATED}
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), *sys.argv[2:], editor=manage)
+    run(Path(sys.argv[1]), *sys.argv[2:], editor=manage, after_remount=check_databases)
     print("PASS GNOME rename, contents, ownership and permissions after a read-only remount")

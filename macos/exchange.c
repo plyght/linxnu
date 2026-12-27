@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int session_transfer(int fd, void *p, size_t n, int writing) {
@@ -36,12 +37,24 @@ ssize_t session_send(int fd, void *data, size_t length, int newfd, int flags) {
     return n;
 }
 
-ssize_t session_receive(int fd, void *data, size_t length, int *received, int flags) {
+static int valid_descriptor(int fd, int wal_access) {
+    if (!wal_access) return lx_unnamed_socket(fd, SOCK_STREAM);
+    struct stat info;
+    int flags = fcntl(fd, F_GETFL);
+    int access = wal_access == 1 ? O_RDONLY : O_RDWR;
+    return flags >= 0 && (flags & O_ACCMODE) == access && !fstat(fd, &info) && S_ISREG(info.st_mode) &&
+           !info.st_nlink && info.st_uid == geteuid() && !(info.st_mode & 077) && info.st_size == SESSION_WAL_BYTES;
+}
+
+static ssize_t receive_rights(int fd, void *data, size_t length, int *received, int flags, int wal_access) {
     union ancillary rights = {0};
     struct iovec iov = {data, length};
     struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = rights.bytes,
                          .msg_controllen = sizeof rights.bytes};
     ssize_t n;
+#ifdef MSG_CMSG_CLOEXEC
+    flags |= MSG_CMSG_CLOEXEC;
+#endif
     do n = recvmsg(fd, &msg, flags); while (n < 0 && errno == EINTR);
     if (n <= 0) return n;
     int bad = msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC);
@@ -55,7 +68,7 @@ ssize_t session_receive(int fd, void *data, size_t length, int *received, int fl
         for (size_t i = 0; i + sizeof(int) <= bytes; i += sizeof(int)) {
             int attached;
             memcpy(&attached, (unsigned char *)CMSG_DATA(c) + i, sizeof attached);
-            if (bad || !lx_unnamed_socket(attached, SOCK_STREAM) || fcntl(attached, F_SETFD, FD_CLOEXEC)) {
+            if (bad || fcntl(attached, F_SETFD, FD_CLOEXEC) || !valid_descriptor(attached, wal_access)) {
                 close(attached);
                 bad = 1;
             } else *received = attached + 1;
@@ -66,16 +79,34 @@ ssize_t session_receive(int fd, void *data, size_t length, int *received, int fl
     return -1;
 }
 
+ssize_t session_receive(int fd, void *data, size_t length, int *received, int flags) {
+    return receive_rights(fd, data, length, received, flags, 0);
+}
+
+static long descriptor_request(int fd, struct packet *query, int *host) {
+    if (session_transfer(fd, query, offsetof(struct packet, bytes), 1)) _exit(125);
+    struct reply reply;
+    int received = 0, wal_access = query->nr == SESSION_WAL_REGION ? (int)query->arg[2] : 0;
+    for (size_t used = 0; used < sizeof reply;) {
+        ssize_t n = receive_rights(fd, (unsigned char *)&reply + used, sizeof reply - used,
+                                   used ? NULL : &received, 0, wal_access);
+        if (n < 1) _exit(125);
+        used += (size_t)n;
+    }
+    if (reply.size || reply.result >= (wal_access ? 1 : SESSION_MAX) || (reply.result >= 0) != !!received) _exit(125);
+    *host = received - 1;
+    return reply.result;
+}
+
 long session_watch(int fd, slot flags, int *monitor) {
     struct packet query = {.nr = 26, .arg = {flags, 1}};
-    if (session_transfer(fd, &query, offsetof(struct packet, bytes), 1)) _exit(125);
-    struct reply reply;
-    int received = 0;
-    ssize_t n = session_receive(fd, &reply, sizeof reply, &received, 0);
-    if (n < 1 || session_transfer(fd, (unsigned char *)&reply + n, sizeof reply - n, 0) ||
-        reply.size || reply.result >= SESSION_MAX || (reply.result >= 0) != !!received) _exit(125);
-    *monitor = received - 1;
-    return reply.result;
+    return descriptor_request(fd, &query, monitor);
+}
+
+long session_wal_region(int fd, slot token, slot offset, slot access, int *host) {
+    if (access != 1 && access != 3) return -22;
+    struct packet query = {.nr = SESSION_WAL_REGION, .arg = {token, offset, access}};
+    return descriptor_request(fd, &query, host);
 }
 
 long session_exchange(int fd, struct packet *p, int newfd) {
