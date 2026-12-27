@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/time.h>
 
 enum { MAX_FRAMES = 4096, QUEUE_SIZE = 4, TIMEOUT = 5 };
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "PCM requires a little-endian host");
@@ -150,6 +151,8 @@ int main(int argc, char **argv) {
     int fd = desktop_channel(argv[1]);
     int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)) return 64;
+    struct timeval timeout = {.tv_sec = 2};
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout)) return 1;
     sigset_t timer;
     sigemptyset(&timer);
     sigaddset(&timer, SIGALRM);
@@ -162,9 +165,10 @@ int main(int argc, char **argv) {
             if (![sink startOffline:offline]) return 1;
             int status = serve(fd, sink);
             close(fd);
+            if (status) _exit(1);
             [sink stop];
-            if (offline && !status) printf("Rendered %llu silent frames\n", (unsigned long long)sink.rendered);
-            return status;
+            if (offline) printf("Rendered %llu silent frames\n", (unsigned long long)sink.rendered);
+            return 0;
         } @catch (NSException *exception) {
             return 1;
         }

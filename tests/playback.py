@@ -57,6 +57,7 @@ playback([drain, first[:1], first[1:5], first[5:], batch, drain,
 playback([struct.pack("<I", 4097)], b"", send_eof=False)
 playback([first[:3]], b"")
 playback([first[:-1]], b"")
+playback([first, first[:-1]], b"W", send_eof=False)
 left, right = socket.socketpair(type=socket.SOCK_DGRAM)
 with left, right:
     fd = right.fileno()
