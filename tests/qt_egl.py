@@ -156,7 +156,7 @@ def run(mode, *args):
             sys.stderr.buffer.write(log[:16384])
         require(not os.listdir(cwd), "An app wrote to its host working directory")
         if root:
-            qt = b"Verified %d Quickshell files" % (216 if AURORA else 217)
+            qt = b"Verified %d Quickshell files" % (219 if AURORA else 220)
             require(b"Verified 97 Niri files" in log and qt in log and
                     len(re.findall(rb"PASS (ext4|btrfs) unmounted, [1-9]\d* reads,", log)) == 1,
                     "Missing shared-root verification or clean unmount")

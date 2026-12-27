@@ -17,6 +17,7 @@ extern const unsigned char platform_end[] __asm__("_lx_qt_platform_end");
 extern const unsigned char shell[] __asm__("_lx_qt_shell");
 extern const unsigned char shell_end[] __asm__("_lx_qt_shell_end");
 #ifdef LINXNU_POND
+enum { POND_DIRS = 41, POND_FILES = 97 };
 extern const unsigned char qt_core[] __asm__("_lx_qt_core");
 extern const unsigned char qt_core_end[] __asm__("_lx_qt_core_end");
 #endif
@@ -127,7 +128,7 @@ static int exercise(linux_uname_fn identity, service_fn service, syscall_fn call
     }
 #ifdef LINXNU_QT
 #ifdef LINXNU_POND
-    if (directories != 40 || count != 94 || (uintptr_t)qt_core_end - (uintptr_t)qt_core != 67936 ||
+    if (directories != POND_DIRS || count != POND_FILES || (uintptr_t)qt_core_end - (uintptr_t)qt_core != 67936 ||
         check_file(call, "/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so", qt_core, 67936)) return 1;
 #else
     if (directories != 30 || count != 42) return 1;
@@ -162,7 +163,8 @@ int main(void) {
     free(arena);
     if (rc <= 0) return 1;
 #ifdef LINXNU_POND
-    puts("PASS 40 directories and 94 files in Linux RAM, Pond controls and QtCore plugin verified");
+    printf("PASS %d directories and %d files in Linux RAM, Pond controls and QtCore plugin verified\n",
+           POND_DIRS, POND_FILES);
 #elif defined(LINXNU_QT)
     puts("PASS 30 directories and 42 files in Linux RAM, UTF-8, Quickshell QML and Qt plugins verified");
 #else

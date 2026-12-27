@@ -87,6 +87,9 @@ static int assets(void) {
         entries(dir, "AppSearch.qml") || entries(dir, "Field.qml") || entries(dir, "Shadow.qml") ||
         entries("/etc/xdg/quickshell/settings", "Dropdown.qml") ||
         entries("/etc/xdg/quickshell/settings", "Switcher.qml") ||
+        entries(dir, "Appearance.qml") ||
+        entries("/etc/xdg/quickshell/settings/appearance", "Panel.qml") ||
+        entries("/etc/xdg/quickshell/settings/appearance", "ThemeButton.qml") ||
         entries(notifications, "Card.qml") || entries(notifications, "CloseButton.qml") ||
         entries(notifications, "CenterWindow.qml") ||
         entries(notifications, "State.qml") || entries(notifications, "Style.qml") ||
