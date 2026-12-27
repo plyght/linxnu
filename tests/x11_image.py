@@ -15,7 +15,7 @@ from elf import require
 from fetch import KEYRING, checked, fetch
 from roots import BASE, BYTES, describe, make_image, materialize
 
-INDEX = "7f6410f3751cb83ab267532f90ae8e99c490bcf435544fe8342884d8dc932659"
+INDEX = "e2c01dee6a93d9ee29d0f37bdec16d49221adb5ba0e5ff893d8712445f04f4b3"
 GEOMETRY = ("usr/share/xkeyboard-config-2/geometry/pc", "pc",
             "76a8d3c15451770719f5ad6b817ac18cb1496ecde9b165763af2ba57cda55336")
 HOME = Path("home/linxnu")
@@ -85,7 +85,7 @@ def main():
     if args.create:
         create_recipe(recipe, files)
     materialize(image, files, image_size=SIZE)
-    print("Verified signed Xwayland, xkbcomp, xeyes, xsetroot and xedit in the Linux test installation")
+    print("Verified signed Xwayland, xkbcomp, xeyes, xsetroot, xedit, xwininfo and xsel in the Linux test installation")
 
 
 if __name__ == "__main__":

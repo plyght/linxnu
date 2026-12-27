@@ -361,8 +361,9 @@ class XApplication(Application):
         self.pending = (b"export DISPLAY=" + address + b"; " + line, command, root, cwd, errors, bus, session)
         self.closing = False
         self.deadline = time.monotonic() + 30
+        selection = b" -clipboard" if getattr(session, "clipboard", None) is not None else b""
         super().__init__(b"exec /usr/bin/Xwayland " + address +
-                         b" -shm -nolisten tcp -dumbSched -terminate -geometry 1024x768",
+                         b" -shm -nolisten tcp -dumbSched -terminate -hidpi -geometry 1024x768" + selection,
                          command, root, cwd, errors, bus, session)
 
     def streams(self):

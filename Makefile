@@ -793,8 +793,8 @@ mac-selected-check: mac-selected-desktop
 	python3 -B tests/selected_desktop.py $(POND_TEST)
 .PHONY: arm-x11-check mac-x11-check
 arm-x11-check mac-x11-check: INSTALLED_IMAGE = build/desktop-roots/x11.img
-arm-x11-check mac-x11-check: SELECTED_COMMANDS = Xwayland xkbcomp xeyes xsetroot xedit
-arm-x11-check mac-x11-check: SELECTED_LIMIT = 6
+arm-x11-check mac-x11-check: SELECTED_COMMANDS = Xwayland xkbcomp xeyes xsetroot xedit xwininfo xsel
+arm-x11-check mac-x11-check: SELECTED_LIMIT = 8
 arm-x11-check: arm-selected-desktop check-display-bus build/ref-persistence.o
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/x11_apps.py $(INSTALLED_IMAGE) $(WINIT_RUN) build/root-winit build/ref-selected-desktop build/dbus-daemon
 	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/ref-selected-desktop.s build/ref-persistence.o $$(tail -1 build/ref-selected-desktop.log) -o build/ref-x11-rw

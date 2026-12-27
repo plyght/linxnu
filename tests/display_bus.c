@@ -2,6 +2,7 @@
 #include "../threads/runtime.c"
 #include "../macos/session.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 
@@ -89,12 +90,63 @@ static void exchange_display(const struct endpoint *target, uint32_t size) {
     assert(!REQUEST(200, client, (word)target, size) && !REQUEST(57, client));
 }
 
+static void pipe_input(int channel) {
+    int pair[2], dest = SESSION_MAX - 1;
+    assert(!pipe(pair));
+    assert(session_pipe_duplicate(channel, dest, 0) == -9);
+    assert(session_pipe_duplicate(pair[0], dest, 0) == -9);
+    assert(!fcntl(pair[0], F_SETFL, O_NONBLOCK));
+    assert(session_pipe_duplicate(pair[0], SESSION_MAX, 0) == -9);
+    assert(session_pipe_duplicate(pair[0], dest, 1) == dest);
+    assert(!close(pair[0]));
+    assert(session_call((word[9]){dest, 1, [8] = 25}) == 1);
+    assert(!session_call((word[9]){dest, 3, [8] = 25}));
+    assert(write(pair[1], "keys", 4) == 4 && !close(pair[1]));
+    char data[4];
+    assert(session_call((word[9]){dest, (word)data, 4, [8] = 63}) == 4);
+    assert(!memcmp(data, "keys", 4));
+    assert(!session_call((word[9]){dest, (word)data, 4, [8] = 63}));
+    assert(!session_call((word[9]){dest, [8] = 57}));
+}
+
+static void real_timer(void) {
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        word handler = (word)real_timer & ~3ul;
+        word action[4] = {handler}, original[4], current[4];
+        session_code(handler, handler + 4);
+        assert(!session_call((word[9]){14, (word)action, (word)original, 8, [8] = 134}));
+        assert(session_terminal_handler(14) == handler);
+        long setting[] = {0, 0, 0, 1000000};
+        assert(session_call((word[9]){0, (word)setting, 0, [8] = 103}) == -22);
+        assert(session_call((word[9]){0, 1, [8] = 102}) == -14);
+        assert(session_call((word[9]){1, (word)setting, [8] = 103}) == -38);
+        setting[3] = 10000;
+        assert(!session_call((word[9]){0, (word)setting, (word)current, [8] = 103}));
+        int pending = 0;
+        for (int i = 0; i < 20 && !pending; ++i) {
+            poll(NULL, 0, 50);
+            assert(!session_terminal_pending(1ul << 13, 73));
+            pending = session_terminal_pending(0, 73);
+        }
+        assert(pending == 14 && !session_terminal_pending(0, 73));
+        assert(!session_call((word[9]){0, (word)current, [8] = 102}) && !current[2] && !current[3]);
+        assert(!session_call((word[9]){14, (word)original, 0, 8, [8] = 134}));
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
 int main(int argc, char **argv) {
     alarm(20);
     assert(argc == 2);
     int channel = atoi(argv[1]);
     assert(channel >= 3 && desktop_events_start());
     assert(!session_begin(channel, SESSION_SCRIPT, accessible, 0));
+    pipe_input(channel);
+    real_timer();
     desktop_identity(1100, 1101);
     assert(!REQUEST(261, 0, 7, 0, (word)limit) && limit[0] == limit[1]);
     assert(!REQUEST(261, getpid(), 7, (word)limit, 0));

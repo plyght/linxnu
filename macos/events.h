@@ -17,6 +17,7 @@ void desktop_session_close(int);
 void desktop_session_io(int, int, long);
 int desktop_shm_open(int);
 long session_tcp_duplicate(int, int, int);
+long session_pipe_duplicate(int, int, int);
 int session_tcp_handle(int);
 int session_shm_detached(int);
 void session_shm_close(int);

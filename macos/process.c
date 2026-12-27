@@ -7,12 +7,13 @@
 #include <stdatomic.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <termios.h>
 #ifdef LINXNU_CLIENT_EGL
 #include "../wayland/server.h"
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
-#include <sys/stat.h>
 #endif
 #endif
 #endif
@@ -34,7 +35,7 @@
 #include <unistd.h>
 
 enum { CWD = -100, CLOSE_EXEC = 02000000, LINUX_NONBLOCK = 04000 };
-enum { EXTERNAL = 1, PIPE_END = 2, TERMINAL = 3, SLAVE = 4, TCP_STREAM = 5 };
+enum { EXTERNAL = 1, PIPE_END = 2, TERMINAL = 3, SLAVE = 4, TCP_STREAM = 5, PIPE_STREAM = 6 };
 struct handle {
     int fd, local, cloexec, monitor;
 };
@@ -53,12 +54,12 @@ static int terminal_client;
 static atomic_uint terminal_pending;
 enum { RESIZE_BIT = 1u << (SIGWINCH - 1) };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "terminal notification");
-_Static_assert(SIGHUP == 1 && SIGINT == 2 && SIGQUIT == 3 && SIGTERM == 15 && SIGWINCH == 28,
+_Static_assert(SIGHUP == 1 && SIGINT == 2 && SIGQUIT == 3 && SIGALRM == 14 && SIGTERM == 15 && SIGWINCH == 28,
                "terminal signal numbers");
 
 static int terminal_native(slot number) {
-    return terminal_client && (number == SIGHUP || number == SIGINT || number == SIGQUIT ||
-                               number == SIGTERM || number == SIGWINCH);
+    return number == SIGALRM || (terminal_client && (number == SIGHUP || number == SIGINT ||
+           number == SIGQUIT || number == SIGTERM || number == SIGWINCH));
 }
 
 static void terminal_signal(int number) {
@@ -189,6 +190,33 @@ static long release(slot i) {
 }
 
 #ifdef LINXNU_DESKTOP_COMMANDS
+static long interval_timer(const slot *r) {
+    if (r[0] != 0) return r[0] > 2 ? -22 : -38;
+    int setting = r[8] == 103;
+    slot previous = r[setting ? 2 : 1];
+    long fields[4];
+    if ((!setting || previous) && !valid(previous, sizeof fields, 1)) return -14;
+    struct itimerval next_timer = {0}, old_timer = {0};
+    if (setting && r[1]) {
+        if (!valid(r[1], sizeof fields, 0)) return -14;
+        memcpy(fields, (void *)r[1], sizeof fields);
+        if (fields[0] < 0 || fields[2] < 0 || (slot)fields[1] >= 1000000 || (slot)fields[3] >= 1000000)
+            return -22;
+        next_timer.it_interval = (struct timeval){fields[0], (suseconds_t)fields[1]};
+        next_timer.it_value = (struct timeval){fields[2], (suseconds_t)fields[3]};
+    }
+    if (setting ? setitimer(ITIMER_REAL, &next_timer, &old_timer) : getitimer(ITIMER_REAL, &old_timer))
+        return error_code();
+    if (previous) {
+        fields[0] = old_timer.it_interval.tv_sec;
+        fields[1] = old_timer.it_interval.tv_usec;
+        fields[2] = old_timer.it_value.tv_sec;
+        fields[3] = old_timer.it_value.tv_usec;
+        memcpy((void *)previous, fields, sizeof fields);
+    }
+    return 0;
+}
+
 static int connected_tcp(int fd) {
     struct sockaddr_storage peer;
     socklen_t size = sizeof peer;
@@ -204,13 +232,24 @@ int session_tcp_handle(int fd) {
     return allocated(fd) && files[fd].local == TCP_STREAM ? files[fd].fd : -1;
 }
 
-long session_tcp_duplicate(int host, int dest, int cloexec) {
-    if (channel < 3 || dest < 0 || dest >= SESSION_MAX || !connected_tcp(host)) return -9;
+static long stream_duplicate(int host, int dest, int cloexec, int kind) {
+    if (channel < 3 || dest < 0 || dest >= SESSION_MAX) return -9;
     int copy = fcntl(host, F_DUPFD_CLOEXEC, 3);
     if (copy < 0) return error_code();
     if (allocated(dest)) release(dest);
-    files[dest] = (struct handle){copy, TCP_STREAM, cloexec, 0};
+    files[dest] = (struct handle){copy, kind, cloexec, 0};
     return dest;
+}
+
+long session_tcp_duplicate(int host, int dest, int cloexec) {
+    return connected_tcp(host) ? stream_duplicate(host, dest, cloexec, TCP_STREAM) : -9;
+}
+
+long session_pipe_duplicate(int host, int dest, int cloexec) {
+    int flags = fcntl(host, F_GETFL);
+    struct stat info;
+    if (flags < 0 || !(flags & O_NONBLOCK) || fstat(host, &info) || !S_ISFIFO(info.st_mode)) return -9;
+    return stream_duplicate(host, dest, cloexec, PIPE_STREAM);
 }
 #endif
 
@@ -1033,6 +1072,7 @@ long session_call(const slot *r) {
     case 96: case 172: case 178: return getpid();
     case 173: return getppid();
 #ifdef LINXNU_DESKTOP_COMMANDS
+    case 102: case 103: return interval_timer(r);
     case 157: {
         int pid = desktop_terminal_session();
         if (pid > 0) terminal_session = pid;

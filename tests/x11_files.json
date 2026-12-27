@@ -117,6 +117,11 @@
       "edfb8b41ba9044ed1f771734a359d4aec994265127c5b5a07d0533b760f85c78"
     ],
     [
+      "usr/lib/libxcb-shape.so.0.0.0",
+      "libxcb-shape.so.0",
+      "d042c7c4b5fa509c86a7f261bfba760c07b456a9181c96c9140c2c284c7375cc"
+    ],
+    [
       "usr/lib/libxcb-xfixes.so.0.0.0",
       "libxcb-xfixes.so.0",
       "b9b96393f66544f003c51e8c467793f64847fe5cfcef17b82e96c45944a70dd4"
@@ -370,6 +375,24 @@
       "usr/bin/Xwayland",
       "Xwayland",
       "ca62f9ced042555fc1614375d37a469d7c0264870ca0a426e8f098ab873d9732"
+    ]
+  ],
+  "extra/xorg-xwininfo-1.1.7-1-aarch64.pkg.tar.xz": [
+    "693d531706a4c1151233f5147ee6fbf0df2b05993a9745a113025506d83c40f4",
+    "724aa0ba60a050c6c2dab16912e418dc877c8e0f1f7e209443aadcd0f08eb8d6",
+    [
+      "usr/bin/xwininfo",
+      "xwininfo",
+      "e4879246f68772a39c29064fbf0650c706b2358f999fd5829c96e7cda64752f6"
+    ]
+  ],
+  "extra/xsel-1.2.1-2-aarch64.pkg.tar.xz": [
+    "147184d64a3975c5b9ed440a9e12486b082fa7e624f43086c92671c3f0381d54",
+    "b12e7dab87bc7b3a3427fda3129cc47609d7e79820a9fb01ad8df7c310706fe6",
+    [
+      "usr/bin/xsel",
+      "xsel",
+      "c2d3aaaa76947f31b348dd1e28017c778aae760af14f393ee24315deea291d4a"
     ]
   ]
 }

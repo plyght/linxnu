@@ -22,7 +22,7 @@ When Linux apps send notifications, click the sidebar’s **Notifications** coun
 
 To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.
 
-For an installed X11 program, add `--x11-app NAME` to both `--setup` and `--pond`. Each launch opens its own Xwayland window in Niri. The installation needs Xwayland, xkbcomp and the keyboard data. The [X11 test](tests/x11_apps.py) checks pointer input in xeyes and display reuse with xsetroot. X11 uses software drawing and has no TCP listener.
+For an installed X11 program, add `--x11-app NAME` to both `--setup` and `--pond`. Each launch opens its own Xwayland window in Niri. The installation needs Xwayland, xkbcomp and the keyboard data. The [X11 test](tests/x11_apps.py) checks pointer input in xeyes, 1× and 2× display scale with xwininfo, two-way text transfer with xsel and display reuse with xsetroot. X11 uses software drawing and has no TCP listener.
 
 The [Xedit test](tests/x11_editor.py) opens an existing document from a disposable Linux home. A second process reads the edited file while the editor is open. After a clean shutdown the test opens the filesystem read-only and checks the document, its backup, permissions and owner.
 

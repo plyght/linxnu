@@ -1379,6 +1379,8 @@ static long descriptor_call(const word *r, thread_range valid, int fd, struct ob
 #ifdef LINXNU_DESKTOP_COMMANDS
         if (o->domain && !o->flags && r[1] < SESSION_MAX)
             return session_tcp_duplicate(o->handle, dest, !!r[2]);
+        if (o->native_pipe && !o->imported && !o->flags && r[1] < SESSION_MAX)
+            return session_pipe_duplicate(o->handle, dest, !!r[2]);
 #endif
         if (!in_range(dest)) return -9;
         if (lookup(dest)) release(dest);
@@ -1459,7 +1461,12 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
     case 20:
         *result = (r[0] & ~(word)CE) ? -22 : create(QUEUE, fd, -1);
         break;
-    case 59: *result = pipe_create(r, valid); break;
+    case 59:
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (!r[1] && !wayland_pipe_client()) return 0;
+#endif
+        *result = pipe_create(r, valid);
+        break;
     case 279:
         if (!connected) return 0;
         *result = backing_create(r, valid);

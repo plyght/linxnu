@@ -450,7 +450,6 @@ long ash_syscall(const word *r) {
             break;
         }
     }
-    if (r[8] == 59 && !r[1]) return session_call(r);
     if ((command_events || (command_requests >= 0 && r[8] == 261)) && desktop_events_call(r, valid, &result))
         return result;
 #endif

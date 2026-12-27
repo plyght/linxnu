@@ -205,7 +205,7 @@ for temporary work in that mode.
 The optional `--clipboard` flag works in a window or fullscreen. The Mac
 clipboard stays separate until you press a shortcut in the focused window.
 Command+Shift+V offers the current Mac text to Linux apps. Any app in
-that Wayland session can then request it. Command+Shift+C replaces the Mac
+that session can then request it, including X11 clients. Command+Shift+C replaces the Mac
 clipboard with the current Linux clipboard text. This works on read-only
 and writable mounts. macOS can deny pasteboard access.
 
@@ -559,6 +559,13 @@ run trusted programs together. It creates no Mac X11 socket and listens
 on no TCP port. This mode uses shared memory for drawing. X11 OpenGL,
 window management inside that display and general X11 compatibility
 remain unverified.
+
+Xwayland tracks changes in the output scale using `-hidpi`. Individual
+X11 applications choose their own font and widget sizes. With
+`--clipboard`, Xwayland also shares its X11 selections with the Wayland
+session. Apps can exchange text with each other without the Mac shortcuts.
+This path needs an Xwayland build with `-clipboard`. The tested Arch ARM64
+version is 26.1.0.
 
 For Xedit, use `--x11-app xedit` at both steps. Move the pointer inside
 the editor to give it keyboard focus. Type a path in the filename field
