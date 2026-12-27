@@ -48,8 +48,8 @@ static struct {
 #define CHECK(call) do { VkResult rc_ = (call); if (rc_ != VK_SUCCESS) return error(#call, rc_); } while (0)
 
 static VkResult error(const char *op, VkResult result) {
+    if (!api.failed) fprintf(stderr, "Vulkan %s failed (%d)\n", op, (int)result);
     api.failed = 1;
-    fprintf(stderr, "Vulkan %s failed (%d)\n", op, (int)result);
     return result;
 }
 

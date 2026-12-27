@@ -514,12 +514,13 @@ static void unmap_window(void) {
 #ifdef LINXNU_VULKAN
 static struct wl_egl_window vulkan_window;
 static unsigned vulkan_index = LX_CLIENT_WINDOWS;
+static unsigned vulkan_first_frame;
 static int vulkan_acquired;
 
 static int vulkan_wait(const int *synced, const struct lx_image *image) {
     struct timespec end;
     if (clock_gettime(CLOCK_MONOTONIC,&end)) return 0;
-    end.tv_sec += 10;
+    end.tv_sec += !synced && direct.done < vulkan_first_frame ? 30 : 10;
     while (synced ? !*synced : image ? image->busy || image->callback :
            direct.done != w.frames || direct.pending >= LX_SLOTS) {
         struct timespec now;
@@ -571,12 +572,13 @@ void *lx_vulkan_frame(void *display, void *surface, unsigned width, unsigned hei
     }
     if (!activate(vulkan_index) || w.failed || w.display != display || vulkan_window.surface != surface ||
         w.frames == UINT32_MAX) return NULL;
+    if (!w.frames || w.width != (int)width || w.height != (int)height) vulkan_first_frame = w.frames+1;
     w.width = vulkan_window.width = (int)width;
     w.height = vulkan_window.height = (int)height;
     struct lx_image *image = direct.images+direct.current;
     if (!vulkan_wait(NULL,image) || w.failed || image->busy || image->callback || direct.pending >= LX_SLOTS) {
-        fprintf(stderr,"Vulkan slot %u blocked at frame %u, %u callbacks and %u releases\n",
-                direct.current,w.frames,direct.done,direct.released);
+        fprintf(stderr,"Vulkan slot %u blocked at frame %u (%ux%u), %u callbacks and %u releases\n",
+                direct.current,w.frames,width,height,direct.done,direct.released);
         w.failed = 1;
         return NULL;
     }
@@ -624,6 +626,7 @@ int lx_vulkan_close(void) {
     int ok = !w.failed;
     windows[vulkan_index] = (struct window_state){0};
     vulkan_index = LX_CLIENT_WINDOWS;
+    vulkan_first_frame = 0;
     vulkan_acquired = 0;
     vulkan_window = (struct wl_egl_window){0};
     return ok;

@@ -5,12 +5,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from desktop_session import HEIGHT, SIZE, WIDTH, captures, desktop, digest, dismiss, require, root_image, send_input, triangle
+from desktop_session import HEIGHT, WIDTH, captures, desktop, digest, dismiss, require, root_image, send_input, triangle
 from applications import available
 from private_bus import session_bus
 from session import command_stream, session_owner, shared_root
 
-COUNT = 12
+MIN_CUBE_FRAMES = 12
 
 
 def command(channel, line, active=None):
@@ -28,12 +28,11 @@ def command(channel, line, active=None):
     return bytes(answer)
 
 
-def drawing(frames, first):
-    count = os.fstat(frames.fileno()).st_size // SIZE
+def drawing(session, frames, niri):
+    deadline = time.monotonic() + 60
     samples = set()
-    for i in range(first, count):
-        frame = os.pread(frames.fileno(), SIZE - 16, i * SIZE + 16)
-        require(len(frame) == SIZE - 16, "Incomplete Vulkan frame")
+    for frame in captures(frames, niri, fresh=True, latest=True):
+        require(time.monotonic() < deadline, f"Only {len(samples)} distinct Vulkan cube images reached Niri")
         region = b"".join(frame[4 * (WIDTH * y + 64):4 * (WIDTH * y + 456)] for y in range(150, 610, 3))
         if region.count(b"\xff\xff\xff\xff") < 20:
             continue
@@ -41,8 +40,12 @@ def drawing(frames, first):
                    for b, g, r in zip(region[::16], region[1::16], region[2::16]))
         if blue > 5000 and len(set(memoryview(region).cast("I"))) > 150:
             samples.add(region)
-    require(len(samples) >= 3, f"Only {len(samples)} distinct Vulkan cube images reached Niri")
-    print(f"PASS {len(samples)} distinct Vulkan cube images in the compositor")
+        if len(samples) >= MIN_CUBE_FRAMES:
+            window, = session.request("Windows")["Windows"]
+            require(window["title"] == "vkcube" and window["is_focused"], "Expected the active Vulkan cube")
+            session.request({"Action": {"CloseWindow": {"id": window["id"]}}})
+            print(f"PASS {len(samples)} distinct Vulkan cube images in the compositor", flush=True)
+            return
 
 
 def linked(session, frames, niri):
@@ -95,10 +98,8 @@ def run(path, *args):
                     info = command(channel, b"vulkaninfo --summary")
                     require(b"Vulkan Instance Version:" in info and b"VK_KHR_wayland_surface" in info and
                             b"deviceName" in info, "No Vulkan device or Wayland extension")
-                    first = os.fstat(frames.fileno()).st_size // SIZE
-                    cube = command(channel, f"vkcube --wsi wayland --c {COUNT}".encode())
+                    cube = command(channel, b"vkcube --wsi wayland", lambda: drawing(session, frames, niri))
                     require(b"Selected GPU" in cube, "Vulkan device not selected")
-                    drawing(frames, first)
                     result = command(channel, b"weston-simple-vulkan", lambda: linked(session, frames, niri))
                     require(b"simple-vulkan exiting" in result, "Weston did not close the Vulkan window")
                     channel.sendall(b'test "$USER:$PWD" = linxnu:/home/linxnu && exit 32; exit 33\n')
@@ -109,8 +110,9 @@ def run(path, *args):
         device, other = re.findall(rb"Vulkan rendering on ([^\r\n]+)", log)
         require(device == other and device in info and device in cube, "Vulkan device changed between clients")
         cube_counts, triangle_counts = re.findall(rb"Wayland Vulkan (\d+) submitted, (\d+) released at ", log)
-        total = COUNT + int(triangle_counts[0])
-        require(tuple(map(int, cube_counts)) == (COUNT, COUNT) and triangle_counts[0] == triangle_counts[1] and
+        total = int(cube_counts[0]) + int(triangle_counts[0])
+        require(cube_counts[0] == cube_counts[1] and int(cube_counts[0]) >= MIN_CUBE_FRAMES and
+                triangle_counts[0] == triangle_counts[1] and
                 int(triangle_counts[0]) >= 6 and sum(map(int, re.findall(rb"Vulkan transferred (\d+) frames", log))) == total,
                 "Vulkan submissions, transfers and releases did not match")
         if sys.platform == "darwin":
