@@ -31,6 +31,7 @@ UNMOUNTED = "Linux unmounted. The partition was flushed, closed and released."
 RECOVERY = ("Clean shutdown could not be confirmed. Changes may already be on disk. "
             "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
 TARGETS = ("bash", "niri", "quickshell", "foot")
+PYTHON_COMMANDS = ("python3.14", "python3.14-config", "pydoc3.14")
 
 
 def select_child(uid):
@@ -189,7 +190,9 @@ def write_commands(commands, stem="media-selected"):
 def select_commands(files, limit, required, *, profile=None, linux=False, discover=False, gtk_gl=False):
     try:
         return files.select_desktop(limit, required, profile=profile, linux=linux, discover=discover, gtk_gl=gtk_gl)
-    except (MissingPythonPackage, LauncherError) as error:
+    except MissingPythonPackage as error:
+        raise PythonPackageRequired(str(error)) from error
+    except LauncherError as error:
         raise DesktopMismatch(str(error)) from error
     except ValueError as error:
         raise DesktopMismatch("Could not prepare the requested Linux commands. "
@@ -228,7 +231,7 @@ def setup_reader(args):
         subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError) as error:
         raise DesktopMismatch("Could not verify the build inputs for this commit. No partition was opened.") from error
-    if any(name in args.require for name in ("python3.14", "python3.14-config", "pydoc3.14")):
+    if any(name in args.require for name in PYTHON_COMMANDS):
         build_tools("arch", "arch-packages")
     build_tools("arch", "mac-media-inspect")
 
@@ -270,19 +273,40 @@ def installation(source, limit, required, *, linux=False, discover=False, gtk_gl
                 libraries = base_libraries(files, inputs=BASE_LIBS)
             except ValueError as error:
                 raise DesktopMismatch("The installed systemd libraries do not match the Aurora 262 build.") from error
-        commands = select_commands(files, limit, required, profile=profile, linux=linux, discover=discover, gtk_gl=gtk_gl)
-        shell = read_pond(files)
+        missing_python = None
+        try:
+            commands = select_commands(files, limit, required, profile=profile, linux=linux,
+                                       discover=discover, gtk_gl=gtk_gl)
+        except PythonPackageRequired as error:
+            missing_python = str(error)
+        else:
+            shell = read_pond(files)
     require(files.released, "Incomplete partition release")
+    if missing_python is not None:
+        raise PythonPackageRequired(missing_python)
     return profile, libraries, commands, shell
+
+
+def setup_installation(uid, args):
+    def inspect_commands():
+        source = inspection(uid, authorize=args.authorize_read)
+        return installation(source, args.setup, args.require, discover=args.installed_apps, gtk_gl=args.gtk_gl)
+
+    try:
+        return inspect_commands()
+    except PythonPackageRequired:
+        if not args.require or any(name in args.require for name in PYTHON_COMMANDS):
+            raise
+    print("Released the partition. Preparing signed Python support before another read-only check.", flush=True)
+    build_tools("arch", "arch-packages")
+    return inspect_commands()
 
 
 def setup_desktop(uid, args):
     from desktop import AURORA_INDEX, INDEX_PATH
     from pond import seed_shell
 
-    source = inspection(uid, authorize=args.authorize_read)
-    profile, libraries, commands, shell = installation(source, args.setup, args.require,
-                                                      discover=args.installed_apps, gtk_gl=args.gtk_gl)
+    profile, libraries, commands, shell = setup_installation(uid, args)
     print(f"Matched {profile}. Released the partition before building {len(commands.names)} commands.", flush=True)
     if commands.bundle.gtk_gl:
         print("Selected OpenGL ES for verified GTK 4 apps.", flush=True)
@@ -309,6 +333,10 @@ def setup_desktop(uid, args):
 
 
 class DesktopMismatch(ValueError):
+    pass
+
+
+class PythonPackageRequired(DesktopMismatch):
     pass
 
 

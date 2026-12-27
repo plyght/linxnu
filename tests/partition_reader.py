@@ -213,6 +213,66 @@ def check_graphics_profiles():
     print(f"PASS identified all {len(profiles)} pinned desktop profiles from their graphics fingerprints")
 
 
+def check_python_setup():
+    from types import SimpleNamespace
+    from installed import MissingPythonPackage
+    from media import setup_installation
+
+    uid = uuid4()
+    selected = object()
+    missing = MissingPythonPackage("Missing signed Python package")
+
+    def attempt(outcomes, expected, *, released=True, required=("myscript",), failure=None):
+        events = []
+        args = SimpleNamespace(authorize_read=True, setup=64, require=required, installed_apps=True, gtk_gl=None)
+
+        @contextlib.contextmanager
+        def inspect(chosen, *, authorize):
+            require(chosen == uid and authorize, "Changed partition selection or read authorization")
+            files = Files(None)
+            files.names = ("bash", "niri", "quickshell", *required)
+            events.append("open")
+            try:
+                yield files
+            finally:
+                events.append("close")
+            files.released = released
+            if released:
+                events.append("verified")
+
+        def prepare(profile, target):
+            require((profile, target) == ("arch", "arch-packages"), "Unexpected setup build")
+            events.append("prepare")
+
+        with patch("media.inspection", inspect), patch("media.build_tools", prepare), \
+                patch("media.check_desktop_programs", return_value="arch"), patch("desktop.INDEX_PATH", index), \
+                patch.object(Files, "select_desktop", side_effect=outcomes) as select, \
+                patch("desktop_inputs.read_pond", return_value=None) as pond, contextlib.redirect_stdout(io.StringIO()):
+            try:
+                result = setup_installation(uid, args)
+            except ValueError as error:
+                require(failure and failure in str(error), f"Unexpected setup error {error}")
+            else:
+                require(not failure and result == ("arch", None, selected, None), "Unexpected Python setup result")
+            require(events == expected and pond.call_count == int(not failure), f"Wrong setup sequence {events}")
+            options = dict(profile="arch", linux=False, discover=True, gtk_gl=None)
+            for call in select.call_args_list:
+                require(call.args == (64, required) and call.kwargs == options, "Changed desktop selection during setup")
+
+    with tempfile.TemporaryDirectory() as folder:
+        index = Path(folder, "desktop-index")
+        once = ["open", "close", "verified"]
+        retry = [*once, "prepare", *once]
+        attempt([selected], once)
+        attempt([missing, selected], retry)
+        attempt([missing, missing], retry, failure=str(missing))
+        attempt([missing], ["open", "close"], released=False, failure="Incomplete partition release")
+        attempt([ValueError("unrelated")], ["open", "close"], failure="Could not prepare")
+        attempt([missing], once, required=("python3.14",), failure=str(missing))
+        attempt([missing], once, required=(), failure=str(missing))
+    print("PASS missing required Python support retries once after verified release and a fresh read-only claim")
+
+
 def check_gtk_selection():
     import hashlib
     from types import SimpleNamespace
@@ -336,6 +396,7 @@ def offline():
     check_handoff()
     check_library_cache()
     check_setup_kit()
+    check_python_setup()
     inspection_status(125, b"unrelated " + event)
     inspection_status(125, event[:-1])
     inspection_status(0, RELEASED)
