@@ -71,7 +71,7 @@ int thread_concurrent(void);
 #ifdef BUNDLE
 unsigned long thread_call_site(const unsigned long *);
 #endif
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
 void thread_exec_mask(unsigned long *, int);
 #endif
 

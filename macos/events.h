@@ -35,12 +35,14 @@ struct session_child_change {
 };
 int session_child_change(unsigned long, int, struct session_child_change *);
 int session_child_details(void);
+int session_child_waiting(unsigned long);
 int session_glibc_spawn(unsigned long, unsigned long);
 long session_spawn(const unsigned long *, unsigned long);
+long session_spawn_parallel(unsigned long);
 void session_spawn_exit(long);
 unsigned desktop_user_id(void);
 void desktop_terminal_fork(int);
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
 void desktop_terminal_exec(int *, int);
 #endif
 int desktop_terminal_session(void);

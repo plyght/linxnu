@@ -51,7 +51,7 @@ static int command_services;
 #ifdef LINXNU_DESKTOP_COMMANDS
 #include "events.h"
 static int command_events, command_requests = -1, broker_pid;
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
 static int command_resumed;
 #endif
 #endif
@@ -596,7 +596,7 @@ static word *session_stack(void) {
 }
 
 static int run_processes(int channel) {
-#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+#if (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)) && defined(LINXNU_DESKTOP_COMMANDS)
     if (!command_resumed && session_begin(channel, session_mode, valid, command_services)) return 125;
 #else
     if (session_begin(channel, session_mode, valid, command_services)) return 125;
@@ -635,6 +635,9 @@ static int run_processes(int channel) {
 #endif
 #ifdef LINXNU_DESKTOP_COMMANDS
         desktop_command_requests(command_requests, broker_pid, command_services);
+#ifdef LINXNU_SPAWN
+        session_worker_services(command_requests, broker_pid, command_services);
+#endif
 #endif
 #ifdef LINXNU_THREADS
         long status = thread_run(session_stack(), valid, ash_syscall, 0, NULL);
@@ -1135,7 +1138,7 @@ int main(int argc, char **argv) {
 #ifdef LINXNU_NIRI_ROOT
     static int channels[DESKTOP_PEERS];
 #ifdef LINXNU_DESKTOP_COMMANDS
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
     if (!session_executable()) return 125;
 #endif
     if (argc == 6 && (!strcmp(argv[3], "--bus-requests") || !strcmp(argv[3], "--desktop-requests") ||
@@ -1197,6 +1200,14 @@ int main(int argc, char **argv) {
         }
         service_channels = channels;
         argc = 1;
+#ifdef LINXNU_SPAWN
+    } else if (argc == 3 && !strcmp(argv[1], "--spawn-client")) {
+        if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT")) return 64;
+        int input = desktop_channel(argv[2]);
+        root_fd = session_accept_worker(input, valid, &command_requests, &broker_pid, &command_services);
+        if (root_fd < 0) return 64;
+        command_resumed = 1;
+#endif
 #if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
     } else if (argc == 4 && !strcmp(argv[1], "--resume-client")) {
         if (getenv("LINXNU_SAMPLE_FD") || getenv("LINXNU_SAMPLE_GPT")) return 64;

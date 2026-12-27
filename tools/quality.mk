@@ -10,6 +10,10 @@ check-vim: | build
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -pthread -DLINXNU_VIM tests/vim_timeout.c macos/vim.c -o build/test-vim-timeout
 	./build/test-vim-timeout
 check-loader-calls: | build
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/spawn_args.c macos/spawn.c -o build/test-spawn-args
+	./build/test-spawn-args
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 -DLINXNU_SPAWN tests/worker.c macos/worker.c -o build/test-worker
+	./build/test-worker
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/child_info.c -o build/test-child-info
 	./build/test-child-info
 	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -Wformat=2 tests/loader_calls.c -o build/test-loader-calls
@@ -102,6 +106,7 @@ lint:
 	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py wayland/*.py loader/*.py gpu/*.py threads/*.py
 
 typecheck:
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -DLINXNU_DESKTOP_COMMANDS -DLINXNU_SPAWN -DLINXNU_THREADS -DLINXNU_NIRI_ROOT -DBUNDLE -DGLIBC -DPLAN -DLINXNU_ROOT -DDISTRO -DSESSION -fsyntax-only macos/spawn.c macos/worker.c macos/process.c macos/shell.c threads/runtime.c macos/events.c
 	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -DLINXNU_LIBFM -DLINXNU_NAUTILUS -fsyntax-only macos/gtk_icons.c macos/fm_launch.c macos/pcm.c
 	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -DLINXNU_DESKTOP_COMMANDS -DLINXNU_LIBFM -DLINXNU_NAUTILUS -fsyntax-only macos/fm_launch.c macos/pcm.c
 	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c macos/cursors.c macos/address.c macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/root_client.c wayland/*.c gpu/main.c gpu/bind.c threads/host.c threads/runtime.c core/partition.c lab/btrfs.c

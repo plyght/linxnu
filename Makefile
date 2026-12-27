@@ -840,7 +840,7 @@ mac-foot: mac-workstation
 EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/events.c macos/client_egl.c wayland/egl.c
 SELECTED_COMMANDS ?= bashbug cat mg mkdir seq sort wc weston-simple-egl weston-simple-shm
 SELECTED_LIMIT ?= 16
-SELECTED_FLAGS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c
+SELECTED_FLAGS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_SPAWN macos/events.c macos/spawn.c macos/worker.c
 .PHONY: arm-selected-desktop mac-selected-desktop arm-selected-check mac-selected-check
 arm-selected-desktop: arm-inspect arm-winit-root arm-quickshell-root arm-bus
 	python3 -B loader/installed.py --desktop --select "$(SELECTED_LIMIT)" --linux --runner "$(ARM_RUN)" --reader build/ref-inspect "$(INSTALLED_IMAGE)" $(SELECTED_COMMANDS) > build/ref-selected-desktop.log

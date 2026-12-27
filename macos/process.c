@@ -10,7 +10,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <termios.h>
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
 #include "../wayland/server.h"
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -334,7 +334,7 @@ static int capture_vector(slot addr, int env) {
     return -7;
 }
 
-#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+#if (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)) && defined(LINXNU_DESKTOP_COMMANDS)
 static struct client_state {
     unsigned version;
     pid_t pid, terminal;
@@ -344,6 +344,10 @@ static struct client_state {
     struct handle descriptors[SESSION_MAX];
     slot program;
     unsigned argc, envc;
+#ifdef LINXNU_SPAWN
+    unsigned count;
+    struct session_spawn_action actions[SESSION_MAX];
+#endif
     char data[SESSION_BYTES + 1];
 } client;
 
@@ -385,7 +389,8 @@ static int client_descriptors(int restore) {
             if (h.monitor) return 0;
             continue;
         }
-        if (h.fd < 0 || h.local < 0 || h.local > TCP_STREAM || h.cloexec) return 0;
+        if (h.fd < 0 || h.local < 0 || h.local > TCP_STREAM ||
+            (h.cloexec && (client.version != 3 || h.cloexec != 1))) return 0;
         if (h.local == TCP_STREAM && (!(client.services & SESSION_TCP) || !connected_tcp(h.fd))) return 0;
         if (h.monitor) {
             if (h.local || h.monitor < 4 || !lx_unnamed_socket(h.monitor - 1, SOCK_STREAM)) return 0;
@@ -458,22 +463,11 @@ static int self_peer(int fd) {
 #endif
 }
 
-int session_resume(int input, int output, range_fn check, int *requests, int *broker, int *services) {
-    if (input < 3 || output < 3 || input == output || !self_peer(input) || !self_peer(output)) return -1;
-    close(output);
-    size_t length = 0;
-    while (length < sizeof client) {
-        ssize_t n = recv(input, (char *)&client + length, sizeof client - length, MSG_DONTWAIT);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) return -1;
-        if (!n) break;
-        length += (size_t)n;
-    }
-    close(input);
+static int restore_client(size_t length, range_fn check, int *requests, int *broker, int *services, int worker) {
     size_t header = offsetof(struct client_state, data);
-    if (length <= header || length > header + SESSION_BYTES || client.version != 2 ||
+    if (length <= header || length > header + SESSION_BYTES || client.version != (worker ? 3u : 2u) ||
         client.pid != getpid() || (client.terminal && client.terminal != getsid(0)) ||
-        client.program >= bundle_count || !bundle_egl[client.program] || client.child.fn > 1 ||
+        client.program >= bundle_count || (!worker && !bundle_egl[client.program]) || client.child.fn > 1 ||
         !client.argc || client.argc > SESSION_ARGS || client.envc > SESSION_ARGS - client.argc) return -1;
     size_t used = length - header;
     next.program = client.program;
@@ -486,6 +480,7 @@ int session_resume(int input, int output, range_fn check, int *requests, int *br
     desktop_terminal_exec(client.lifetime, 1);
     thread_exec_mask(&client.inherited, 1);
     terminal_session = client.terminal;
+    terminal_client = terminal_session && next.program != 0;
     child_action = client.child;
     signal_mask = client.mask;
     valid = check;
@@ -493,9 +488,68 @@ int session_resume(int input, int output, range_fn check, int *requests, int *br
     *broker = client.broker;
     *services = client.services;
     channel = client.root;
-    memset(&client, 0, sizeof client);
+    if (!worker) memset(&client, 0, sizeof client);
     return channel;
 }
+
+int session_resume(int input, int output, range_fn check, int *requests, int *broker, int *services) {
+    if (input < 3 || output < 3 || input == output || !self_peer(input) || !self_peer(output)) return -1;
+    close(output);
+    size_t length = 0;
+    while (length < sizeof client) {
+        ssize_t n = recv(input, (char *)&client + length, sizeof client - length, MSG_DONTWAIT);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (!n) break;
+        length += (size_t)n;
+    }
+    close(input);
+    return restore_client(length, check, requests, broker, services, 0);
+}
+
+#ifdef LINXNU_SPAWN
+static int worker_requests = -1, worker_broker, worker_services;
+
+void session_worker_services(int requests, int broker, int services) {
+    worker_requests = requests;
+    worker_broker = broker;
+    worker_services = services;
+}
+
+static long apply_actions(void) {
+    if (client.count > SESSION_MAX) return -22;
+    for (unsigned i = 0; i < client.count; ++i) {
+        int fd = client.actions[i].fd, target = client.actions[i].target;
+        if (fd < 0 || fd >= SESSION_MAX || target < -1 || target >= SESSION_MAX) return -9;
+        if (target < 0) {
+            if (allocated(fd)) release(fd);
+        } else if (!allocated(fd)) return -9;
+        else if (fd == target) files[fd].cloexec = 0;
+        else {
+            long rc = duplicate(fd, target, 1, 0);
+            if (rc < 0) return rc;
+        }
+    }
+    for (int i = 0; i < SESSION_MAX; ++i)
+        if (allocated(i) && files[i].cloexec) release(i);
+    return 0;
+}
+
+int session_accept_worker(int input, range_fn check, int *requests, int *broker, int *services) {
+    size_t length;
+    if (!session_worker_parent(input) || session_transfer(input, &length, sizeof length, 0) ||
+        length <= offsetof(struct client_state, data) || length >= sizeof client ||
+        session_transfer(input, &client, length, 0)) return -1;
+    int root = restore_client(length, check, requests, broker, services, 1);
+    long status = root < 0 ? -5 : apply_actions();
+    if (session_worker_send(input, &status, sizeof status)) status = -5;
+    unsigned char accepted;
+    if (!status && (session_transfer(input, &accepted, sizeof accepted, 0) || accepted != 1)) status = -5;
+    close(input);
+    memset(&client, 0, sizeof client);
+    return status ? -1 : root;
+}
+#endif
 #endif
 
 static void release_parent(int error) {
@@ -519,7 +573,7 @@ void session_spawn_exit(long status) {
 }
 #endif
 
-static long execute(const slot *r) {
+static long prepare_command(const slot *r) {
     int len = capture_string(r[0], (char *)packet.bytes, SESSION_PATH);
     if (len < 0) return len;
     next.argc = next.envc = next.used = 0;
@@ -558,6 +612,12 @@ static long execute(const slot *r) {
         if (status) return status;
     }
 #endif
+    return 0;
+}
+
+static long execute(const slot *r) {
+    long rc = prepare_command(r);
+    if (rc) return rc;
     for (int i = 0; i < SESSION_MAX; ++i)
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};
@@ -575,6 +635,107 @@ static long execute(const slot *r) {
     return LONG_MIN;
 }
 
+static int child_channel(void) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return error_code();
+    packet.nr = 220;
+    packet.size = 0;
+    long result = session_exchange(channel, &packet, pair[0]);
+    close(pair[0]);
+    if (result) {
+        close(pair[1]);
+        return result;
+    }
+    return pair[1];
+}
+
+#ifdef LINXNU_SPAWN
+static long start_worker(const struct session_spawn_args *description, int root) {
+#ifdef __APPLE__
+    struct stat current;
+    if (stat(executable, &current) || current.st_dev != identity.st_dev ||
+        current.st_ino != identity.st_ino) return -5;
+#endif
+    int group = -1;
+    if (description->flags & SESSION_SPAWN_SETPGROUP) {
+        group = description->pgroup;
+        if (!terminal_session || (group && getsid(group) != terminal_session)) return -1;
+    }
+    int *descriptors[SESSION_MAX + 5];
+    int count = 0;
+    client.version = 3;
+    client.terminal = terminal_session;
+    client.root = root;
+    client.requests = worker_requests;
+    client.broker = worker_broker;
+    client.services = worker_services;
+    client.lifetime[0] = client.lifetime[1] = -1;
+    client.mask = client.inherited = description->sigmask;
+    if (child_action.fn == 1 && !(description->sigdefault & (1ul << 16))) client.child.fn = 1;
+    client.program = next.program;
+    client.argc = next.argc;
+    client.envc = next.envc;
+    client.count = description->count;
+    memcpy(client.actions, description->actions, client.count * sizeof *client.actions);
+    memcpy(client.data, next.data, next.used);
+    memcpy(client.descriptors, files, sizeof files);
+    descriptors[count++] = &client.root;
+    if (client.requests >= 0) descriptors[count++] = &client.requests;
+    for (int i = 0; i < SESSION_MAX; ++i) {
+        struct handle *h = &client.descriptors[i];
+        if (h->fd < 0) continue;
+        if (h->local) {
+            if (h->monitor || h->local > TCP_STREAM) return -38;
+            descriptors[count++] = &h->fd;
+        } else if (h->monitor) {
+            --h->monitor;
+            descriptors[count++] = &h->monitor;
+        }
+    }
+    int control;
+    long pid = session_worker(executable, descriptors, count, group, &control);
+    if (pid <= 0) return pid;
+    client.pid = (pid_t)pid;
+    for (int i = 0; i < SESSION_MAX; ++i)
+        if (files[i].monitor) ++client.descriptors[i].monitor;
+    size_t size = offsetof(struct client_state, data) + next.used;
+    long status;
+    if (session_worker_send(control, &size, sizeof size) || session_worker_send(control, &client, size) ||
+        session_transfer(control, &status, sizeof status, 0) || status > 0 || status < -4095) status = -5;
+    unsigned char accepted = 1;
+    if (!status && session_worker_send(control, &accepted, sizeof accepted)) status = -5;
+    close(control);
+    if (status) {
+        while (waitpid((pid_t)pid, NULL, 0) < 0 && errno == EINTR) {}
+        return status;
+    }
+    watching = 1;
+    return pid;
+}
+
+long session_spawn_parallel(slot args) {
+    if (suspended_parent >= 0 || desktop_terminal_active()) return -11;
+    struct session_spawn_args description;
+    long rc = session_parse_spawn(args, valid, &description);
+    if (rc) return rc;
+    int root = child_channel();
+    if (root < 0) return root;
+    int parent = channel;
+    static struct launch saved;
+    saved = next;
+    channel = root;
+    slot r[] = {description.path, description.argv, description.envp};
+    rc = prepare_command(r);
+    if (!rc) rc = start_worker(&description, root);
+    memset(&client, 0, sizeof client);
+    channel = parent;
+    next = saved;
+    memset(&saved, 0, sizeof saved);
+    close(root);
+    return rc;
+}
+#endif
+
 static long clone_process(const slot *r, slot spawn_error) {
     if (suspended_error) return -11;
 #ifdef LINXNU_VIM
@@ -588,20 +749,13 @@ static long clone_process(const slot *r, slot spawn_error) {
     int vfork_stack = r[0] == 0x4111 && r[1] == (slot)r + SERVICE_SAVED + GATE_SAVED;
     if ((r[1] && !vfork_stack) || (r[0] != 17 && r[0] != 0x4111 && !child_tid)) return -38;
     if (child_tid && (!valid(r[4], sizeof(int), 1) || r[4] % sizeof(int))) return -14;
-    int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return error_code();
-    packet.nr = 220;
-    packet.size = 0;
-    long result = session_exchange(channel, &packet, pair[0]);
-    close(pair[0]);
-    if (result) {
-        close(pair[1]);
-        return result;
-    }
+    int root = child_channel();
+    if (root < 0) return root;
+    long result;
     int barrier[2] = {-1, -1};
     if (r[0] == 0x4111 && pipe(barrier)) {
         result = error_code();
-        close(pair[1]);
+        close(root);
         return result;
     }
     pid_t pid = fork();
@@ -625,7 +779,7 @@ static long clone_process(const slot *r, slot spawn_error) {
         suspended_parent = barrier[1];
         suspended_error = spawn_error;
         close(channel);
-        channel = pair[1];
+        channel = root;
         if (child_tid) {
             int tid = getpid();
             memcpy((void *)r[4], &tid, sizeof tid);
@@ -633,7 +787,7 @@ static long clone_process(const slot *r, slot spawn_error) {
         return 0;
     }
     result = pid < 0 ? error_code() : pid;
-    close(pair[1]);
+    close(root);
     if (barrier[1] >= 0) {
         close(barrier[1]);
         int error = 0;
@@ -677,8 +831,12 @@ static int linux_child_signal(int number) {
     return number;
 }
 
+int session_child_waiting(slot mask) {
+    return session_child_details() && !(mask & (1ul << 16)) && (watching || reaped.pid);
+}
+
 int session_child_change(slot mask, int wait, struct session_child_change *out) {
-    if (!session_child_details() || (mask & (1ul << 16))) return 0;
+    if (!session_child_waiting(mask)) return 0;
     if (reaped.pid) {
         *out = reaped;
         reaped = (struct session_child_change){0};
@@ -890,10 +1048,37 @@ static int attach_terminal(int fd) {
 }
 #endif
 
+static long descriptor_stat(struct handle h, slot address, int extended) {
+    slot size = extended ? 256 : 128;
+    if (!valid(address, size, 1)) return -14;
+    slot mode = h.local == TERMINAL ? 020600 : h.local == TCP_STREAM ? 0140600 : 010600;
+    slot inode = (slot)h.fd + 1;
+    if (extended) {
+        slot fields[32] = {[0] = (4096ul << 32) | 0x71f, [2] = 1, [3] = mode << 32,
+                           [4] = inode, [17] = 1ul << 32};
+        memcpy((void *)address, fields, sizeof fields);
+    } else {
+        slot fields[16] = {1, inode, (1ul << 32) | mode, 0, 0, 0, 0, 4096};
+        memcpy((void *)address, fields, sizeof fields);
+    }
+    return 0;
+}
+
 static long path_call(const slot *r) {
     slot nr = r[8];
     int plain = nr == 43 || nr == 45 || nr == 49;
     slot dir = plain ? (slot)CWD : r[0], path = plain ? r[0] : r[1];
+    if ((nr == 79 || nr == 291) && allocated(dir) && files[dir].local) {
+        int extended = nr == 291;
+        slot flags = r[extended ? 2 : 3];
+        if (path && !valid(path, 1, 0)) return -14;
+        if (!path || !*(const unsigned char *)path) {
+            if (flags & ~(extended ? 0x7900ul : 0x1900ul)) return -22;
+            if (extended && ((flags & 0x6000) == 0x6000 || (r[3] & 0x80000000))) return -22;
+            if (!(flags & 0x1000)) return path ? -2 : -14;
+            return descriptor_stat(files[dir], r[extended ? 4 : 2], extended);
+        }
+    }
     int n = capture_string(path, (char *)packet.bytes, SESSION_PATH);
     if (n < 0) return n;
     int token = dirfd_linux(dir, packet.bytes);
@@ -1154,6 +1339,9 @@ long session_call(const slot *r) {
     if ((nr == 72 || nr == 73) && terminal_client && !thread_concurrent() && interrupt_for_resize()) return -4;
 #endif
     if (thread_concurrent()) {
+#ifdef LINXNU_SPAWN
+        if (nr == 260 && (z & 1)) return wait_for_child(r);
+#endif
         if ((nr == 72 && terminal_session) || nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
         if (nr == 221) return -16;
     }
@@ -1330,14 +1518,9 @@ long session_call(const slot *r) {
     }
     case 44: return h.local ? -38 : volume_info(nr, h.fd, y, 0);
     case 80:
+        if (h.local) return descriptor_stat(h, y, 0);
         if (!valid(y, 128, 1)) return -14;
-        if (!h.local) return receive(y, 128, rpc(nr, h.fd, 0, 0, 0));
-        else {
-            slot mode = h.local == TERMINAL ? 020600 : h.local == TCP_STREAM ? 0140600 : 010600;
-            slot fields[16] = {1, (slot)h.fd + 1, (1ul << 32) | mode, 0, 0, 0, 0, 4096};
-            memcpy((void *)y, fields, sizeof fields);
-            return 0;
-        }
+        return receive(y, 128, rpc(nr, h.fd, 0, 0, 0));
     default: break;
     }
     if (h.local) return nr == 62 ? -29 : -22;

@@ -124,7 +124,7 @@ extern const unsigned char bundle_hashes[] __asm__("_bundle_hashes");
 extern const unsigned char bundle_hash_end[] __asm__("_bundle_hash_end");
 extern const slot glibc_count __asm__("_glibc_count");
 void session_code(slot, slot);
-#if defined(LINXNU_CLIENT_EGL) && defined(LINXNU_DESKTOP_COMMANDS)
+#if (defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)) && defined(LINXNU_DESKTOP_COMMANDS)
 int session_executable(void);
 int session_reexec(int, int, int);
 int session_resume(int, int, int (*)(slot, slot, int), int *, int *, int *);
@@ -141,6 +141,22 @@ struct launch {
 };
 typedef int (*range_fn)(slot, slot, int);
 
+enum { SESSION_SPAWN_SETPGROUP = 2, SESSION_SPAWN_SETSIGDEF = 4, SESSION_SPAWN_SETSIGMASK = 8 };
+struct session_spawn_action { int fd, target; };
+struct session_spawn_args {
+    slot path, argv, envp, sigmask, sigdefault;
+    int pgroup;
+    unsigned flags, count;
+    struct session_spawn_action actions[SESSION_MAX];
+};
+long session_parse_spawn(slot, range_fn, struct session_spawn_args *);
+#ifdef LINXNU_SPAWN
+long session_worker(const char *, int **, int, int, int *);
+int session_worker_send(int, const void *, size_t);
+int session_worker_parent(int);
+int session_accept_worker(int, range_fn, int *, int *, int *);
+void session_worker_services(int, int, int);
+#endif
 const char *session_cursor_file(slot, range_fn);
 int session_cursors(syscall_fn);
 int terminal_start(int);

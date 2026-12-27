@@ -233,7 +233,7 @@ static struct {
 } terminal = {.slave = -1, .life = {-1, -1}};
 static int terminal_notice = -1;
 static int terminal_membership = -1;
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
 void desktop_terminal_exec(int *fds, int restore) {
     if (restore) {
         terminal_notice = fds[0];
@@ -1571,7 +1571,7 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         break;
     case 59:
 #ifdef LINXNU_DESKTOP_COMMANDS
-        if (!r[1] && !wayland_pipe_client()) return 0;
+        if (!(r[1] & ~(word)CE) && !wayland_pipe_client()) return 0;
 #endif
         *result = pipe_create(r, valid);
         break;

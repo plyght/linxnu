@@ -83,7 +83,7 @@ static struct thread_stats counts;
 static struct thread *leader;
 static word sequence = 1ul << 28;
 static word inherited_mask;
-#ifdef LINXNU_CLIENT_EGL
+#if defined(LINXNU_CLIENT_EGL) || defined(LINXNU_SPAWN)
 void thread_exec_mask(word *value, int restore) {
     if (restore) inherited_mask = *value;
     else *value = inherited_mask;
@@ -300,6 +300,32 @@ static long read_clock(const word *r) {
     return 0;
 }
 
+#ifdef LINXNU_SPAWN
+static int child_delay(pthread_cond_t *cond) {
+    struct timespec until;
+    if (clock_gettime(CLOCK_MONOTONIC, &until)) return EINVAL;
+    until.tv_nsec += 4000000;
+    if (until.tv_nsec >= 1000000000) {
+        ++until.tv_sec;
+        until.tv_nsec -= 1000000000;
+    }
+    int status = timed_wait(cond, &until, 0);
+    return status == ETIMEDOUT ? 0 : status;
+}
+
+static long concurrent_wait(const word *r) {
+    word args[9];
+    memcpy(args, r, sizeof args);
+    args[2] |= 1;
+    while (!exiting) {
+        long rc = forward_call(args);
+        if (rc || (r[2] & 1)) return rc;
+        if (child_delay(&sleepers)) return -4;
+    }
+    return -4;
+}
+#endif
+
 static long futex(const word *r) {
     word addr = r[0], command = r[1] & ~384ul;
     int realtime = !!(r[1] & 256);
@@ -347,6 +373,14 @@ static long futex(const word *r) {
     int rc = 0;
     while (!w.ready && !exiting && !rc) {
         if (r[3]) rc = timed_wait(&w.cond, &until, realtime);
+#ifdef LINXNU_SPAWN
+        else if ((r[1] & 128) && session_child_waiting(self->sigmask)) {
+            if (session_child_change(self->sigmask, 0, &self->child)) {
+                thread_interrupt_handler(17, session_terminal_handler(17));
+                rc = EINTR;
+            } else rc = child_delay(&w.cond);
+        }
+#endif
         else rc = pthread_cond_wait(&w.cond, &lock);
     }
     slot = &waiters;
@@ -411,6 +445,9 @@ static long clone_thread(const word *r, const struct frame *frame) {
         if (r[1] < 64 || r[1] > sizeof a) return -22;
         if (!valid(r[0], r[1], 0)) return -14;
         memcpy(&a, (const void *)r[0], r[1]);
+#ifdef LINXNU_SPAWN
+        if (a.flags == 0x100004100ul && a.signal == 17) return -38;
+#endif
         if (!(a.flags & 0x10000)) return active || self != leader ? -11 : -38;
         if (a.size < PAGE || a.size > STACK_LIMIT || (a.stack % PAGE)) return -22;
     } else {
@@ -648,6 +685,9 @@ static long syscall_locked(const word *r, const struct frame *frame) {
     case 179: return resource_info(r[0]);
     case 215: case 216: case 226: case 233: return change_memory(r);
     case 220: case 435: return clone_thread(r, frame);
+#ifdef LINXNU_SPAWN
+    case 260: return active ? concurrent_wait(r) : forward_call(r);
+#endif
     default: return forward_call(r);
     }
 }
@@ -690,10 +730,14 @@ static long spawn_call(struct frame *frame, word *args) {
         a.stack % PAGE || a.size < PAGE || a.size > STACK_LIMIT || a.stack >= top ||
         top - a.stack != a.size || (a.stack < sp + END && top > sp) || !memory_valid(a.stack, a.size, 1))
         return -38;
-    int used, error;
+    unsigned char used;
+    int error;
     memcpy(&used, (const void *)(sp + SPAWN_ARGS + CLONE3_USED), sizeof used);
     memcpy(&error, (const void *)(sp + SPAWN_ARGS + SPAWN_ERROR), sizeof error);
     if (used || error) return -38;
+#ifdef LINXNU_SPAWN
+    if (active || self != leader) return session_spawn_parallel(sp + SPAWN_ARGS);
+#endif
     args[1] = 0;
     long rc = session_spawn(args, sp + SPAWN_ARGS + SPAWN_ERROR);
     if (!rc) {
@@ -733,6 +777,15 @@ long thread_service(struct frame *frame) {
     pthread_mutex_lock(&lock);
     word *r = frame->x;
     if (!exiting && (r[8] == 221 || (r[8] == 220 && !(r[0] & 0x10000)))) {
+#ifdef LINXNU_SPAWN
+        if ((active || self != leader) && r[8] == 220 && r[0] == 0x4111 && r[1]) {
+            word args[9];
+            memcpy(args, r, sizeof args);
+            long result = spawn_call(frame, args);
+            pthread_mutex_unlock(&lock);
+            return result;
+        }
+#endif
         int denied = active || self != leader || reap();
         pthread_mutex_unlock(&lock);
         if (denied) return r[8] == 220 ? -11 : -16;
