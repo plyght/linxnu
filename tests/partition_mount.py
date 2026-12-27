@@ -689,7 +689,8 @@ def prepare_device():
             selection = target(uid, source.stat().st_size, 4096, parent, partition)
             shell = read_commands(BUILD / "fixture-inspect", fd, selection, 2, ("cat",))
             command_source = reader([BUILD / "fixture-inspect"], media_handles(fd, selection), RELEASED)
-            profile, _, commands = installation(command_source, len(INSTALLED), INSTALLED)
+            profile, _, commands, components = installation(command_source, len(INSTALLED), INSTALLED)
+            require(components is None, "Unexpected installed Pond shell on a bare fixture")
             require(profile == PROFILE and commands.files.released, "Wrong automatic profile or reader still open")
         require(shell.names == ("bash", "cat") and not shell.egl, "Wrong plain shell selection")
         require(commands.names == INSTALLED and commands.egl and disk_digest(image) == before,

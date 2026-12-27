@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import AUTHOPEN, received
 from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
-from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
+from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile, regular
 from installed import Files, ReaderError, launcher_records, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, MountCancelled, check_commands, check_desktop, check_desktop_programs,
                    choose_partition, probe_report,
@@ -174,6 +174,25 @@ def check_graphics_profiles():
     print("PASS identified all three pinned desktop profiles from their graphics fingerprints")
 
 
+def check_shell_records():
+    from desktop_inputs import read_pond
+
+    sample = b"\x01\x00x" * 40
+    for size, body in ((0, b""), (-13, b""), (len(sample), sample), (-2, b""), (196609, b""),
+                       (1, b"\x01"), (2, b"\0\0"), (3, b"\x02\0x"), (len(sample) + 1, sample + b"x")):
+        peer, client = socket.socketpair()
+        with peer, client:
+            peer.sendall(struct.pack("<q", size) + body)
+            peer.shutdown(socket.SHUT_WR)
+            try:
+                result = read_pond(Files(client))
+            except ReaderError:
+                require(size not in (0, -13, len(sample)), "Unexpected rejection of an optional Pond shell")
+            else:
+                require(result is None and size in (0, -13, len(sample)), "Accepted unverified Pond data")
+    print("PASS refused invalid Pond replies and ignored missing or unverified shell resources")
+
+
 def check_picker():
     boot = (uuid4(), "disk0", "disk0s2", 2 << 40, 4096, 2 << 20, 1 << 30, "data")
     root = (uuid4(), "disk0", "disk0s3", 2 << 40, 4096, (1 << 30) + (2 << 20), 512 << 30, "data")
@@ -221,6 +240,7 @@ def offline():
             raise AssertionError("Accepted a failed probe or an unconfirmed claim release")
     print("PASS read-only header check accepts only known filesystems after confirmed release")
     check_graphics_profiles()
+    check_shell_records()
     check_handoff()
     check_library_cache()
     check_setup_kit()
@@ -353,7 +373,30 @@ def offline():
     print("PASS Metal preflight stops before partition input when transfers are unavailable")
 
 
+def install_shell(folder, edits):
+    import pond
+
+    prefix = Path("/usr/share/pond-interface")
+    sources = {}
+    for index, name in enumerate(pond.SHELL_FILES):
+        data = regular(Path(os.environ["POND_SOURCE"]) / name, *pond.FILES[name])
+        sources[name] = data
+        (Path(folder) / f"pond{index}").write_bytes(data)
+    directories = {parent for name in sources for parent in (prefix / name).parents
+                   if parent.is_relative_to(prefix)}
+    edits.extend(("set_inode_field / uid 0", "set_inode_field / mode 040755"))
+    for path in sorted(directories):
+        edits.extend((f"mkdir {path}", f"set_inode_field {path} uid 0", f"set_inode_field {path} mode 040755"))
+    for index, name in enumerate(sources):
+        path = prefix / name
+        edits.extend((f"write pond{index} {path}", f"set_inode_field {path} uid 0", f"set_inode_field {path} mode 0100644"))
+    return sources
+
+
 def installed_launchers(command):
+    from desktop_inputs import read_pond
+    from pond import seed_shell
+
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder, "launch.img")
         shutil.copyfile(BUILD / "desktop-roots/ext4.img", path)
@@ -361,6 +404,7 @@ def installed_launchers(command):
         edits = ["mkdir " + desktop]
         for directory in ("/usr", "/usr/share", desktop):
             edits.extend((f"set_inode_field {directory} uid 0", f"set_inode_field {directory} mode 040755"))
+        expected = install_shell(folder, edits) if os.environ.get("POND_SOURCE") else None
         for stem, entry in (("org.weston.Client", "/usr/bin/weston-simple-shm %F"),
                             ("mg", "mg\nTerminal=true"), ("nnn", "nnn\nHidden=true"),
                             ("org.files.Manager", "nnn"), ("ls", "ls -l"), ("env", "env")):
@@ -374,10 +418,18 @@ def installed_launchers(command):
                        cwd=folder, capture_output=True, check=True, timeout=30)
         before = digest(path)
         with root_image(path) as image, mounted(command, image) as files:
+            components = read_pond(files)
+            require(components == expected, "Installed Pond shell differs from the pinned sources")
             prepared = files.select_desktop(5, ("cat",), linux=True, profile=PROFILE, discover=True)
             require(prepared.launchers == {"weston-simple-shm": False, "mg": True} and set(prepared.names) ==
                     {"bash", "cat", "weston-simple-shm", "foot", "mg"}, "Unexpected automatic command selection")
         require(files.released and digest(path) == before, "Launcher discovery changed the mounted root")
+        if expected:
+            cache = Path(folder).resolve() / "build/pond"
+            seed_shell(cache, components)
+            require(all((cache / name).read_bytes() == data for name, data in expected.items()),
+                    "Did not reuse the verified Pond shell")
+            print("PASS inspected and cached all 40 installed Pond components after clean release")
     print("PASS selected an installed Wayland app and terminal editor alongside required commands read-only")
 
 

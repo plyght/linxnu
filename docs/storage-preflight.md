@@ -200,6 +200,21 @@ run. Internet access is still needed for ANGLE, Pond and missing packages.
 The ZIP is 8,464,692 bytes and its SHA-256 is
 `7f5c25bb9d8ca3609f1cd5a57cd3808ce97f2d7b878c173e88023d040a3f4ca9`.
 
+During the read-only check, setup looks in
+`/usr/share/pond-interface/shell` for 40 Pond controls and assets.
+It accepts the [Pond 0.3.1 package sources](https://github.com/bflycomputer/pond-interface/tree/7438954f7788082409d0ceb2b57d25d84a77cb7c)
+and [the pinned revision](https://github.com/bflycomputer/pond-interface/tree/259c8bdf6525ef02fb39860ad6ade832765e3aad).
+Every component and directory must belong to root and deny group
+and other users write access. Links and partial sets are ignored. The
+older release needs two changes in memory for window icons and plain
+text notifications. After verifying identical hashes for the resulting
+set and releasing the Linux partition, setup caches those components in
+`build/pond` on the Mac. Missing or customized sets use the pinned project
+sources. No QML is written to Linux. This reuses the sidebar controls,
+calendar, workspace map and notification views within the Linxnu session.
+The wallpaper still uses the pinned revision. The full installed Pond
+session and its background services remain unsupported.
+
 For a fresh Git checkout without a kit, sign into the GitHub CLI for
 setup. Both setup methods use the same launch command.
 

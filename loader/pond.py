@@ -1,8 +1,10 @@
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import assets
@@ -68,6 +70,7 @@ FILES = {
     "shell/themes/Unthemed.qml": (4720, "45846be3dc92c8d2927ae6f9ee9baf4f62ae180af0fe364294bcab3f03f68f13"),
     "shell/themes/Wisteria.qml": (1341, "7e60bab85284e4d9b3d793cc0cb3947932e1c9375678415aa1fc3c9b994dcdba"),
 }
+SHELL_FILES = tuple(sorted(name for name in FILES if name.startswith("shell/")))
 
 
 def event_model(data):
@@ -431,6 +434,74 @@ def resources(work, root, offline):
     files[str(PLUGIN)] = checked(qt[str(PLUGIN)], ELFS[PLUGIN], str(PLUGIN))
     files[str(CORE)] = checked(qt[source], ELFS[CORE], source)
     return files
+
+
+def installed_shell(files):
+    require(len(SHELL_FILES) == 40 and files.keys() == set(SHELL_FILES) and
+            all(type(data) is bytes for data in files.values()),
+            "incomplete Pond shell")
+    result = dict(files)
+    icon, card = "shell/minimap/WindowIcon.qml", "shell/notifications/Card.qml"
+    if len(result[icon]) == 2842:
+        checked(result[icon], "c4f70971e4812114c7aa2a712530911a89d9fb23fea551143c9fbfd84fe216ff", icon)
+        checked(result[card], "32e495813d204e40d48a37609ef3f78314bf84ea58aa3655ef02ef1f26b27851", card)
+        before, block = result[icon].split(b"  TerminalIndicator {\n")
+        indicator, after = block.split(b"  }\n", 1)
+        center, visible, *properties = indicator.splitlines(keepends=True)
+        result[icon] = (before + b"  Loader {\n" + center + visible.replace(b"visible:", b"active:") +
+                        b"    sourceComponent: TerminalIndicator {\n" + b"".join(b"  " + p for p in properties) +
+                        b"    }\n  }\n" + after)
+        for field in (b"title", b"message"):
+            line = b"    text: Notifications.State." + field + b"(root.notification)\n"
+            result[card] = result[card].replace(line, line + b"    textFormat: Text.PlainText\n")
+    for name, data in result.items():
+        size, digest = FILES[name]
+        require(len(data) == size, "wrong Pond file size " + name)
+        checked(data, digest, name)
+    return result
+
+
+def seed_shell(root, verified):
+    root = Path(root)
+    require(".." not in root.parts, "ambiguous Pond path")
+    files = installed_shell(verified)
+    with ExitStack() as stack:
+        directories = {}
+        pending = []
+        for name, data in files.items():
+            path = root / name
+            fd = None
+            for parent in reversed(path.parents):
+                if parent not in directories:
+                    item = parent.name or parent.anchor or "."
+                    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                    try:
+                        child = os.open(item, flags, dir_fd=fd)
+                    except FileNotFoundError:
+                        os.mkdir(item, 0o700, dir_fd=fd)
+                        child = os.open(item, flags, dir_fd=fd)
+                    stack.callback(os.close, child)
+                    directories[parent] = child
+                fd = directories[parent]
+            try:
+                info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pending.append((fd, path.name, data))
+                continue
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == len(data),
+                    "unexpected Pond file " + name)
+            with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+                require(os.path.samestat(info, os.fstat(f.fileno())) and f.read(len(data) + 1) == data,
+                        "different Pond file " + name)
+        for fd, name, data in pending:
+            temporary = "." + os.urandom(16).hex()
+            handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            try:
+                with os.fdopen(handle, "wb") as f:
+                    f.write(data)
+                os.link(temporary, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            finally:
+                os.unlink(temporary, dir_fd=fd)
 
 
 def retrieve():

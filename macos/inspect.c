@@ -10,7 +10,7 @@ enum {
     DIRECTORY = 0200000, NONBLOCK = 04000, NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, IN_ROOT = 16,
     EMPTY_PATH = 0x1000, BASIC = 0x7ff, MAX_FILE = 32 << 20, MAX_TOTAL = 512 << 20,
     PATH_ONLY = 010000000, NOFOLLOW = 0400000, DEFAULT_DESKTOP = 16384, MAX_DESKTOP = 32768,
-    MAX_ENTRIES = 512, MAX_STEM = 63,
+    MAX_ENTRIES = 512, MAX_STEM = 63, POND_FILES = 40, MAX_POND_FILE = 48 << 10, MAX_POND = 192 << 10,
     MAX_INVENTORY = MAX_ENTRIES * (3 + MAX_STEM + DEFAULT_DESKTOP) + 2 * (MAX_DESKTOP - DEFAULT_DESKTOP)
 };
 
@@ -87,6 +87,7 @@ static long child(syscall_fn invoke, long dir, const char *name, long flags) {
 
 enum { GRAPHICS_FILES = 184, GRAPHICS_PROFILES = 3, MISSING = 4, UNVERIFIED = 5 };
 extern const char *const lx_graphics[GRAPHICS_FILES][1 + GRAPHICS_PROFILES];
+extern const char *const lx_pond[POND_FILES];
 extern void digest(const unsigned char *, size_t, unsigned char *) __asm__("_linxnu_root_digest");
 
 static long graphics_path(syscall_fn invoke, long root, const char *const *row, uint8_t *status) {
@@ -173,27 +174,35 @@ static int desktop_stat(syscall_fn invoke, long fd, uint64_t *inode) {
     if (!inode) return (mode & 0170000) == 0040000 ? 0 : -13;
     memcpy(inode, info + 32, sizeof *inode);
     memcpy(&size, info + 40, sizeof size);
-    if ((mode & 0170000) != 0100000 || links != 1 || size > MAX_DESKTOP) return -13;
+    if ((mode & 0170000) != 0100000 || links != 1 || size > MAX_POND_FILE) return -13;
     return (int)size;
 }
 
-static long applications(syscall_fn invoke, long root) {
-    const char *parts[] = {"usr", "share", "applications"};
+static long desktop_directory(syscall_fn invoke, long root, const char *path, size_t length) {
+    char parts[96];
+    if (!length || length >= sizeof parts) return -13;
+    memcpy(parts, path, length);
+    parts[length] = 0;
     long parent = root;
-    for (size_t i = 0; i < sizeof parts / sizeof *parts; ++i) {
-        long fd = child(invoke, parent, parts[i], NONBLOCK | DIRECTORY);
+    char *name = parts;
+    while (name) {
+        char *next = strchr(name, '/');
+        if (next) *next++ = 0;
+        long fd = !*name || *name == '.' ? -13 : child(invoke, parent, name, NONBLOCK | DIRECTORY);
         long close_parent[6] = {parent}, close_fd[6] = {fd};
         int status = parent != root && invoke(CLOSE, close_parent) ? -1 : 0;
         if (fd < 0) return status ? status : fd;
         if (!status) status = desktop_stat(invoke, fd, NULL);
         if (status) return invoke(CLOSE, close_fd) ? -1 : status;
         parent = fd;
+        name = next;
     }
     return parent;
 }
 
 static int desktop_read(syscall_fn invoke, long dir, const char *name, int limit, uint8_t *out, uint64_t *available) {
     long fd = child(invoke, dir, name, PATH_ONLY);
+    if (fd == -2) return -2;
     if (fd < 0) return fd == -13 ? 0 : -1;
     uint64_t inode, opened;
     int size = desktop_stat(invoke, fd, &inode);
@@ -209,6 +218,41 @@ static int desktop_read(syscall_fn invoke, long dir, const char *name, int limit
     if (invoke(CLOSE, close_args) || size < 0) return -1;
     *available -= (uint64_t)size;
     return size;
+}
+
+static int pond_files(syscall_fn invoke, long shell, uint8_t *data, uint64_t *available) {
+    int used = 0;
+    for (size_t i = 0; i < POND_FILES; ++i) {
+        int limit = MAX_POND - used - 2;
+        if (limit <= 0 || *available <= 2) return -13;
+        if (limit > MAX_POND_FILE) limit = MAX_POND_FILE;
+        const char *path = lx_pond[i], *slash = strrchr(path, '/');
+        long dir = slash ? desktop_directory(invoke, shell, path, (size_t)(slash - path)) : shell;
+        if (dir < 0) return dir == -2 ? 0 : dir == -13 ? -13 : -1;
+        *available -= 2;
+        int bytes = desktop_read(invoke, dir, slash ? slash + 1 : path, limit, data + used + 2, available);
+        long close_args[6] = {dir};
+        if (dir != shell && invoke(CLOSE, close_args)) return -1;
+        if (bytes <= 0) return bytes == -2 ? 0 : bytes == -1 ? -1 : -13;
+        data[used++] = (uint8_t)bytes;
+        data[used++] = (uint8_t)(bytes >> 8);
+        used += bytes;
+    }
+    return used;
+}
+
+static int pond(syscall_fn invoke, long root, uint64_t *available) {
+    static uint8_t data[MAX_POND];
+    static const char path[] = "usr/share/pond-interface/shell";
+    long shell = desktop_stat(invoke, root, NULL);
+    if (!shell) shell = desktop_directory(invoke, root, path, sizeof path - 1);
+    if (shell < 0 && shell != -2 && shell != -13) return -1;
+    int64_t size = shell < 0 ? (shell == -2 ? 0 : -13) : pond_files(invoke, shell, data, available);
+    long close_args[6] = {shell};
+    if ((shell >= 0 && invoke(CLOSE, close_args)) || size == -1 ||
+        fwrite(&size, 1, sizeof size, stdout) != sizeof size ||
+        (size > 0 && fwrite(data, 1, (size_t)size, stdout) != (size_t)size)) return -1;
+    return fflush(stdout);
 }
 
 static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *desktop_budget) {
@@ -244,7 +288,7 @@ static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *deskt
                             ? MAX_DESKTOP : DEFAULT_DESKTOP;
                 if ((size_t)used + 3 + len + (size_t)limit > MAX_INVENTORY) return -13;
                 int bytes = desktop_read(invoke, dir, name, limit, names + used + 3 + len, desktop_budget);
-                if (bytes < 0) return bytes;
+                if (bytes < 0) return bytes == -2 ? -1 : bytes;
                 names[used++] = (uint8_t)len;
                 names[used++] = (uint8_t)bytes;
                 names[used++] = (uint8_t)(bytes >> 8);
@@ -285,7 +329,7 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
     long root = invoke(OPENAT, dir);
     if (root < 0) return -1;
     int result = -1;
-    int scanned = 0, listed = 0, checked = 0;
+    int scanned = 0, listed = 0, checked = 0, shell = 0;
     uint64_t available = MAX_TOTAL;
     for (size_t i = 0; i < 4096; ++i) {
         char path[256];
@@ -298,6 +342,11 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
         if (length >= sizeof path || fread(path, 1, length, stdin) != length ||
             memchr(path, 0, length)) break;
         path[length] = 0;
+        if (!strcmp(path, "/usr/share/pond-interface/shell")) {
+            if (shell || pond(invoke, root, &available)) break;
+            shell = 1;
+            continue;
+        }
         if (!strcmp(path, "/usr/share/linxnu-graphics")) {
             if (checked || graphics(invoke, root, &available)) break;
             checked = 1;
@@ -306,7 +355,8 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
         if (!strcmp(path, "/usr/share/applications")) {
             if (listed) break;
             listed = 1;
-            long fd = applications(invoke, root);
+            static const char directory[] = "usr/share/applications";
+            long fd = desktop_directory(invoke, root, directory, sizeof directory - 1);
             int failed = inventory(invoke, fd, &available);
             long close_args[6] = {fd};
             if ((fd >= 0 && invoke(CLOSE, close_args)) || failed) break;

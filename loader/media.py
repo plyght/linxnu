@@ -249,6 +249,7 @@ def check_desktop_programs(files):
 
 def installation(source, limit, required, *, linux=False, discover=False):
     from desktop import AURORA_INDEX, INDEXES, INDEX_PATH
+    from desktop_inputs import read_pond
 
     with source as files:
         inventory = files.inventory()
@@ -270,21 +271,28 @@ def installation(source, limit, required, *, linux=False, discover=False):
             except ValueError as error:
                 raise DesktopMismatch("The installed systemd libraries do not match the Aurora 262 build.") from error
         commands = select_commands(files, limit, required, profile=profile, linux=linux, discover=discover)
+        shell = read_pond(files)
     require(files.released, "Incomplete partition release")
-    return profile, libraries, commands
+    return profile, libraries, commands, shell
 
 
 def setup_desktop(uid, args):
     from desktop import AURORA_INDEX, INDEX_PATH
+    from pond import seed_shell
 
-    profile, libraries, commands = installation(inspection(uid, authorize=args.authorize_read),
-                                                args.setup, args.require, discover=args.installed_apps)
+    source = inspection(uid, authorize=args.authorize_read)
+    profile, libraries, commands, shell = installation(source, args.setup, args.require, discover=args.installed_apps)
     print(f"Matched {profile}. Released the partition before building {len(commands.names)} commands.", flush=True)
     if args.installed_apps:
         selected = sum(name in commands.names and (not terminal or "foot" in commands.names)
                        for name, terminal in commands.launchers.items())
         print(f"Selected {selected} of {len(commands.launchers)} eligible launchers. "
               "Use --pond --installed-apps to check them again at launch.", flush=True)
+    if shell is not None:
+        seed_shell(Path("build/pond"), shell)
+        print(f"Verified {len(shell)} Pond components from the Linux installation.", flush=True)
+    else:
+        print("No complete matching Pond shell found. Using the pinned project components.", flush=True)
     if libraries is not None:
         cache_libraries(libraries, inputs=BASE_LIBS)
     if profile == "aurora" and not os.path.lexists(INDEX_PATH):
