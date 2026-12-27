@@ -187,6 +187,8 @@ def setup_reader(args):
     command = [sys.executable, "-B", "tools/partition_inputs.py", "--for-setup"]
     if args.archives is not None:
         command.extend(["--archives", args.archives])
+    elif args.kit is not None:
+        command.extend(["--kit", args.kit])
     try:
         subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError) as error:
@@ -529,9 +531,12 @@ def main():
     mode.add_argument("--setup", type=int, metavar="COUNT", nargs="?", const=24,
                       help="Build Pond for this installation and check it read-only. Default 24 commands.")
     mode.add_argument("--pond", action="store_true", help="Open the prepared Pond desktop with Metal")
-    parser.add_argument("--archives", type=Path, metavar="DIR", help="Use local Actions ZIPs for --setup and verify online")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
     mode.add_argument("--desktop", action="store_true", help="Start a matching trusted desktop, read-only by default")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--archives", type=Path, metavar="DIR", help="Use local Actions ZIPs for --setup and verify online")
+    inputs.add_argument("--kit", type=Path, metavar="FILE",
+                        help="Use a local ZIP of pinned Linux build inputs for --setup without a GitHub Actions login")
     access = parser.add_mutually_exclusive_group()
     access.add_argument("--authorize-read", action="store_true",
                         help="Ask macOS for read-only access to the selected Linux partition")
@@ -552,6 +557,8 @@ def main():
     args = parser.parse_args()
     if args.archives is not None and args.setup is None:
         parser.error("--archives requires --setup")
+    if args.kit is not None and args.setup is None:
+        parser.error("--kit requires --setup")
     if args.pond or args.setup is not None:
         if not args.user or args.app_egl:
             parser.error("--setup and --pond require --user NAME and choose the installed command set automatically")

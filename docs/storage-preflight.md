@@ -134,11 +134,31 @@ builds. It suggests a profile only if all six match and lists any missing
 eligible Bash, Niri or Quickshell commands. Use `--check-desktop` with a
 matching build to check the remaining required files before launching.
 
-For a partition-only build on Apple silicon, start in a fresh checkout
-with Xcode command line tools, Python 3 with XZ support, GnuPG and the
-authenticated GitHub CLI. Use an ordinary Mac account in a foreground
-terminal. Replace `NAME` with your existing Linux username. Use only a
-trusted, cleanly shut down installation with a verified backup.
+For a partition-only build on Apple silicon, use the Xcode command line
+tools, Python 3 with XZ support, curl and GnuPG. Start in the project
+directory as an ordinary Mac user in a foreground terminal. Replace
+`NAME` with your existing Linux username. Use only a trusted, cleanly
+shut down installation with a verified backup.
+
+If the source bundle includes `linux-inputs.zip`, leave that ZIP intact.
+Setup verifies its size and SHA-256 before unpacking anything or asking
+for a partition. Use this setup command in place of the first command
+below.
+
+```sh
+python3 -B loader/media.py --setup --kit linux-inputs.zip --user NAME --authorize-read
+```
+
+This kit contains six build inputs from [run 52041118806](https://github.com/plyght/linxnu/actions/runs/52041118806).
+They are the three Linux assembly files, the Arch and Aurora indexes
+and the keyboard map. The Mac components compile from the current source.
+The kit works without GitHub CLI authentication or an unexpired Actions
+run. Internet access is still needed for ANGLE, Pond and missing packages.
+The ZIP is 8,462,272 bytes and its SHA-256 is
+`e2590ca1560329e3d6ab8f8191e0a9f78f5b159fda978a602850ba55d68f1f72`.
+
+For a fresh Git checkout without a kit, sign into the GitHub CLI for
+setup. Both setup methods use the same launch command.
 
 ```sh
 python3 -B loader/media.py --setup --user NAME --authorize-read

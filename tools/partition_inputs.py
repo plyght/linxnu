@@ -1,9 +1,11 @@
 import argparse
+import contextlib
 import hashlib
 import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,9 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 REPO = "plyght/linxnu"
+KIT_RUN = 52041118806
+KIT_SIZE = 8462272
+KIT_DIGEST = "e2590ca1560329e3d6ab8f8191e0a9f78f5b159fda978a602850ba55d68f1f72"
 INPUTS = {
     "darwin-assembly": ("kernel.s",),
     "root-data": ("root.s", "persistence.s"),
@@ -62,11 +67,9 @@ def artifacts(revision):
                      "Use a fresh full run of check.yml for this revision or build the inputs on Linux.")
 
 
-def extract(item, data, folder, profile):
-    require(len(data) == item["size_in_bytes"] and "sha256:" + hashlib.sha256(data).hexdigest() == item["digest"],
-            "GitHub artifact size or digest did not match")
+def extract(data, names, folder, profile):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for name in INPUTS[item["name"]]:
+        for name in names:
             if name == "desktop-index.json" and profile not in ("aurora", "auto"):
                 continue
             require(archive.namelist().count(name) == 1, "Missing or duplicate build input")
@@ -77,21 +80,13 @@ def extract(item, data, folder, profile):
                 out.write(archive.read(info))
 
 
-def prepare(revision, build, profile, archives=None):
-    require(profile in ("arch", "aurora", "aurora-262", "auto"), "Unknown desktop package build")
+@contextlib.contextmanager
+def staging(build):
     require(not build.is_symlink(), "Use a local build directory")
-    run, items = artifacts(revision)
     build.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as work:
         folder = Path(work)
-        for name, item in items.items():
-            if archives is None:
-                data = github(f"artifacts/{int(item['id'])}/zip")
-            else:
-                path = archives / (name + ".zip")
-                require(path.is_file() and path.stat().st_size == item["size_in_bytes"], "Missing build archive")
-                data = path.read_bytes()
-            extract(item, data, folder, profile)
+        yield folder
         pending = []
         for path in folder.iterdir():
             target = build / path.name
@@ -102,15 +97,52 @@ def prepare(revision, build, profile, archives=None):
                 pending.append((path, target))
         for path, target in pending:
             os.link(path, target)
+
+
+def prepare_kit(path, build):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_size == KIT_SIZE, "Expected the original Linux setup kit ZIP")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        require(os.path.samestat(info, os.fstat(source.fileno())), "The setup kit changed while opening")
+        data = source.read(KIT_SIZE + 1)
+    require(len(data) == KIT_SIZE and hashlib.sha256(data).hexdigest() == KIT_DIGEST,
+            "Linux setup kit does not match this source. Use the original ZIP.")
+    with staging(build) as folder:
+        extract(data, (name for group in INPUTS.values() for name in group), folder, "auto")
+    print(f"Verified the pinned Linux inputs from {REPO} run {KIT_RUN} locally.")
+
+
+def prepare(revision, build, profile, archives=None):
+    require(profile in ("arch", "aurora", "aurora-262", "auto"), "Unknown desktop package build")
+    run, items = artifacts(revision)
+    with staging(build) as folder:
+        for name, item in items.items():
+            if archives is None:
+                data = github(f"artifacts/{int(item['id'])}/zip")
+            else:
+                path = archives / (name + ".zip")
+                require(path.is_file() and path.stat().st_size == item["size_in_bytes"], "Missing build archive")
+                data = path.read_bytes()
+            require(len(data) == item["size_in_bytes"] and "sha256:" + hashlib.sha256(data).hexdigest() == item["digest"],
+                    "GitHub artifact size or digest did not match")
+            extract(data, INPUTS[name], folder, profile)
     print(f"Verified partition build inputs from {REPO} run {run} for {revision}.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Get the Linux build inputs for the checked-out main commit")
-    parser.add_argument("--archives", type=Path, help="Read original Actions ZIPs by artifact name and verify online")
+    parser = argparse.ArgumentParser(description="Verify the Linux build inputs for the partition desktop")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--archives", type=Path, help="Read original Actions ZIPs by artifact name and verify online")
+    source.add_argument("--kit", type=Path, metavar="FILE", help="Verify the pinned Linux setup kit ZIP locally")
     parser.add_argument("--for-setup", action="store_true", help="Keep the Aurora index separate until inspection")
     args = parser.parse_args()
+    if args.kit is not None and not args.for_setup:
+        parser.error("--kit requires --for-setup")
     try:
+        if args.kit is not None:
+            prepare_kit(args.kit, PROJECT / "build")
+            return 0
         revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=PROJECT,
                                            text=True, timeout=10).strip()
         profile = "auto" if args.for_setup else os.environ.get("LINXNU_DESKTOP_PACKAGES", "arch")

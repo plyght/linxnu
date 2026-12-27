@@ -15,6 +15,7 @@ from uuid import uuid4
 from attached import attached, diagnostic, require
 from launcher import check_log, check_window
 from niri_root import change
+from partition_inputs import KIT_SIZE, prepare_kit
 from session import (account_source, client_env, launch, media_handles, root_image, selection_bytes, selection_channel,
                      session_owner, shared_root)
 from volumes import digest, table
@@ -133,9 +134,31 @@ def check_library_cache():
     print("PASS Aurora library preparation rejected incompatible options, redirects and wrong library contents")
 
 
+def check_setup_kit():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        build = root / "build"
+        kit = root / "input.zip"
+        with kit.open("xb") as output:
+            output.truncate(KIT_SIZE)
+        link = root / "redirect"
+        link.symlink_to(kit)
+        pipe = root / "pipe"
+        os.mkfifo(pipe)
+        for path in (link, pipe, kit):
+            try:
+                prepare_kit(path, build)
+            except ValueError:
+                require(not build.exists(), "Unverified setup kit reached staging")
+            else:
+                raise AssertionError("Accepted a redirected, non-regular or unverified setup kit")
+    print("PASS rejected redirected, non-regular and wrong-digest setup kits before staging")
+
+
 def offline():
     check_handoff()
     check_library_cache()
+    check_setup_kit()
     for report in ({"bash": True}, {"bash": True, "cat": False}):
         try:
             report_lines(report, required=("cat",))

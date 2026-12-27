@@ -8,6 +8,8 @@ The [partition launcher](docs/storage-preflight.md) mounts one selected Linux pa
 
 For the [Mac partition build](docs/storage-preflight.md), `python3 -B loader/media.py --setup --user NAME --authorize-read` detects the package profile, prepares the installed commands and checks the account with read-only access. It needs no Linux disk image. The build caches adapted executable code on the Mac. Once prepared, `python3 -B loader/media.py --pond --user NAME --authorize-read` opens the fullscreen Metal desktop read-only.
 
+If your source bundle includes `linux-inputs.zip`, add `--kit linux-inputs.zip` to setup. The launcher verifies the six Linux build inputs locally before asking for the partition. This removes the GitHub Actions login and seven-day download limit. Setup still needs Internet access for other dependencies.
+
 On a disposable test installation, `python3 -B loader/media.py --pond --user NAME --read-write` requests a writable mount for the whole session. The expanded sidebar shows the Linux home directory's actual mount mode. With **Home · Read/write**, an app can change the file while the desktop is open. Quitting cannot undo the change.
 
 To check an existing installation during a normal ARM64 Linux session, run `python3 -ISB loader/aurora.py` from this checkout as your regular user. It compares 190 installed files with all three builds and checks the mounted storage layout. It needs no build, downloads, administrator access or raw disk access. A match still needs the [read-only Mac check](docs/storage-preflight.md) before launch.
