@@ -20,20 +20,26 @@ static int inside(word p, word n, word base, word length) {
 
 #include "../loader/runtime.h"
 
-const word glibc_count = 3, bundle_count = 2;
-const struct source bundle_files[] = {[2] = {.path = "/usr/lib/python3.14/lib-dynload/extra.so"}};
+const word glibc_count = 4, bundle_count = 3;
+const struct source bundle_files[] = {
+    [0] = {.path = "/usr/bin/app"},
+    [2] = {.path = "/usr/lib/python3.14/lib-dynload/extra.so"},
+    [3] = {.path = "/usr/bin/kitty"}
+};
 const struct image_spec glibc_layout[] = {
     {0, 0, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, PAGE, "app"},
     {PAGE, PAGE, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, PAGE, "ld.so"},
-    {2*PAGE, 2*PAGE, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, 0, "extra.so"}
+    {2*PAGE, 2*PAGE, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, 0, "extra.so"},
+    {3*PAGE, 3*PAGE, 2*PAGE, 512, PAGE, 0, PAGE, PAGE, PAGE, "kitty"}
 };
 const struct program bundle_programs[] = {
     {3, 0, 0, 512, {0, 1, 2}, 2},
-    {2, 0, 0, 512, {0, 1}, 2}
+    {2, 0, 0, 512, {0, 1}, 2},
+    {2, 0, 0, 512, {3, 1}, 2}
 };
 
 void session_code(slot low, slot high) {
-    assert(low == (word)ash_text && high == low + 512);
+    assert(low == (word)ash_text + (active == &bundle_programs[2] ? 3*PAGE : 0) && high == low + 512);
 }
 
 static int valid(word p, word n, int writing) {
@@ -49,6 +55,26 @@ static long call(word nr, word a, word b, word c, word d, word e, word f) {
 static void ready(int complete) {
     assert(glibc_complete() == complete);
     assert(call(48, -100, (word)ash_text, 0, 0, 0, 0) == (complete ? LONG_MIN : -2));
+}
+
+static void executable_link(word program, const char *expected) {
+    assert(select_program(program));
+    char *name = (char *)images[0].text + 128;
+    char *dst = (char *)images[0].data + PAGE - 32;
+    size_t n = strlen(expected);
+    strcpy(name, "/proc/self/exe");
+    memset(dst, '!', 32);
+    assert(call(78, -1, (word)name, (word)dst, 4096, 0, 0) == (long)n);
+    assert(!memcmp(dst, expected, n) && dst[n] == '!');
+    memset(dst, '!', 32);
+    assert(call(78, -100, (word)name, (word)dst, 4, 0, 0) == 4);
+    assert(!memcmp(dst, "/usr", 4) && dst[4] == '!');
+    assert(call(78, -100, (word)name, (word)dst, 0, 0, 0) == -22);
+    assert(call(78, -100, (word)name, (word)dst, -1, 0, 0) == -22);
+    assert(call(78, -100, (word)name, (word)name, n, 0, 0) == -14);
+    assert(call(78, -100, (word)name, (word)dst + 31, n, 0, 0) == -14 && dst[31] == '!');
+    strcpy(name, "/proc/self/exe2");
+    assert(call(78, -100, (word)name, (word)dst, n, 0, 0) == LONG_MIN);
 }
 
 static void initialize(word program) {
@@ -138,14 +164,18 @@ static void ordinary(void) {
 }
 
 int main(void) {
-    unsigned char *area = mmap(NULL, 8*PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    unsigned char *area = mmap(NULL, 10*PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(area != MAP_FAILED);
     ash_text = (unsigned char *)page_end((word)area);
-    ash_text_end = ash_text + 3*PAGE;
-    ash_data = ash_text + 4*PAGE;
-    ash_data_end = ash_data + 3*PAGE;
+    ash_text_end = ash_text + 4*PAGE;
+    ash_data = ash_text + 5*PAGE;
+    ash_data_end = ash_data + 4*PAGE;
     strcpy((char *)ash_text, "/etc/ld.so.preload");
     strcpy((char *)ash_text + 64, bundle_files[2].path);
+    executable_link(0, "/usr/bin/app");
+    executable_link(2, "/usr/bin/kitty");
+    executable_link(1, "/usr/bin/app");
+    puts("PASS /proc/self/exe follows the active Linux executable and respects readlinkat bounds");
     exec_data();
     initialize(0);
     ordinary();
@@ -154,6 +184,6 @@ int main(void) {
     initialize(1);
     assert(call(56, -100, (word)ash_text + 64, 0, 0, 0, 0) == LONG_MIN);
     glibc_fini();
-    assert(!munmap(area, 8*PAGE));
+    assert(!munmap(area, 10*PAGE));
     puts("PASS program switches, open handles, partial loads, module reloads and sealed ranges");
 }

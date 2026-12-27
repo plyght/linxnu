@@ -530,8 +530,28 @@ static int image_memory(const word *r, long *result) {
     return 0;
 }
 
+#ifdef BUNDLE
+static long program_link(word dst, int size) {
+    if (size <= 0) return -22;
+    const char *path = module_path(0);
+    const char *end = memchr(path, 0, sizeof bundle_files[0].path);
+    if (!end || strncmp(path, "/usr/bin/", 9) || strcmp(path + 9, images[0].spec->name)) return -8;
+    word length = (word)(end - path);
+    if (length > (word)size) length = (word)size;
+    if (!valid(dst, length, 1)) return -14;
+    memcpy((void *)dst, path, length);
+    return (long)length;
+}
+#endif
+
 static int glibc_call(const word *r, long *result) {
     word nr = r[8], fd = nr == 222 ? r[4] : r[0];
+#ifdef BUNDLE
+    if (nr == 78 && glibc_path(r[1], "/proc/self/exe")) {
+        *result = program_link(r[2], (int)r[3]);
+        return 1;
+    }
+#endif
 #if defined(BUNDLE) || defined(LINXNU_MODULES)
     if (module_call(r, result)) return 1;
 #endif
