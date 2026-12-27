@@ -6,6 +6,7 @@
 #include "events.h"
 #include <stdatomic.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <termios.h>
 #ifdef LINXNU_CLIENT_EGL
 #include "../wayland/server.h"
@@ -50,6 +51,7 @@ static slot signal_mask;
 static struct action terminal_actions[SIGWINCH + 1];
 static int terminal_client;
 static atomic_uint terminal_pending;
+enum { RESIZE_BIT = 1u << (SIGWINCH - 1) };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "terminal notification");
 _Static_assert(SIGHUP == 1 && SIGINT == 2 && SIGQUIT == 3 && SIGTERM == 15 && SIGWINCH == 28,
                "terminal signal numbers");
@@ -63,8 +65,17 @@ static void terminal_signal(int number) {
     atomic_fetch_or_explicit(&terminal_pending, 1u << (number - 1), memory_order_relaxed);
 }
 
-int session_terminal_pending(slot mask) {
+static int raw_terminal_input(int fd) {
+    struct termios mode;
+    return terminal_client && terminal_actions[SIGWINCH].fn > 1 && !thread_concurrent() &&
+           fd >= 0 && fd < FD_SETSIZE && !tcgetattr(fd, &mode) && !(mode.c_lflag & ICANON) &&
+           mode.c_cc[VMIN] == 1 && !mode.c_cc[VTIME] && !(fcntl(fd, F_GETFL) & O_NONBLOCK);
+}
+
+int session_terminal_pending(slot mask, slot nr) {
     unsigned bits = atomic_load_explicit(&terminal_pending, memory_order_relaxed) & ~(unsigned)mask;
+    if ((bits & RESIZE_BIT) && nr != 63 && nr != 65 && nr != 72 && nr != 73 &&
+        files[0].local == TERMINAL && raw_terminal_input(files[0].fd)) bits &= ~RESIZE_BIT;
     while (bits) {
         int bit = __builtin_ctz(bits);
         unsigned one = 1u << bit;
@@ -699,12 +710,43 @@ static long path_call(const slot *r) {
 }
 
 #ifdef LINXNU_THREADS
+#ifdef LINXNU_DESKTOP_COMMANDS
+static int interrupt_for_resize(void) {
+    if (!(atomic_load_explicit(&terminal_pending, memory_order_relaxed) & RESIZE_BIT) ||
+        thread_interrupt_handler(SIGWINCH, terminal_actions[SIGWINCH].fn) != -4) return 0;
+    atomic_fetch_and_explicit(&terminal_pending, ~RESIZE_BIT, memory_order_relaxed);
+    return 1;
+}
+
+static long terminal_read_ready(int fd) {
+    if (!raw_terminal_input(fd)) return 0;
+    sigset_t block, previous;
+    sigemptyset(&block);
+    sigaddset(&block, SIGWINCH);
+    if (sigprocmask(SIG_BLOCK, &block, &previous)) return error_code();
+    long rc = interrupt_for_resize() ? -4 : 0;
+    if (!rc) {
+        fd_set input;
+        FD_ZERO(&input);
+        FD_SET(fd, &input);
+        if (pselect(fd + 1, &input, NULL, NULL, NULL, &previous) < 0) rc = error_code();
+    }
+    return sigprocmask(SIG_SETMASK, &previous, NULL) ? error_code() : rc;
+}
+#endif
+
 static long local_transfer(struct handle h, int reading, unsigned char *data, size_t n) {
     if (h.local == NONBLOCKING_PIPE) {
         ssize_t result = reading ? read(h.fd, data, n) : write(h.fd, data, n);
         return result < 0 ? error_code() : result;
     }
     if (h.local == EXTERNAL || h.local == TERMINAL) {
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (h.local == TERMINAL && reading && n) {
+            long rc = terminal_read_ready(h.fd);
+            if (rc) return rc;
+        }
+#endif
         ssize_t result = thread_stream(h.fd, reading, data, n);
         return result < 0 ? error_code() : result;
     }
@@ -861,6 +903,9 @@ static long wait_input(const slot *r) {
 long session_call(const slot *r) {
     slot nr = r[8], x = r[0], y = r[1], z = r[2];
 #ifdef LINXNU_THREADS
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if ((nr == 72 || nr == 73) && terminal_client && !thread_concurrent() && interrupt_for_resize()) return -4;
+#endif
     if (thread_concurrent()) {
         if ((nr == 72 && terminal_session) || nr == 77 || nr == 133 || nr == 220 || nr == 260) return -11;
         if (nr == 221) return -16;

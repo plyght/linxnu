@@ -162,9 +162,10 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, sea
                                       (1, 29, 0)])
             restored = focused(session, qs, shell, "org.quickshell", 1)
             require(restored["id"] == original["id"], "Application launch replaced the Bash window")
-            bash_prompt(captures(frames, niri, fresh=True, latest=True), shell, qs)
+            bash_prompt(captures(frames, niri, fresh=True, latest=True), shell, qs, empty=background)
             type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && '
-                      'test -O /tmp/note && test "$(cat /tmp/note)" = "nested note" && exit 43; exit 44')
+                      'test -O /tmp/note && test "$(cat /tmp/note)" = "nested note" && exit 43; exit 44',
+                      interval=0.05)
             require(shell.wait(timeout=40) == 43, "Bash could not read the document saved in Mg")
             require(niri.poll() is None and qs.poll() is None, "Exiting the editor also closed the desktop")
             print("PASS original non-root Bash owned and read the exact saved document on the same mount", flush=True)

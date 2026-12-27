@@ -97,6 +97,8 @@ def editor(terminal, shell, *, persistent=False):
     output = exchange(terminal, b"TERM=xterm-256color mg -n " + path + b"\r", b"(New file)")
     require(b"\x1b[?1049h" in output and b"Mg:" in output and os.tcgetpgrp(fd) != shell.pid,
             "Mg did not open the alternate screen in the foreground")
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 27, 86, 0, 0))
+    exchange(terminal, b"", b"\x1b[26;1H\x1b[7m")
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 31, 91, 0, 0))
     resized = exchange(terminal, b"", b"\x1b[30;1H")
     resized += exchange(terminal, b"aurora\rdesktop\x01linux \x05\r\x18\x13", b"Wrote " + path)

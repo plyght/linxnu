@@ -18,7 +18,7 @@ void desktop_session_io(int, int, long);
 int desktop_terminal_master(unsigned long);
 int desktop_terminal_active(void);
 unsigned long session_terminal_handler(int);
-int session_terminal_pending(unsigned long);
+int session_terminal_pending(unsigned long, unsigned long);
 void desktop_terminal_fork(int);
 #ifdef LINXNU_CLIENT_EGL
 void desktop_terminal_exec(int *, int);

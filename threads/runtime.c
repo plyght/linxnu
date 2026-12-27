@@ -702,7 +702,7 @@ long thread_service(struct frame *frame) {
     long rc = exiting ? group_status : syscall_locked(r, frame);
 #if defined(LINXNU_DESKTOP_COMMANDS) && defined(SESSION)
     if (!exiting && !self->interrupt && r[8] != 133) {
-        int number = session_terminal_pending(self->sigmask);
+        int number = session_terminal_pending(self->sigmask, r[8]);
         if (number) thread_interrupt_handler(number, session_terminal_handler(number));
     }
 #endif
