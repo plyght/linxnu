@@ -87,6 +87,7 @@ class Files:
         self.script_data = {}
         self.scripts = {}
         self.python = {}
+        self.python_aliases = {}
         self.extension_files = {}
         self.paths = {}
         self.bytes = 0
@@ -194,6 +195,18 @@ class Files:
             require(part in self, "missing Python interpreter component " + str(part))
             checked(self.images[part].data, ELFS[part], part.name)
 
+    def python_script(self, name, alias, names, helpers):
+        require(helpers is not None, "installed Python scripts require desktop selection")
+        require(name not in ("python", "python3", "python3.14", "env"),
+                "expected an installed helper executable " + name)
+        self.python_interpreter()
+        if alias not in self.python_aliases:
+            path = Path("usr/bin", alias.decode("ascii"))
+            self.python_aliases[alias] = self.read(path) == self.images[Path("usr/bin/python3.14")].data
+        require(self.python_aliases[alias], "installed Python alias does not match python3.14")
+        if "python3.14" not in names and "python3.14" not in helpers:
+            helpers.append("python3.14")
+
     def python_extensions(self, graph):
         selected = [path for path in PYTHON_EXTENSIONS if path in self]
         if not selected:
@@ -234,9 +247,13 @@ class Files:
         if path not in self:
             require(first and path in self.script_data, "missing installed executable " + name)
             data = self.script_data[path]
-            header = data.split(b"\n", 1)[0][2:].strip(b" \t")
-            if header.startswith(b"/usr/bin/env"):
-                require(header.split() in ([b"/usr/bin/env", b"bash"], [b"/usr/bin/env", b"sh"]) and name != "env",
+            line, newline, _ = data[:256].partition(b"\n")
+            require(newline, "invalid installed script header")
+            header = line[2:].strip(b" \t")
+            interpreter, _, argument = header.replace(b"\t", b" ").partition(b" ")
+            argument = argument.lstrip(b" ")
+            if interpreter == b"/usr/bin/env":
+                require(argument in (b"bash", b"sh", b"python", b"python3") and name != "env",
                         "unsupported env interpreter")
                 if "env" in names:
                     require(Path("usr/bin/env") in self, "expected an installed helper executable env")
@@ -254,6 +271,14 @@ class Files:
                     self.python_interpreter()
                 else:
                     require("dirname" in names, "include dirname with python3.14-config")
+            elif header in (b"/usr/bin/python", b"/usr/bin/python3"):
+                self.python_script(name, header.rsplit(b"/", 1)[1], names, helpers)
+            elif interpreter == b"/usr/bin/env":
+                if argument in (b"python", b"python3"):
+                    self.python_script(name, argument, names, helpers)
+            else:
+                require(interpreter in (b"/bin/sh", b"/bin/bash", b"/usr/bin/sh", b"/usr/bin/bash"),
+                        "unsupported script interpreter")
             scripts[path] = data
             return None
         graph = resolve(path, self, self.images.__getitem__)
@@ -311,6 +336,11 @@ class Files:
 
         def include(target, graph):
             require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
+            if desktop:
+                for record in target.programs:
+                    previous = target.objects[record[4]].elf
+                    if "python3.14" in (previous.name, graph[0].name):
+                        require(previous.data != graph[0].data, "duplicate installed Python interpreter")
             module_start = None
             if graph[0].name in VULKAN_CLIENTS or linked_vulkan(graph[0]):
                 require(desktop and graph[0].name in required, "Vulkan requires explicit desktop selection")

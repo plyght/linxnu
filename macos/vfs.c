@@ -662,6 +662,32 @@ static long measured_source(const struct source *source, const char *name, struc
     return close_linux(fd) || !ok ? -13 : 0;
 }
 
+static long script_interpreter(const char *path) {
+    long index = executable(path);
+    if (index < 0 || strcmp(bundle_files[bundle_programs[index].objects[0]].path, path)) return -13;
+    return index;
+}
+
+static int python_alias_matches(const char *alias, long index) {
+    enum { OPENAT2 = 437, NONBLOCK = 04000, NO_XDEV = 1, NO_MAGICLINKS = 2 };
+    slot how[] = {NONBLOCK, 0, NO_XDEV | NO_MAGICLINKS};
+    long fd = call(OPENAT2, CWD, (long)alias, (long)how, sizeof how, 0);
+    if (fd < 0) return 0;
+    int ok = protected_source(fd) && identify_program((int)fd) == index;
+    return !close_linux(fd) && ok;
+}
+
+static int pydoc_modules(void) {
+    int found = 0;
+    for (slot i = 0; i < bundle_extra_count; ++i) {
+        const struct dependency *module = &bundle_extras[i];
+        if (module->program != BUNDLE_PYDOC) continue;
+        if (measured_source(&module->file, module->file.path, NULL)) return 0;
+        if (!strcmp(module->file.path, "/usr/lib/python3.14/pydoc.py")) found = 1;
+    }
+    return found;
+}
+
 static long script_program(struct packet *packet, slot *out) {
     enum { GETCWD = 17 };
     const char *name = (const char *)packet->bytes;
@@ -684,29 +710,22 @@ static long script_program(struct packet *packet, slot *out) {
         if (packet->size > sizeof command.path) return -36;
         long rc = measured_source(source, name, &command);
         if (rc) return rc;
-        int pydoc = !strcmp(source->path, "/usr/bin/pydoc3.14");
-        if (pydoc != !strcmp(command.interpreter, "/usr/bin/python3.14")) return -13;
-        long index = executable(command.interpreter);
+        int pydoc = !strcmp(source->path, SESSION_PYDOC);
+        if (pydoc != !strcmp(command.interpreter, SESSION_PYTHON)) return -13;
+        const char *alias = session_python_alias(&command);
+        int env = !strcmp(command.interpreter, "/usr/bin/env");
+        long index = env ? script_interpreter(command.interpreter) : 0;
         if (index < 0) return -13;
-        if (pydoc) {
-            const struct program *p = &bundle_programs[index];
-            if (!index || strcmp(bundle_files[p->objects[0]].path, command.interpreter)) return -13;
+        if (pydoc || alias) {
+            index = script_interpreter(SESSION_PYTHON);
+            if (index <= 0 || (alias && !python_alias_matches(alias, index))) return -13;
             if (strcmp(name, source->path) && measured_source(source, source->path, &command)) return -13;
-            int found = 0;
-            for (slot j = 0; j < bundle_extra_count; ++j) {
-                const struct dependency *module = &bundle_extras[j];
-                if (module->program != BUNDLE_PYDOC) continue;
-                if (measured_source(&module->file, module->file.path, NULL)) return -13;
-                if (!strcmp(module->file.path, "/usr/lib/python3.14/pydoc.py")) found = 1;
-            }
-            if (!found) return -13;
-            memcpy(command.argument, "-ISB", sizeof "-ISB");
+            if (pydoc && !pydoc_modules()) return -13;
+            command = (struct script_command){.interpreter = SESSION_PYTHON, .argument = "-ISB"};
             name = source->path;
-        } else if (!strcmp(command.interpreter, "/usr/bin/env")) {
-            const struct program *p = &bundle_programs[index];
-            if (strcmp(bundle_files[p->objects[0]].path, command.interpreter) ||
-                executable(!strcmp(command.argument, "bash") ? "/usr/bin/bash" : "/usr/bin/sh")) return -13;
-        } else if (index) return -13;
+        } else if (env) {
+            if (executable(!strcmp(command.argument, "bash") ? "/usr/bin/bash" : "/usr/bin/sh")) return -13;
+        } else if (executable(command.interpreter)) return -13;
         memcpy(command.path, name, strlen(name) + 1);
         memcpy(packet->bytes, &command, sizeof command);
         *out = sizeof command;

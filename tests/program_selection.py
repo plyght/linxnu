@@ -14,8 +14,9 @@ from installed import Files, MAX_REQUESTS, MissingPythonPackage, ReaderError
 
 
 class Inventory:
-    def __init__(self, entries):
+    def __init__(self, entries, *, links=None):
         self.data = entries
+        self.links = links or {}
         self.requests = []
         self.reply = io.BytesIO()
 
@@ -26,7 +27,7 @@ class Inventory:
         if name == "/usr/bin":
             data = b"".join(path[9:].encode("ascii") + b"\0" for path in self.data if path.startswith("/usr/bin/"))
         else:
-            data = self.data.get(name, -2)
+            data = self.data.get(self.links.get(name, name), -2)
         if isinstance(data, int):
             self.reply = io.BytesIO(struct.pack("<q", data))
         else:
@@ -69,11 +70,61 @@ def uncached_python(entries):
                  "SHA-256 mismatch for " + compose.PYTHON)
 
 
+def python_scripts(source, commands):
+    canonical = "/usr/bin/python3.14"
+    aliases = {"/usr/bin/python": canonical, "/usr/bin/python3": canonical}
+    headers = {"py-tool": b"python", "py3-tool": b"python3", "py-env": b"env python", "py3-env": b"env\tpython3"}
+    scripts = {"/usr/bin/" + name: b"#!/usr/bin/" + header + b"\nimport sys\nprint(sys.argv[1:])\n"
+               for name, header in headers.items()}
+    entries = {**source, **scripts, "/usr/bin/env": commands["usr/bin/env"]}
+    reader = Inventory(entries, links=aliases)
+    files = Files(reader)
+    bundle, excluded = files.select(7, tuple(headers), linux=True, desktop=True)
+    require([bundle.objects[row[4]].elf.name for row in bundle.programs] == ["bash", "python3.14", "env"] and
+            files.scripts == {Path(name[1:]): data for name, data in scripts.items()} and
+            not set(headers) & excluded.keys() and
+            all(reader.requests.count(name) == 1 for name in (*aliases, canonical)) and
+            bundle.modules and {ordinal for ordinal, _, _ in bundle.modules} == {1} and
+            len(files.paths) == len(bundle.ids), "Python scripts did not share the verified interpreter and modules")
+    files = Files(Inventory(entries, links=aliases))
+    bundle, excluded = files.select(4, desktop=True, launchers={"py3-env": False})
+    require([bundle.objects[row[4]].elf.name for row in bundle.programs] == ["bash", "env", "python3.14"] and
+            set(files.scripts) == {Path("usr/bin/py3-env")} and "py3-env" not in excluded and
+            bundle.modules and {ordinal for ordinal, _, _ in bundle.modules} == {2},
+            "Optional Python launcher did not reserve both dependencies")
+    rejected(lambda: Files(Inventory(entries, links=aliases)).select(3, ("py-env",), desktop=True),
+             "command limit reached for script interpreter")
+    rejected(lambda: Files(Inventory(entries, links=aliases)).select(3, ("py-tool", "python3.14")),
+             "require desktop selection")
+    for alias, name in (("/usr/bin/python", "py-tool"), ("/usr/bin/python3", "py3-env")):
+        for target in ("/usr/bin/missing", "/usr/bin/cat"):
+            links = {**aliases, alias: target}
+            rejected(lambda: Files(Inventory(entries, links=links)).select(4, (name,), desktop=True),
+                     "alias does not match python3.14")
+    for path in (canonical, "/usr/lib/libpython3.14.so.1.0"):
+        for data, reason in ((-2, "missing Python interpreter component"), (source["/usr/bin/cat"], "SHA-256 mismatch")):
+            changed = {**entries, path: data}
+            rejected(lambda: Files(Inventory(changed, links=aliases)).select(3, ("py-tool",), desktop=True), reason)
+    missing = {name: data for name, data in entries.items() if name != "/usr/bin/env"}
+    rejected(lambda: Files(Inventory(missing, links=aliases)).select(4, ("py-env",), desktop=True),
+             "missing installed helper env")
+    changed = {**entries, "/usr/bin/env": b"#!/bin/sh\nexit 0\n"}
+    rejected(lambda: Files(Inventory(changed, links=aliases)).select(4, ("py-env",), desktop=True),
+             "expected an installed helper executable env")
+    duplicate = {**entries, "/usr/bin/renamed": entries[canonical]}
+    rejected(lambda: Files(Inventory(duplicate, links=aliases)).select(4, ("renamed", "py-tool"), desktop=True),
+             "duplicate installed Python interpreter")
+    for header in (b"python3 -I", b"python3.13", b"python3\r", b"env python -m", b"env python3.14", b"env -S python"):
+        changed = {**entries, "/usr/bin/py-tool": b"#!/usr/bin/" + header + b"\npass\n"}
+        rejected(lambda: Files(Inventory(changed, links=aliases)).select(4, ("py-tool",), desktop=True), "unsupported")
+
+
 def python_commands(source, commands):
     scripts = python_files(True, extensions=True)
     entries = {**source, "/usr/bin/dirname": commands["usr/bin/dirname"],
                **{"/" + str(path): scripts[path][1] for path in (PYCONFIG, PYDOC, *PYTHON_EXTENSIONS)}}
     uncached_python(entries)
+    python_scripts(source, commands)
     request = (PYDOC.name, PYCONFIG.name, "python3.14", "dirname")
     files = Files(Inventory(entries))
     bundle, excluded = files.select(5, request, linux=True, desktop=True)

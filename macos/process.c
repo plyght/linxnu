@@ -512,7 +512,8 @@ static long execute(const slot *r) {
             !memchr(command.path, 0, sizeof command.path)) return -8;
         if (pack(command.interpreter, 0) || (command.argument[0] && pack(command.argument, 0)) ||
             pack(command.path, 0)) return -7;
-        if (!strcmp(command.interpreter, "/usr/bin/python3.14")) doc_args = next.argc;
+        if (!strcmp(command.interpreter, SESSION_PYTHON) && !strcmp(command.path, SESSION_PYDOC))
+            doc_args = next.argc;
     }
     next.program = (slot)rc;
 #else

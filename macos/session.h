@@ -55,9 +55,19 @@ struct packet {
     slot nr, arg[5], size;
     unsigned char bytes[SESSION_IO];
 };
+#define SESSION_PYTHON "/usr/bin/python3.14"
+#define SESSION_PYDOC "/usr/bin/pydoc3.14"
 struct script_command {
-    char interpreter[sizeof "/usr/bin/python3.14"], argument[16], path[80];
+    char interpreter[sizeof SESSION_PYTHON], argument[16], path[80];
 };
+static inline const char *session_python_alias(const struct script_command *command) {
+    const char *path = command->interpreter, *arg = command->argument;
+    if (!strcmp(path, "/usr/bin/env")) {
+        if (!strcmp(arg, "python")) return "/usr/bin/python";
+        if (!strcmp(arg, "python3")) return "/usr/bin/python3";
+    } else if (!*arg && (!strcmp(path, "/usr/bin/python") || !strcmp(path, "/usr/bin/python3"))) return path;
+    return NULL;
+}
 static inline int session_script_header(const unsigned char *bytes, size_t size, struct script_command *command) {
     if (size < 3 || bytes[0] != '#' || bytes[1] != '!') return 0;
     if (size > 256) size = 256;
@@ -77,7 +87,8 @@ static inline int session_script_header(const unsigned char *bytes, size_t size,
     if (n >= sizeof command->argument) return 0;
     memcpy(command->argument, option, n);
     const char *shell = command->interpreter, *arg = command->argument;
-    if (!strcmp(shell, "/usr/bin/python3.14")) return !n;
+    if (!strcmp(shell, SESSION_PYTHON)) return !n;
+    if (session_python_alias(command)) return 1;
     if (!strcmp(shell, "/usr/bin/env")) return !strcmp(arg, "bash") || !strcmp(arg, "sh");
     if (strcmp(shell, "/bin/sh") && strcmp(shell, "/bin/bash") &&
         strcmp(shell, "/usr/bin/sh") && strcmp(shell, "/usr/bin/bash")) return 0;
