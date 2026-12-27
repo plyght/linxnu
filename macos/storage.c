@@ -101,7 +101,7 @@ static int write_at(void *context, word pos, const void *src, word n) {
     if (!n || n > limit || pos > file->size || n > file->size - pos) return -1;
 #ifdef LINXNU_MEDIA_WRITE
     if (!file->target.sector || (pos | n) % file->target.sector ||
-        !(file->writes ? writable_child(file) : current_child(file))) {
+        !(file->writes ? writable_child(file) : current_child(file)) || !linxnu_lease_enter()) {
         file->failed = 1;
         return -1;
     }
@@ -113,6 +113,7 @@ static int write_at(void *context, word pos, const void *src, word n) {
         rc = pwrite(file->fd, src, n, (off_t)pos);
     } while (rc < 0 && errno == EINTR);
 #ifdef LINXNU_MEDIA_WRITE
+    linxnu_lease_leave();
     if (rc < 0 || (word)rc != n || !linxnu_lease_live()) {
         file->failed = 1;
         return -1;
@@ -127,7 +128,7 @@ static int write_at(void *context, word pos, const void *src, word n) {
 static int sync_file(void *context) {
     struct file *file = context;
 #ifdef LINXNU_MEDIA_WRITE
-    if (!current_child(file)) {
+    if (!current_child(file) || !linxnu_lease_enter()) {
         file->failed = 1;
         return -1;
     }
@@ -144,6 +145,7 @@ static int sync_file(void *context) {
             rc = ioctl(file->fd, DKIOCSYNCHRONIZECACHE, 0);
         } while (rc && errno == EINTR);
     } else rc = -1;
+    linxnu_lease_leave();
     if (rc || !current_child(file)) {
         file->failed = 1;
         return -1;
@@ -211,8 +213,12 @@ static int read_at(void *context, word pos, void *dst, word n) {
     struct file *file = context;
     if (!n || pos > file->size || n > file->size - pos || n > 16384) return -1;
 #ifdef LINXNU_MEDIA_READER
-    if (!file->identity || file->failed || !linxnu_lease_live() || read_exact(file->fd, pos, dst, n) ||
-        !linxnu_lease_live()) {
+    int ok = file->identity && !file->failed && linxnu_lease_enter();
+    if (ok) {
+        ok = !read_exact(file->fd, pos, dst, n);
+        linxnu_lease_leave();
+    }
+    if (!ok || !linxnu_lease_live()) {
         memset(dst, 0, n);
         file->failed = 1;
         return -1;
@@ -437,7 +443,11 @@ long linxnu_run(void *arena, word bytes, void (*output)(const char *, int),
     file.original = &info;
     if (!disposable(&file, mode)) return -1;
 #ifdef LINXNU_PERSISTENCE
+#ifdef LINXNU_SESSION_CONFIG
+    if (mode != O_RDWR || !root_size_valid(file.size)) return -1;
+#else
     if (mode != O_RDWR || (file.size != (256ul << 20) && file.size != (512ul << 20))) return -1;
+#endif
 #endif
 #endif
     if (flock(file.fd, LOCK_EX | LOCK_NB)) return -1;

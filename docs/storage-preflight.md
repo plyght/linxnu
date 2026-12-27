@@ -154,6 +154,16 @@ The complete image digest matched after shutdown. This exercise covers the
 read-only session. It does not measure Mac GPU performance or physical SSD
 access.
 
+For a writable test, the Linux reference build used the signed installer’s
+4,822,401,024-byte Btrfs filesystem in disposable memory. Preparation added
+a regular test account and the missing desktop files while keeping the
+installed files under `/usr`. Niri, Quickshell and Foot started. Mg created
+a document and Bash edited an existing file and created another in the
+account’s home. After unmount, a fresh Linux mount and `btrfs restore`
+both read the changes from the existing home subvolume.
+`btrfs check --readonly --check-data-csum` passed. The test used software
+rendering and a prepared installer, with no access to a physical disk.
+
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262`, start from the verified
 installer's regular `root.img` file. After preparing `build/root.s` on macOS,
 run `make mac-inspect` and then
@@ -161,9 +171,11 @@ run `make mac-inspect` and then
 On Linux use `make arm-inspect` and add
 `--reader build/ref-inspect --runner qemu-aarch64` to the Python command.
 Omit the runner on ARM64. This checks the library names, sizes and pinned
-digests for libsystemd and libudev. Only after clean unmount does it cache
-those two files in `build/aurora-262/`. Each build directory needs these
-inputs. A different version stops the import.
+digests for libsystemd, libudev and the image viewer's libjpeg. Only
+after clean unmount does it cache those files in `build/aurora-262/`.
+Run the same command again to add libjpeg to an older two-file cache.
+Each build directory needs these inputs. A different version stops the
+import.
 
 The graphical file check accepts a library link only if its basename matches
 the versioned file from the package in the same directory. This includes
@@ -184,14 +196,17 @@ success. The attachment tests forcibly stop a reader on a disposable device,
 reacquire the claim and compare the backing image digest.
 
 Use `--user NAME` with either desktop mode to select an existing Linux
-account. The file service checks the local passwd record, requires a unique
-regular UID from 1000 to 60000, a nonzero primary GID up to 60000, a Bash
-login shell and a home directory at `/home/NAME`. The Linux session drops
-supplementary groups, uses that UID and GID, and checks the read-only flag
-on the opened home directory. That check also applies when home lives on a
-separate Btrfs subvolume. A rejected account stops the session. Without
-`--user` the Linux library uses UID 0. The macOS process always runs as an
-unprivileged user. Selecting a Linux account grants no additional disk access.
+account. The file service checks the local passwd record for a unique
+regular UID from 1000 to 60000, a nonzero primary GID up to 60000 and a
+home directory at `/home/NAME`. It accepts `bash`, `fish`, `zsh`, `sh` and
+`dash` under `/usr/bin` or `/bin` as the login shell. The terminal runs
+the verified Bash build and leaves the account's shell setting unchanged.
+The Linux session drops supplementary groups, uses that UID and GID, and
+checks the mount mode on the opened home directory, including a separate
+Btrfs home subvolume. A rejected account stops the session. Without
+`--user` the read-only session uses UID 0. The writable session always
+requires a regular Linux account. The macOS process runs as an unprivileged
+user. Selecting a Linux account grants no additional disk access.
 
 For trusted compatible installations only, `python3 -B loader/media.py --desktop`
 repeats that check, keeps the same claim and opens an AppKit session. It uses
@@ -274,6 +289,14 @@ It uses synchronous writes and handles Linux flush and FUA requests with
 `syncfs`, unmounts home and root, and requests a final device flush.
 The service closes the device before releasing the claim.
 
+The claim worker listens for [macOS power events](https://developer.apple.com/library/archive/qa/qa1340/_index.html).
+Before acknowledging sleep it waits for any current read, write or flush
+and pauses new requests. After wake it rechecks the device identity,
+mount state and Disk Arbitration claim before resuming. The two-second
+watchdog uses awake time. A failed recheck stops I/O. Close the desktop
+before putting a development Mac to sleep until this has been tested
+on hardware.
+
 Wait for confirmation that Linux unmounted and the claim was released.
 An interrupted writable mount may have changed the filesystem. The launcher
 leaves an empty file named after the SHA-256 digest of the partition UUID's
@@ -288,8 +311,10 @@ Only remove the corresponding `.active` file after confirming the
 filesystem is clean. Never automate a repair or resume a hibernated system
 against a modified partition.
 
-`make mac-media-rw-check POND_SOURCE=build/pond` uses marked, disposable
-GPT attachments. It rejects the internal build on a virtual device, checks
+`make mac-claims` checks writable device access, geometry, claims and cache
+flushes on marked disk images with 512-byte and 4,096-byte sectors.
+`make mac-media-rw-check POND_SOURCE=build/pond` uses disposable GPT
+attachments. It rejects the internal build on a virtual device, checks
 cancellation before writes, edits files in AppKit and reattaches the device
 read-only to verify contents and ownership. It compares every byte outside
 the target partition. `make arm-media-rw-check POND_SOURCE=build/pond`

@@ -28,11 +28,15 @@ int main(int argc, char **argv) {
     unsigned char expected[4096] = "LINXNU-DA-TEST", actual[4096];
     memcpy(expected + 16, target.id, sizeof target.id);
     int stage = 0;
-    if (!linxnu_lease_live() || pread(fd, actual, sizeof actual, 0) != (ssize_t)sizeof actual ||
-        memcmp(actual, expected, sizeof actual)) stage = 67;
-    else if (fsync(fd)) stage = 68;
-    else if (!linxnu_lease_live() || ioctl(fd, DKIOCSYNCHRONIZECACHE, 0)) stage = 69;
-    else if (linxnu_media_identity(fd, &target, 0) != identity || !linxnu_lease_live()) stage = 70;
+    if (!linxnu_lease_enter()) stage = 67;
+    else {
+        if (pread(fd, actual, sizeof actual, 0) != (ssize_t)sizeof actual ||
+            memcmp(actual, expected, sizeof actual)) stage = 67;
+        else if (fsync(fd)) stage = 68;
+        else if (!linxnu_lease_live() || ioctl(fd, DKIOCSYNCHRONIZECACHE, 0)) stage = 69;
+        linxnu_lease_leave();
+    }
+    if (!stage && (linxnu_media_identity(fd, &target, 0) != identity || !linxnu_lease_live())) stage = 70;
     if (close(fd) && !stage) stage = 71;
     if (!linxnu_lease_end() && !stage) stage = 72;
     return stage;

@@ -200,6 +200,30 @@ static long mapped_read(const word *request) {
 #endif
 }
 
+static int read_only_source(word fd, word *info) {
+    if (!(info[2] & 0222)) return 1;
+    if (info[2] & 0022) return 0;
+#if defined(LINXNU_UI_ROOT) || defined(LINXNU_DESKTOP_COMMANDS)
+    enum { FACCESSAT2 = 439, EMPTY_PATH = 0x1000, WRITE_ACCESS = 2 };
+    unsigned owner = (unsigned)info[3];
+#ifdef LINXNU_DESKTOP_COMMANDS
+    info[0] = 0;
+    word check[9] = {fd, (word)info, WRITE_ACCESS, EMPTY_PATH, [8] = FACCESSAT2};
+    long status = mapped_read(check);
+#else
+    word descriptor[9] = {fd, [8] = STREAM_FD};
+    long source = dispatch(descriptor, NULL, NULL, NULL);
+    if (source < 0) return 0;
+    long args[6] = {source, (long)"", WRITE_ACCESS, EMPTY_PATH};
+    long status = ram_call(FACCESSAT2, args);
+#endif
+    return status == -30 || (status == -13 && owner != (unsigned)linux_owner[0]);
+#else
+    (void)fd;
+    return 0;
+#endif
+}
+
 static long mapped_file(const word *r) {
     word length = r[1], offset = r[5];
     if (!length || length > 64ul << 20 || offset % PAGE || offset > 0x7ffffffffffffffful - length)
@@ -214,8 +238,8 @@ static long mapped_file(const word *r) {
     word stat[9] = {r[4], (word)addr, [8] = 80};
     long rc = mapped_read(stat);
     if (rc < 0) goto failed;
-    const word *info = (const word *)addr;
-    if ((info[2] & 0170000) != 0100000 || (shared && (info[2] & 0222))) {
+    word *info = (word *)addr;
+    if ((info[2] & 0170000) != 0100000 || (shared && !read_only_source(r[4], info))) {
         rc = -13;
         goto failed;
     }

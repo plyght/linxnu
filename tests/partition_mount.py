@@ -33,7 +33,49 @@ COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original
 FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
 
 
+def offline_mount_status():
+    import signal
+    from media import preflight_failure, session_signals
+
+    summary = b"PASS btrfs unmounted, 15 writes, 3 syncs\n"
+    with tempfile.TemporaryFile() as errors:
+        for event, phrase in ((b"Attachment rejected at claim", "disk claim"),
+                              (b"Attachment rejected at mounts", "unmounted"),
+                              (b"Partition flush unavailable before mount", "flush"),
+                              (b"FAIL mount Linux root 0x1", "root and home"),
+                              (b"Linux account or mount verification failed", "account"),
+                              (b"Volume rejected or session failed", "ext4 or Btrfs")):
+            errors.seek(0)
+            errors.truncate()
+            errors.write(b"private disk identity\n" + event + b"\nVolume rejected or session failed\n")
+            errors.flush()
+            reason = preflight_failure(errors)
+            require(phrase in reason and "private" not in reason, "Unrecognized or unfiltered mount failure")
+        valid = PREPARED + WRITABLE_RELEASED + summary
+        for record in (PREPARED, PREPARED + WRITABLE_RELEASED, summary + PREPARED + WRITABLE_RELEASED,
+                       valid[:-1], valid.replace(b"3 syncs", b"2 syncs"), valid + valid, valid):
+            errors.seek(0)
+            errors.truncate()
+            errors.write(record)
+            errors.flush()
+            require(completed_mount(errors) == (record == valid), "Unexpected writable shutdown status")
+    original = signal.getsignal(signal.SIGINT)
+    with session_signals() as shutdown:
+        try:
+            signal.raise_signal(signal.SIGINT)
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise Rejected("An active session ignored cancellation")
+        signal.raise_signal(signal.SIGINT)
+        shutdown()
+        signal.raise_signal(signal.SIGTERM)
+    require(signal.getsignal(signal.SIGINT) == original, "Signal handler remained after unmount")
+    print("PASS mount diagnostics, cancellation, protected shutdown and release order")
+
+
 def offline():
+    offline_mount_status()
     require("LINXNU_MEDIA_ACCESS" not in client_env(), "Client inherited writable mode")
     options = ("--read-write", "--user", USER)
     for args in (("--inspect", *options), ("--check-desktop", *options), ("--desktop", "--read-write"),

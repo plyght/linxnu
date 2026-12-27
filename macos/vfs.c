@@ -1106,6 +1106,12 @@ static long account_id(const char *s) {
     return id >= UINT32_MAX ? -1 : id;
 }
 
+static int login_shell(const char *path) {
+    if (!strncmp(path, "/usr/", 5)) path += 4;
+    return !strcmp(path, "/bin/bash") || !strcmp(path, "/bin/fish") || !strcmp(path, "/bin/zsh") ||
+           !strcmp(path, "/bin/sh") || !strcmp(path, "/bin/dash");
+}
+
 static int account_records(char *data) {
     enum { FIRST = 1000, LAST = 60000 };
     unsigned char seen[(LAST + 8) / 8] = {0};
@@ -1128,8 +1134,7 @@ static int account_records(char *data) {
         }
         if (!selected) continue;
         if (account.uid || uid < FIRST || uid > LAST || !gid || gid > LAST ||
-            strcmp(fields[5], account.home) ||
-            (strcmp(fields[6], "/usr/bin/bash") && strcmp(fields[6], "/bin/bash"))) return -1;
+            strcmp(fields[5], account.home) || !login_shell(fields[6])) return -1;
         account.uid = uid;
         account.gid = gid;
     }

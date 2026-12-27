@@ -246,8 +246,12 @@ int main(int argc, char **argv) {
     if (fd < 0 || fd == image) return 64;
     unsigned long identity = linxnu_media_identity(fd, &target, 1);
     if (!identity) return 89;
-    int ok = linxnu_lease_live() && stamped(fd, 0, &target) &&
-             linxnu_media_identity(fd, &target, 0) == identity && linxnu_lease_live();
+    int ok = linxnu_lease_enter();
+    if (ok) {
+        ok = stamped(fd, 0, &target);
+        linxnu_lease_leave();
+    }
+    ok = ok && linxnu_media_identity(fd, &target, 0) == identity && linxnu_lease_live();
     if (!linxnu_lease_end() || linxnu_lease_live()) return 91;
     if (!ok || close(fd) || !fixture(image, &target)) return 90;
 #endif

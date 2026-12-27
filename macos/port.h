@@ -19,6 +19,8 @@ struct volume_selection {
 #ifdef LINXNU_MEDIA_READER
 unsigned long linxnu_media_identity(int, const struct volume_selection *, int);
 int linxnu_lease_live(void);
+int linxnu_lease_enter(void);
+void linxnu_lease_leave(void);
 int linxnu_lease_end(void);
 #elif defined(LINXNU_DIRECT_TEST)
 unsigned long linxnu_pair(int, int, const struct volume_selection *, unsigned long *);

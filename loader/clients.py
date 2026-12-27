@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 
-from desktop_packages import CACHE, download, regular, retrieve
+from desktop_packages import BASE_CACHE, BASE_CLIENTS, CACHE, PROFILE, download, regular, retrieve
 from elf import require
 from fetch import KEYRING, checked, members, verify
 
@@ -81,6 +81,11 @@ def applications(offline=False):
         verify(work, KEYRING, keys.read_bytes(), signature.read_bytes())
         entries = {Path("usr/bin", name): (name, *spec) for name, spec in CLIENTS.items()}
         entries.update({Path("usr/lib", name): spec for name, spec in LIBRARIES.items()})
+        if PROFILE == "aurora-262":
+            require(not BASE_CACHE.is_symlink() and BASE_CACHE.is_dir(), "Prepare the Aurora 262 libraries first")
+            for path, (member, size, digest) in BASE_CLIENTS.items():
+                del entries[path]
+                files[path] = regular(BASE_CACHE / member, size, digest)
         archives = {}
         for path, (source, package, size, digest, sig, binary) in entries.items():
             member = (path.parent / source).as_posix()

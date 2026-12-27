@@ -49,7 +49,7 @@ def include(files, work, offline=False, source=None):
     for path, data in resources.items():
         require(path not in files and data, "conflicting graphical resource")
         member = tarfile.TarInfo(path.as_posix())
-        member.mode = 0o444
+        member.mode = 0o644 if path.is_relative_to("usr/share") else 0o444
         files[path] = member, data
 
 

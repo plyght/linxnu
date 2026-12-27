@@ -354,13 +354,14 @@ def reject_account(path, command, cwd, name):
                 except (ConnectionError, ValueError):
                     pass
         except ValueError as error:
-            if str(error).startswith(("Expected a regular image", "Linux filesystem failed")):
+            if str(error).startswith(("Expected a matching Linux filesystem and non-root account",
+                                      "Linux filesystem failed")):
                 return
             raise
     raise ValueError("Unexpected Linux account accepted")
 
 
-def invalid_accounts(path, command, cwd):
+def account_records(path, command, cwd):
     for name in ("root", "missing", "", "a" * 33, "../root", "0", "linxnu:"):
         reject_account(path, command, cwd, name)
     if path.name != "ext4.img":
@@ -373,13 +374,28 @@ def invalid_accounts(path, command, cwd):
             start = image.find(original)
             if start < 0 or image.find(original, start + 1) >= 0:
                 raise ValueError("Expected exactly one generated account file")
+            def set_shell(shell):
+                suffix = b":/home/linxnu:/usr/bin/bash\n"
+                value = (b":/home/linxnu:" + shell + b"\n").rjust(len(suffix), b"x")
+                image[start:start + len(original)] = original.removesuffix(suffix) + value
+                image.flush()
+
+            for shell in (b"/usr/bin/fish", b"/bin/zsh", b"/usr/bin/sh", b"/bin/dash"):
+                set_shell(shell)
+                with root_image(copy) as source, tempfile.TemporaryFile() as errors:
+                    with shared_root(command, source, cwd, errors, user="linxnu") as root:
+                        if session_owner(root, "linxnu") != (1100, 1101):
+                            raise ValueError("Login shell changed the selected identity")
+            for shell in (b"/bin/false", b"/bin/nologin", b"/tmp/bash", b"/bin/sh -i", b"fish", b""):
+                set_shell(shell)
+                reject_account(copy, command, cwd, "linxnu")
             for old, new in ((b"1100", b"0000"), (b"1101", b"0000"), (b"home", b"root"),
                              (b"root:x:0", b"r:x:1100"), (b"root:x:0:0::/root", b"linxnu::0:0::/roo"),
                              (b"/usr/bin/bash\n", b"/usr/bin/nope\n"), (b":!:", b":\0:")):
                 image[start:start + len(original)] = original.replace(old, new)
                 image.flush()
                 reject_account(copy, command, cwd, "linxnu")
-    print("PASS malformed, missing and ambiguous Linux accounts refused")
+    print("PASS regular login shells accepted and disabled, malformed, missing and ambiguous Linux accounts refused")
 
 
 def test(path, command, poll=False):
@@ -393,7 +409,7 @@ def test(path, command, poll=False):
                                    stdin=subprocess.DEVNULL, timeout=30, check=True)
                 exercise(root)
             account(path, command, cwd, errors)
-            invalid_accounts(path, command, cwd)
+            account_records(path, command, cwd)
         finally:
             errors.seek(0)
             log = errors.read(1 << 20)

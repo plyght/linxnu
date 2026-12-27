@@ -7,7 +7,10 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <DiskArbitration/DiskArbitration.h>
 #include <IOKit/IOKitLib.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <dispatch/dispatch.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -19,16 +22,68 @@ static struct {
     DADiskRef disk;
     DADissenterRef busy;
     int (*unmounted)(const char *);
-    int pending, held, invalid, clean;
-    atomic_int started, stop;
+    int pending, held, invalid, clean, waking;
+    atomic_int started, stop, paused;
     atomic_uint_fast64_t deadline;
     dispatch_semaphore_t ready, done;
     pthread_t worker;
+    io_connect_t power;
+    io_object_t notifier;
+    IONotificationPortRef port;
+    CFRunLoopSourceRef source;
 } lease;
+
+static pthread_mutex_t io = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t awake = PTHREAD_COND_INITIALIZER;
+
+static void expire(void) {
+    atomic_store(&lease.deadline, 0);
+    pthread_mutex_lock(&io);
+    pthread_cond_broadcast(&awake);
+    pthread_mutex_unlock(&io);
+}
 
 static void invalidate(void) {
     lease.invalid = 1;
-    atomic_store(&lease.deadline, 0);
+    expire();
+}
+
+static int current(void) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return now && !atomic_load(&lease.stop) && now < atomic_load(&lease.deadline);
+}
+
+static void power_event(void *context, io_service_t service, natural_t message, void *argument) {
+    (void)context;
+    (void)service;
+    if (message == kIOMessageSystemWillSleep || message == kIOMessageSystemWillPowerOn ||
+        message == kIOMessageSystemHasPoweredOn) {
+        pthread_mutex_lock(&io);
+        int stale = atomic_load(&lease.deadline) && !atomic_load(&lease.paused) && !current();
+        atomic_store(&lease.paused, 1);
+        lease.waking = message == kIOMessageSystemHasPoweredOn;
+        pthread_mutex_unlock(&io);
+        if (stale) invalidate();
+    }
+    if ((message == kIOMessageCanSystemSleep || message == kIOMessageSystemWillSleep) &&
+        IOAllowPowerChange(lease.power, (intptr_t)argument) != kIOReturnSuccess) invalidate();
+}
+
+static int watch_power(void) {
+    lease.power = IORegisterForSystemPower(NULL, &lease.port, power_event, &lease.notifier);
+    if (!lease.power || !lease.port || !lease.notifier) return 0;
+    lease.source = IONotificationPortGetRunLoopSource(lease.port);
+    if (!lease.source) return 0;
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), lease.source, kCFRunLoopDefaultMode);
+    return CFRunLoopContainsSource(CFRunLoopGetCurrent(), lease.source, kCFRunLoopDefaultMode);
+}
+
+static void unwatch_power(void) {
+    if (!lease.power) return;
+    if (lease.source) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), lease.source, kCFRunLoopDefaultMode);
+    if (lease.notifier && IODeregisterForSystemPower(&lease.notifier) != kIOReturnSuccess) lease.clean = 0;
+    if (IOServiceClose(lease.power) != kIOReturnSuccess) lease.clean = 0;
+    if (lease.port) IONotificationPortDestroy(lease.port);
 }
 
 static int same_disk(DADiskRef disk) {
@@ -111,11 +166,22 @@ static int service(void) {
 }
 
 static int refresh(void) {
-    if (!lease.held || lease.invalid || description(lease.disk) != 1 || !DADiskIsClaimed(lease.disk)) return 0;
-    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (!lease.held || lease.invalid) return 0;
+    if (atomic_load(&lease.paused) && !lease.waking) return atomic_load(&lease.deadline) != 0;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!start || description(lease.disk) != 1 || !DADiskIsClaimed(lease.disk) || lease.invalid) return 0;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     uint64_t previous = atomic_load(&lease.deadline);
-    if (!now || (previous && now >= previous)) return 0;
-    atomic_store(&lease.deadline, now + 2 * NSEC_PER_SEC);
+    if (now < start || now - start >= 2 * NSEC_PER_SEC ||
+        (!lease.waking && previous && now >= previous)) return 0;
+    atomic_store(&lease.deadline, start + 2 * NSEC_PER_SEC);
+    if (lease.waking) {
+        pthread_mutex_lock(&io);
+        lease.waking = 0;
+        atomic_store(&lease.paused, 0);
+        pthread_cond_broadcast(&awake);
+        pthread_mutex_unlock(&io);
+    }
     return 1;
 }
 
@@ -148,10 +214,10 @@ static void *serve(void *context) {
     (void)context;
     DASessionRef session = DASessionCreate(NULL);
     if (session) DASessionScheduleWithRunLoop(session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
-    int active = session && acquire(session);
+    int active = session && watch_power() && acquire(session);
     dispatch_semaphore_signal(lease.ready);
     while (active && !atomic_load(&lease.stop)) active = service() && refresh();
-    atomic_store(&lease.deadline, 0);
+    expire();
 #ifdef LINXNU_MEDIA_WRITE
     while (lease.held && !atomic_load(&lease.stop)) {
         SInt32 reason = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, 1);
@@ -159,10 +225,12 @@ static void *serve(void *context) {
     }
 #endif
     if (lease.held && same_disk(lease.disk)) {
-        int valid = active && !lease.invalid && description(lease.disk) == 1 && DADiskIsClaimed(lease.disk);
+        int valid = active && !lease.invalid && !atomic_load(&lease.paused) &&
+                    description(lease.disk) == 1 && DADiskIsClaimed(lease.disk);
         DADiskUnclaim(lease.disk);
         lease.clean = valid && !DADiskIsClaimed(lease.disk);
     }
+    unwatch_power();
     if (session) DASessionUnscheduleFromRunLoop(session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     if (lease.busy) CFRelease(lease.busy);
     if (lease.disk) CFRelease(lease.disk);
@@ -172,13 +240,38 @@ static void *serve(void *context) {
     return NULL;
 }
 
+int linxnu_lease_enter(void) {
+    if (pthread_mutex_lock(&io)) return 0;
+    if (atomic_load(&lease.paused)) {
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const struct timespec interval = {1, 0};
+        while (atomic_load(&lease.paused) && !atomic_load(&lease.stop) && atomic_load(&lease.deadline)) {
+            uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (!start || now < start || now - start >= 60 * NSEC_PER_SEC) break;
+            int rc = pthread_cond_timedwait_relative_np(&awake, &io, &interval);
+            if (rc && rc != ETIMEDOUT) break;
+        }
+    }
+    if (!atomic_load(&lease.paused) && current()) return 1;
+    pthread_mutex_unlock(&io);
+    return 0;
+}
+
+void linxnu_lease_leave(void) {
+    pthread_mutex_unlock(&io);
+}
+
 int linxnu_lease_live(void) {
-    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
-    return now && !atomic_load(&lease.stop) && now < atomic_load(&lease.deadline);
+    if (atomic_load(&lease.paused)) {
+        if (!linxnu_lease_enter()) return 0;
+        linxnu_lease_leave();
+    }
+    return current();
 }
 
 int linxnu_lease_end(void) {
     if (!lease.done || atomic_exchange(&lease.stop, 1)) return 0;
+    expire();
     if (dispatch_semaphore_wait(lease.done, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC))) {
         pthread_detach(lease.worker);
         return 0;

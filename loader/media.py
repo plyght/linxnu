@@ -22,6 +22,9 @@ BUILD = Path(__file__).resolve().parents[1] / "build"
 RELEASED = b"PASS selected child read-only, claim released\n"
 WRITABLE_RELEASED = b"PASS selected child read-write, flushed, closed and claim released\n"
 PREPARED = b"PASS Linux read-only preflight complete\n"
+UNMOUNTED = "Linux unmounted. The partition was flushed, closed and released."
+RECOVERY = ("Clean shutdown could not be confirmed. Changes may already be on disk. "
+            "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
 TARGETS = ("bash", "niri", "quickshell", "foot")
 
 
@@ -112,6 +115,10 @@ class MountError(RuntimeError):
     pass
 
 
+class MountCancelled(MountError):
+    pass
+
+
 class MountRecord:
     def __init__(self, uid, directory):
         self.path = directory / (hashlib.sha256(uid.bytes).hexdigest() + ".active")
@@ -129,6 +136,10 @@ class MountRecord:
         try:
             self.original = os.fstat(fd)
             os.fsync(fd)
+        except BaseException:
+            if self.original:
+                self.finish()
+            raise
         finally:
             os.close(fd)
 
@@ -141,14 +152,22 @@ class MountRecord:
 
 @contextlib.contextmanager
 def session_signals():
+    closing = False
+
+    def shutdown():
+        nonlocal closing
+        closing = True
+
     def interrupt(number, frame):
-        raise KeyboardInterrupt
+        if not closing:
+            shutdown()
+            raise KeyboardInterrupt
 
     previous = {}
     try:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous[number] = signal.signal(number, interrupt)
-        yield
+        yield shutdown
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
@@ -208,7 +227,10 @@ def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=
     def verify(probe):
         commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot)
         report.update(commands)
-        record.start()
+        try:
+            record.start()
+        except OSError as error:
+            raise MountError("Could not create the local mount status file. Check permissions and free space.") from error
 
     if service is None:
         service = [BUILD / "media-rw"]
@@ -221,10 +243,29 @@ def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=
 
 
 def completed_mount(errors):
-    log = os.pread(errors.fileno(), 1 << 20, 0)
-    return (log.count(PREPARED) == log.count(WRITABLE_RELEASED) == 1 and
-            log.index(PREPARED) < log.index(WRITABLE_RELEASED) and
-            re.search(rb"^PASS (ext4|btrfs) unmounted, \d+ writes, [1-9]\d* syncs$", log, re.MULTILINE))
+    log = os.pread(errors.fileno(), (1 << 20) + 1, 0)
+    if len(log) > 1 << 20 or log.count(PREPARED) != 1 or log.count(WRITABLE_RELEASED) != 1:
+        return False
+    before, _, after = log.partition(WRITABLE_RELEASED)
+    return (PREPARED in before.splitlines(keepends=True) and before.endswith(b"\n") and
+            re.match(rb"PASS (ext4|btrfs) unmounted, \d+ writes, (?:[3-9]|[1-9]\d+) syncs\n", after) is not None)
+
+
+def preflight_failure(errors):
+    log = os.pread(errors.fileno(), 65536, 0)
+    for event, reason in (
+            (b"Attachment rejected at claim\n", "macOS did not grant the disk claim. Close other disk tools."),
+            (b"Attachment rejected at mounts\n", "macOS could not confirm the partition was unmounted."),
+            (b"Attachment rejected at ", "macOS could not verify the selected internal partition."),
+            (b"Partition flush unavailable before mount\n", "macOS could not flush the partition cache."),
+            (b"Linux shell or dependency verification failed\n", "Bash, /bin/sh or a library did not match this build."),
+            (b"Linux account or mount verification failed\n", "Linux could not verify the account and home mount."),
+            (b"FAIL mount Linux root ", "Linux could not mount the root and home layout read-only."),
+            (b"FAIL shell failed ", "Check the Linux account, home permissions and desktop files."),
+            (b"Volume rejected or session failed\n", "Could not verify a clean, supported ext4 or Btrfs filesystem.")):
+        if event in log:
+            return reason
+    return "The selected device or desktop could not be verified."
 
 
 def run_desktop(root, args, cwd, report):
@@ -236,30 +277,50 @@ def run_desktop(root, args, cwd, report):
 
 def writable_desktop(uid, args):
     record = MountRecord(uid, Path.home() / "Library/Application Support/linxnu/mounts")
-    selection, node = select_child(uid)
     report = {}
-    with session_signals(), tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
+    failure = None
+    selection = None
+    with session_signals() as shutdown, tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as errors:
         try:
+            selection, node = select_child(uid)
             handles = writable_handles(selection, node, authorize=True)
             with writable_root(handles, cwd, errors, args.user, report, record,
                                egl=args.qt_egl or args.pond_sidebar, foot=args.foot) as root:
-                print("Linux mounted read/write. Changes go to the selected partition.", file=sys.stderr)
-                run_desktop(root, args, cwd, report)
-        except (DesktopMismatch, MountError, PermissionError):
-            raise
-        except (OSError, ValueError, RuntimeError) as error:
-            if not record.original:
-                raise MountError("The device, filesystem, Linux account or desktop check failed before "
-                                 "the writable mount. The partition was not written.") from error
-            raise
-        finally:
+                try:
+                    print("Linux mounted read/write. Changes go to the selected partition.", file=sys.stderr)
+                    run_desktop(root, args, cwd, report)
+                except (Exception, KeyboardInterrupt) as error:
+                    failure = error
+                finally:
+                    shutdown()
+        except (Exception, KeyboardInterrupt) as error:
             if record.original:
-                if not completed_mount(errors):
-                    raise MountError("Clean shutdown could not be confirmed. Changes may already be on disk. "
-                                     "Check the filesystem offline before reuse.")
-                recheck(selection, node)
-                record.finish()
-    return ["Linux unmounted. The partition was flushed, closed and released."]
+                raise MountError(RECOVERY) from error
+            if isinstance(error, KeyboardInterrupt):
+                raise MountCancelled("Launch canceled. Linxnu did not write to the partition.") from error
+            if isinstance(error, PermissionError):
+                reason = "macOS denied access or authorization was canceled."
+            elif selection is None:
+                reason = "Check the PARTUUID. macOS could not verify one unmounted internal Linux partition."
+            elif isinstance(error, (DesktopMismatch, MountError)):
+                reason = str(error)
+            else:
+                reason = preflight_failure(errors)
+            raise MountError(f"{reason} Linxnu did not write to the partition.") from error
+        try:
+            if not completed_mount(errors):
+                raise MountError(RECOVERY)
+            recheck(selection, node)
+            record.finish()
+        except MountError:
+            raise
+        except Exception as error:
+            raise MountError(RECOVERY) from error
+    if isinstance(failure, KeyboardInterrupt):
+        raise MountCancelled(f"Desktop interrupted. {UNMOUNTED}") from failure
+    if failure is not None:
+        raise MountError(f"The desktop stopped unexpectedly. {UNMOUNTED}") from failure
+    return [UNMOUNTED]
 
 
 def desktop(uid, args):
@@ -359,7 +420,7 @@ def main():
             result = inspect(uid, authorize=args.authorize_read) if args.inspect else desktop(uid, args)
     except (DesktopMismatch, MetalUnavailable, MountError) as reason:
         print(reason, file=sys.stderr)
-        return 1
+        return 130 if isinstance(reason, MountCancelled) else 1
     except KeyboardInterrupt:
         print("Partition session interrupted.", file=sys.stderr)
         return 130

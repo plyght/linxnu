@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from winit import same_text_pixels
 from nested import ARCH, HEIGHT, ROOT, SIZE, WIDTH, capture, launch, query, read, require
 import qt
 
@@ -45,9 +46,10 @@ def check_clock(stream, width=WIDTH):
         if first is None:
             first = geometry, clock
         else:
-            require(geometry == first[0], "Screen size changed")
-            if clock != first[1]:
+            require(same_text_pixels(geometry, first[0]), "Screen size changed")
+            if not same_text_pixels(clock, first[1]):
                 return
+    raise ValueError("Clock did not advance")
 
 
 def run_panel(process, ipc, work, frames, env, runner, errors):

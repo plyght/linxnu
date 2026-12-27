@@ -40,6 +40,11 @@ BASE_LIBS = {
     Path("usr/lib/libudev.so.1"): ("libudev.so.1.7.15", 528008,
                                   "01fe825505c002f99ebdf4dc0425300d81ac13a967e0ed847e09f2e82a14617d"),
 }
+BASE_CLIENTS = {
+    Path("usr/lib/libjpeg.so.8"): ("libjpeg.so.8.3.2", 526400,
+                                  "2d500d82dd923ed8c91ab6029aa7b733f7bcda7e46160f7e53fd19e16dbbefab"),
+}
+BASE_INPUTS = BASE_LIBS | BASE_CLIENTS
 
 
 def require(ok, reason):
@@ -124,7 +129,7 @@ def matching_profile(source):
 
 def base_libraries(source):
     result = {}
-    for path, (member, size, digest) in BASE_LIBS.items():
+    for path, (member, size, digest) in BASE_INPUTS.items():
         data = source.read(path.with_name(member))
         require(data and len(data) == size and source.read(path) == data, "unexpected Aurora library " + member)
         result[member] = checked(data, digest, member)
@@ -134,19 +139,22 @@ def base_libraries(source):
 def cache_libraries(libraries):
     require(not any(p.is_symlink() for p in (BASE_CACHE, *BASE_CACHE.parents)), "redirected library cache")
     BASE_CACHE.parent.mkdir(exist_ok=True)
-    if BASE_CACHE.exists():
-        for member, size, digest in BASE_LIBS.values():
-            regular(BASE_CACHE / member, size, digest)
-        return
     with tempfile.TemporaryDirectory(dir=BASE_CACHE.parent) as work:
         folder = Path(work, "libraries")
         folder.mkdir(mode=0o700)
-        for member, size, digest in BASE_LIBS.values():
+        for member, size, digest in BASE_INPUTS.values():
+            if os.path.lexists(BASE_CACHE / member):
+                regular(BASE_CACHE / member, size, digest)
+                continue
             data = libraries[member]
             require(len(data) == size, "wrong Aurora library size")
             with (folder / member).open("xb") as file:
                 file.write(checked(data, digest, member))
-        folder.rename(BASE_CACHE)
+        if BASE_CACHE.exists():
+            for path in folder.iterdir():
+                os.link(path, BASE_CACHE / path.name, follow_symlinks=False)
+        else:
+            folder.rename(BASE_CACHE)
 
 
 def regular(path, size, digest):
