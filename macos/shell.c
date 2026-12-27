@@ -429,13 +429,15 @@ long ash_syscall(const word *r) {
     }
 #endif
 #if defined(LINXNU_BUS) || defined(LINXNU_DESKTOP_COMMANDS)
-    if (r[8] == 169 && !r[1]) {
-        if (!r[0]) return 0;
-        if (!valid(r[0], 16, 1)) return -14;
-        struct timespec ts;
-        if (clock_gettime(CLOCK_REALTIME, &ts)) return -5;
-        long fields[2] = {ts.tv_sec, ts.tv_nsec / 1000};
-        memcpy((void *)r[0], fields, sizeof fields);
+    if (r[8] == 169) {
+        if ((r[0] && !valid(r[0], 16, 1)) || (r[1] && !valid(r[1], 8, 1))) return -14;
+        if (r[0]) {
+            struct timespec ts;
+            if (clock_gettime(CLOCK_REALTIME, &ts)) return -5;
+            long fields[2] = {ts.tv_sec, ts.tv_nsec / 1000};
+            memcpy((void *)r[0], fields, sizeof fields);
+        }
+        if (r[1]) memset((void *)r[1], 0, 8);
         return 0;
     }
 #endif

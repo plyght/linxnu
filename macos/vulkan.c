@@ -9,6 +9,8 @@
 #include <vulkan/vulkan_wayland.h>
 
 enum { MAX_EXTENSIONS = 512, MAX_BACK_BUFFERS = 16 };
+
+extern int guest_cxa_atexit(void (*)(void *), void *, void *) __asm__("_lx_guest_cxa_atexit");
 struct transfer {
     VkBuffer buffer;
     VkDeviceMemory memory;
@@ -27,7 +29,7 @@ static struct {
     VkSurfaceKHR surface;
     struct wl_display *display;
     struct wl_surface *window;
-    int wayland, failed;
+    int wayland, failed, exit_registered, retired;
 } api;
 
 static struct {
@@ -162,15 +164,20 @@ static VkResult formats(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t *co
     VkSurfaceFormatKHR available[256];
     uint32_t n = 256;
     CHECK(INSTANCE(GetPhysicalDeviceSurfaceFormatsKHR)(gpu, surface, &n, available));
-    for (uint32_t i = 0; i < n; ++i) {
-        if (available[i].format != VK_FORMAT_B8G8R8A8_UNORM ||
-            available[i].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) continue;
-        if (out && !*count) return VK_INCOMPLETE;
-        *count = 1;
-        if (out) *out = available[i];
-        return VK_SUCCESS;
+    const VkFormat supported[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB};
+    uint32_t written = 0;
+    for (unsigned j = 0; j < sizeof supported / sizeof *supported; ++j) {
+        for (uint32_t i = 0; i < n; ++i) {
+            if (available[i].format != supported[j] ||
+                available[i].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) continue;
+            if (out && written == *count) return VK_INCOMPLETE;
+            if (out) out[written] = available[i];
+            ++written;
+            break;
+        }
     }
-    return error("BGRA display format", VK_ERROR_FORMAT_NOT_SUPPORTED);
+    *count = written;
+    return written ? VK_SUCCESS : error("BGRA display format", VK_ERROR_FORMAT_NOT_SUPPORTED);
 }
 
 static VkResult create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
@@ -236,6 +243,19 @@ static void release_images(void) {
     memset(&chain, 0, sizeof chain);
 }
 
+static void retire_client(void *context) {
+    (void)context;
+    if (!chain.handle || api.failed || api.retired || !api.instance || !api.surface || !api.device) return;
+    VkResult rc = DEVICE(DeviceWaitIdle)(api.device);
+    if (rc != VK_SUCCESS) {
+        error("wait at client exit", rc);
+        return;
+    }
+    release_images();
+    if (!lx_vulkan_close()) api.failed = 1;
+    else api.retired = 1;
+}
+
 static VkResult prepare_images(void) {
     chain.count = MAX_BACK_BUFFERS;
     CHECK(DEVICE(GetSwapchainImagesKHR)(api.device, chain.handle, &chain.count, chain.images));
@@ -258,11 +278,15 @@ static VkResult prepare_images(void) {
 static VkResult create_chain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
                              const VkAllocationCallbacks *alloc, VkSwapchainKHR *out) {
     if (device != api.device || !info || info->surface != api.surface ||
-        info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM || info->imageArrayLayers != 1 ||
+        (info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && info->imageFormat != VK_FORMAT_B8G8R8A8_SRGB) ||
+        info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR || info->imageArrayLayers != 1 ||
         info->imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || info->oldSwapchain != chain.handle ||
         !info->imageExtent.width || !info->imageExtent.height || info->imageExtent.width > 8192 ||
         info->imageExtent.height > 8192 || info->imageExtent.width * info->imageExtent.height > (32u << 20))
         return error("swapchain configuration", VK_ERROR_INITIALIZATION_FAILED);
+    if (!api.exit_registered && guest_cxa_atexit(retire_client, NULL, NULL))
+        return error("exit cleanup", VK_ERROR_INITIALIZATION_FAILED);
+    api.exit_registered = 1;
     VkSwapchainCreateInfoKHR host = *info;
     host.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (chain.handle) {
@@ -465,5 +489,5 @@ int desktop_vulkan_start(void) {
 }
 
 int desktop_vulkan_stop(void) {
-    return !api.failed && !api.instance && !api.surface && !api.device && !chain.handle;
+    return !api.failed && !chain.handle && (api.retired || (!api.instance && !api.surface && !api.device));
 }

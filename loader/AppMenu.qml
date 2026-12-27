@@ -39,6 +39,8 @@ Item {
         case "weston-simple-egl": return "OpenGL ES demo"
         case "vkcube": return "Vulkan cube"
         case "weston-simple-vulkan": return "Vulkan triangle"
+        case "es2gears_wayland": return "OpenGL ES gears"
+        case "vkgears": return "Vulkan gears"
         default: return name
         }
     }

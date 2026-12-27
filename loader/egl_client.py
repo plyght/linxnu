@@ -27,6 +27,15 @@ LINKED_VULKAN = {
 VULKAN_CLIENTS = ("vkcube", "vulkaninfo", *LINKED_VULKAN)
 VULKAN_LOADER = "libvulkan.so.1"
 WAYLAND_CLIENT = "libwayland-client.so.0"
+WAYLAND_VULKAN_IMPORTS = LINKED_VULKAN["weston-simple-vulkan"] | frozenset("""
+    vkBindImageMemory vkCmdPushConstants vkCmdUpdateBuffer vkCreateImage vkDestroyImage
+    vkGetDeviceQueue2 vkGetImageMemoryRequirements vkGetPhysicalDeviceFormatProperties
+    vkGetDeviceProcAddr vkCreateWaylandSurfaceKHR vkGetPhysicalDeviceWaylandPresentationSupportKHR
+""".split())
+
+
+def linked_vulkan(elf):
+    return VULKAN_LOADER in elf.needed and WAYLAND_CLIENT in elf.needed
 
 
 def symbols(image):
@@ -103,9 +112,11 @@ def vulkan_imports(graph, initial):
     require({VULKAN_LOADER, WAYLAND_CLIENT, "libc.so.6"} <= libraries, "missing Vulkan client dependencies")
     imports = {name for name, section, _ in symbols(app) if not section}
     linked = {name for name in imports if name.startswith("vk")}
-    if app.elf.name in LINKED_VULKAN:
-        require(initial == len(graph) and {VULKAN_LOADER, WAYLAND_CLIENT} <= set(app.elf.needed) and
-                linked == LINKED_VULKAN[app.elf.name], "unexpected linked Vulkan interface")
+    if linked_vulkan(app.elf):
+        require(initial == len(graph) and "vkGetInstanceProcAddr" in linked and linked <= WAYLAND_VULKAN_IMPORTS,
+                "unsupported linked Wayland Vulkan interface")
+        if app.elf.name in LINKED_VULKAN:
+            require(linked == LINKED_VULKAN[app.elf.name], "unexpected linked Vulkan interface")
         return linked
     require(2 <= initial < len(graph) and graph[initial].elf.name == VULKAN_LOADER and
             not linked and {"dlopen", "dlsym"} <= imports, "unexpected dynamic Vulkan interface")
@@ -119,7 +130,7 @@ def programs(objects, records):
     for record in records:
         graph = [objects[i] for i in record[4:4 + record[0]]]
         active = needs_egl(obj.elf for obj in graph)
-        if graph[0].elf.name in VULKAN_CLIENTS:
+        if graph[0].elf.name in VULKAN_CLIENTS or linked_vulkan(graph[0].elf):
             require(not active, "unexpected EGL dependencies for Vulkan client")
             vulkan.update(vulkan_imports(graph, record[-1]))
             mask.append(2)
@@ -133,6 +144,7 @@ def programs(objects, records):
     bootstrap(images)
     slots = bind(images, clients, ("libEGL.so.1", "libGLESv2.so.2")) if clients else []
     if vulkan:
+        export(images["libc.so.6"], {"__cxa_atexit": "guest_cxa_atexit"})
         export(images[WAYLAND_CLIENT], {"wl_display_dispatch_queue_timeout": "wl_dispatch_timeout"})
         dispatch(images, (VULKAN_LOADER,), vulkan, slots)
     return mask, slots

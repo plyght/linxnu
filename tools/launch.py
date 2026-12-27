@@ -54,10 +54,9 @@ def metal_buffers(enabled, *, selected=False, partition=False, runner=None):
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", *files], env=env, check=True,
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         if selected:
-            commands = subprocess.check_output([programs[-1], "--list-commands"], stdin=subprocess.DEVNULL,
+            commands = subprocess.check_output([programs[-1], "--list-command-libraries"], stdin=subprocess.DEVNULL,
                                                env=env, timeout=20)
-            vulkan = {b"/usr/bin/vkcube", b"/usr/bin/vulkaninfo", b"/usr/bin/weston-simple-vulkan"}
-            if vulkan.intersection(commands.splitlines()):
+            if any(b"libvulkan.so.1" in line.split(b"\t")[1:] for line in commands.splitlines()):
                 subprocess.run([sys.executable, "-B", "gpu/moltenvk.py", "--offline"], check=True, env=env,
                                cwd=BUILD.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         for program in programs:

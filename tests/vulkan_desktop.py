@@ -12,6 +12,7 @@ from private_bus import session_bus
 from session import command_stream, session_owner, shared_root
 
 MIN_CUBE_FRAMES = 12
+MIN_GEAR_FRAMES = 5
 
 
 def command(channel, line, active=None):
@@ -100,12 +101,36 @@ def linked(session, frames, niri, running):
     session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
 
 
+def gears(session, frames, niri, running, name):
+    deadline = time.monotonic() + 60
+    samples = set()
+    for frame in captures(frames, niri, fresh=True, latest=True, check=running):
+        running()
+        require(time.monotonic() < deadline, f"Only {len(samples)} moving gear images from {name}")
+        region = b"".join(frame[4 * (WIDTH * y + 32):4 * (WIDTH * y + 456)] for y in range(144, 624, 3))
+        red = green = blue = 0
+        for b, g, r in zip(region[::16], region[1::16], region[2::16]):
+            red += r > 95 and g < 80 and b < 80
+            green += g > 95 and r < 80 and b < 80
+            blue += b > 95 and r < 80 and g < 80
+        if min(red, green, blue) < 350:
+            continue
+        samples.add(region)
+        if len(samples) >= MIN_GEAR_FRAMES:
+            window, = session.request("Windows")["Windows"]
+            require(window["app_id"] == name and window["is_focused"], f"Expected the active {name} window")
+            session.request({"Action": {"CloseWindow": {"id": window["id"]}}})
+            print(f"PASS {len(samples)} distinct frames with red, green and blue gears in {name}", flush=True)
+            return
+
+
 def run(path, *args):
     commands = [[*args[:-3], Path(name).resolve()] for name in args[-3:]]
     compositor, bash, daemon = commands
     if sys.platform == "darwin":
         os.environ["LINXNU_METAL_UPLOAD"] = "required"
-    require({"vkcube", "weston-simple-vulkan"} <= set(available(bash)), "Vulkan client missing from the application list")
+    require({"vkcube", "weston-simple-vulkan", "es2gears_wayland", "vkgears"} <= set(available(bash)),
+            "Missing a graphics client from the application list")
     before = digest(path)
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         try:
@@ -125,6 +150,12 @@ def run(path, *args):
                     result = command(channel, b"weston-simple-vulkan", lambda live: linked(session, frames, niri, live))
                     require(b"simple-vulkan exiting" in result, "Weston did not close the Vulkan window")
                     closed(session, frames, niri, background)
+                    egl = command(channel, b"es2gears_wayland", lambda live: gears(session, frames, niri, live, "es2gears"))
+                    require(b"EGL_VERSION" in egl, "Missing Mesa EGL context")
+                    closed(session, frames, niri, background)
+                    vk = command(channel, b"vkgears -info -size 480x480",
+                                 lambda live: gears(session, frames, niri, live, "vkgears"))
+                    closed(session, frames, niri, background)
                     channel.sendall(b'test "$USER:$PWD" = linxnu:/home/linxnu && exit 32; exit 33\n')
                     require(shell.wait(timeout=30) == 32 and niri.poll() is None, "Bash or Niri stopped after Vulkan")
         finally:
@@ -132,25 +163,33 @@ def run(path, *args):
             sys.stderr.buffer.write(log[:16384])
             if len(log) > 16384:
                 sys.stderr.buffer.write(log[max(16384, len(log) - 4096):])
-        device, other = re.findall(rb"Vulkan rendering on ([^\r\n]+)", log)
-        require(device == other and device in info and device in cube, "Vulkan device changed between clients")
-        cube_counts, triangle_counts = re.findall(rb"Wayland Vulkan (\d+) submitted, (\d+) released at ", log)
-        total = int(cube_counts[0]) + int(triangle_counts[0])
-        require(cube_counts[0] == cube_counts[1] and int(cube_counts[0]) >= MIN_CUBE_FRAMES and
-                triangle_counts[0] == triangle_counts[1] and
-                int(triangle_counts[0]) >= 6 and sum(map(int, re.findall(rb"Vulkan transferred (\d+) frames", log))) == total,
+        device, other, mesa = re.findall(rb"Vulkan rendering on ([^\r\n]+)", log)
+        require(device == other == mesa and device in info and device in cube and device in vk,
+                "Vulkan device changed between clients")
+        counts = re.findall(rb"Wayland Vulkan (\d+) submitted, (\d+) released at ", log)
+        minimum = (MIN_CUBE_FRAMES, 6, MIN_GEAR_FRAMES)
+        total = sum(int(sent) for sent, _ in counts)
+        require(len(counts) == len(minimum) and all(sent == done and int(sent) >= limit
+                                                   for (sent, done), limit in zip(counts, minimum)) and
+                sum(map(int, re.findall(rb"Vulkan transferred (\d+) frames", log))) == total,
                 "Vulkan submissions, transfers and releases did not match")
+        (sent, released), = re.findall(rb"Wayland EGL shared buffers (\d+) submitted, (\d+) released,", log)
+        require(sent == released and int(sent) >= MIN_GEAR_FRAMES, "Mesa EGL did not release all its buffers")
         if sys.platform == "darwin":
-            require(log.count(b"Linux Vulkan dispatch through @executable_path/libMoltenVK.dylib") == 3 and
+            require(log.count(b"Linux Vulkan dispatch through @executable_path/libMoltenVK.dylib") == 4 and
                     b"type: Cpu" not in cube, "Missing Metal Vulkan device")
+            require(re.findall(rb"App Metal shared memory (\d+) GPU transfers, (\d+) CPU copies,", log) == [(sent, b"0")],
+                    "OpenGL ES gears did not transfer every frame on the GPU")
+            combined = total + int(sent)
             imported = re.findall(rb"Niri Metal transfers (\d+) snapshots, (\d+) pools, (\d+) BGRA bytes", log)
-            require(len(imported) == 1 and int(imported[0][0]) == total and int(imported[0][1]) >= 4 and
-                    int(imported[0][2]) > 0, "Metal did not import every Vulkan frame")
-            print(f"PASS Niri imported all {total} Vulkan frames on Metal, {int(imported[0][2])} BGRA bytes")
+            require(len(imported) == 1 and int(imported[0][0]) == combined and int(imported[0][1]) >= 4 and
+                    int(imported[0][2]) > 0, "Metal did not import every Vulkan and EGL frame")
+            print(f"PASS Niri imported all {combined} Vulkan and EGL frames on Metal, {int(imported[0][2])} BGRA bytes")
         else:
             require(b"llvmpipe" in device, "Expected the Mesa lavapipe reference device")
         require(log.count(b" unmounted, ") == 1 and digest(path) == before, "The Vulkan test image changed")
-        print(f"PASS installed ARM64 vulkaninfo, vkcube, Weston Vulkan and Bash, {total} frames on {device.decode()}")
+        print(f"PASS installed ARM64 vulkaninfo, vkcube, Weston Vulkan, Mesa gears and Bash, "
+              f"{total} Vulkan frames on {device.decode()}, {int(sent)} EGL frames")
 
 
 if __name__ == "__main__":

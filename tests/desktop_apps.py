@@ -18,7 +18,8 @@ from volumes import digest
 def check_requests():
     check_extra_apps()
     vulkan = {"vkcube": b"exec /usr/bin/vkcube --wsi wayland",
-              "weston-simple-vulkan": b"exec /usr/bin/weston-simple-vulkan"}
+              "weston-simple-vulkan": b"exec /usr/bin/weston-simple-vulkan",
+              "vkgears": b"exec /usr/bin/vkgears -size 480x480"}
     binaries = {"/usr/bin/" + name for name in (*vulkan, "vulkaninfo")}
     require(menu_commands(supported(binaries)) == vulkan, "Missing Vulkan application or unexpected diagnostic")
     for name, command in vulkan.items():

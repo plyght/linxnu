@@ -589,20 +589,24 @@ editor can ask about unsaved edits.
 
 Add `--require vkcube` or `--require vulkaninfo` to setup to select those
 installed Arch Vulkan tools. Weston's `--require weston-simple-vulkan`
-adds **Vulkan triangle** to Apps. Setup requires the selected programs and their
+adds **Vulkan triangle** to Apps. With Arch `mesa-utils`, select
+`--require vkgears` for **Vulkan gears** or `--require es2gears_wayland`
+for **OpenGL ES gears**. Setup requires the selected programs and their
 Linux libraries on the mounted filesystem. The Mac build fetches [MoltenVK
-1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2) when
-any is selected. It verifies the archive, headers and library against
+1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2) for
+Vulkan clients. It verifies the archive, headers and library against
 pinned hashes and checks the library signature. A later Metal preflight
 rechecks the local files offline. Other selections need no Vulkan downloads.
 
 The two Vulkan tools load `libvulkan.so.1` and resolve
-`vkGetInstanceProcAddr`. Weston links the library directly. Setup checks
-its 70 Vulkan imports, including the functions used to create a device
-before the Wayland window has a Vulkan surface. The adapter sends calls
-to the native library. For both graphical clients it creates a headless swapchain and
+`vkGetInstanceProcAddr`. Weston and vkgears link the library directly.
+Setup checks their Wayland and Vulkan dependencies and restricts the
+Vulkan entry points they import. The adapter sends calls to the native
+library. For graphical clients it creates a headless swapchain and
 uses a Vulkan transfer command to write BGRA pixels into the Linux client's
-Wayland buffers. The client waits for a fence before presenting. The current
+Wayland buffers. The client waits for a fence before presenting.
+When vkgears calls `exit` with its device still open, a Linux exit handler
+waits for GPU work to finish and releases the transfer buffers. The current
 path supports one window and one graphics queue per process. It requires
 coherent host memory imports. It does not expose `/dev/dri`, run an
 installed GPU driver or establish compatibility with other Vulkan apps.

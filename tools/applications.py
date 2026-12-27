@@ -34,6 +34,8 @@ COMMANDS = {
     "weston-simple-egl": b"exec /usr/bin/weston-simple-egl",
     "vkcube": b"exec /usr/bin/vkcube --wsi wayland",
     "weston-simple-vulkan": b"exec /usr/bin/weston-simple-vulkan",
+    "es2gears_wayland": b"exec /usr/bin/es2gears_wayland",
+    "vkgears": b"exec /usr/bin/vkgears -size 480x480",
 }
 
 

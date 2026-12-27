@@ -11,6 +11,7 @@ from fetch import KEYRING, fetch
 from roots import BASE, BYTES, describe, make_image, materialize
 
 CURL = "core/curl-8.24.0-1-aarch64.pkg.tar.xz"
+XCB = "extra/libxcb-1.17.0-1-aarch64.pkg.tar.xz"
 
 VULKAN = {
     KEYRING: PACKAGES[KEYRING],
@@ -23,6 +24,31 @@ VULKAN = {
         *WESTON[2:],
         ("usr/bin/weston-simple-vulkan", "weston-simple-vulkan",
          "9ed5086484fa2c85e556e36d353318d9574e981863ae04043a036ec82eaaf06c"),
+    ),
+    "extra/mesa-utils-9.0.0-7-aarch64.pkg.tar.xz": (
+        "65d0fc2ec994ad130a252552ed33b676d3a1e95846e36010e65875b680c3660a",
+        "f1511fd114448802f67f07938629169df0c1a315f3e3841936cad19356682e7e",
+        ("usr/bin/es2gears_wayland", "es2gears_wayland",
+         "76f1e9bec5f214d098e3d310521bcd71812b97b608156b458824a24897b93c79"),
+        ("usr/bin/vkgears", "vkgears", "1c5ac15e07167094e6da32a08bfe62ea2708f317c1de1da40b0eaf1a9e0ef57f"),
+    ),
+    "extra/libdecor-0.2.5-1-aarch64.pkg.tar.xz": (
+        "af8fc60c81c611bc74935468fb99b6651f69a1cdf67a7f84eb09fee6fb664016",
+        "920eacb95309b7b3c7270af6adb707c0a1477d262a99d639633485fb8f9c1d96",
+        ("usr/lib/libdecor-0.so.0.200.5", "libdecor-0.so.0",
+         "45cb33d962df0552c79d7bc802019095ec9a77270aa8dcefb30b394077da23a5"),
+    ),
+    XCB: (
+        DESKTOP[XCB]["sha256"],
+        DESKTOP[XCB]["signature_sha256"],
+        ("usr/lib/libxcb-xkb.so.1.0.0", "libxcb-xkb.so.1",
+         "aabeecc2eb05464db2135fea96a7ff5120c19e481ce01343833ce52548b31fba"),
+    ),
+    "extra/libxkbcommon-x11-1.13.3-1-aarch64.pkg.tar.xz": (
+        "8efb2dca08c7dc1ddcd568f51bdcad47dc8c6e3408331ecd482174585cd297fc",
+        "9f346a461cb312ed05be4571cdf5f6bad51888f688a301f01ca58ec4c5e5a6fb",
+        ("usr/lib/libxkbcommon-x11.so.0.13.3", "libxkbcommon-x11.so.0",
+         "7e9de2a29c9c2abb7af72ab5af54598a4c3442467a6a2c3a575a044b95be1eec"),
     ),
     "extra/wmenu-0.2.0-1-aarch64.pkg.tar.xz": (
         "c0d2fddc959bb812320376782268181869fe272c312531669485e31ec870cb9d",

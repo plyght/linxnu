@@ -1123,6 +1123,11 @@ static EGLSurface create_pixmap(EGLDisplay dpy, EGLConfig config, void *pixmap, 
     return EGL_NO_SURFACE;
 }
 
+static EGLSurface legacy_pixmap(EGLDisplay dpy, EGLConfig config, EGLNativePixmapType pixmap, const EGLint *attrs) {
+    (void)pixmap;
+    return create_pixmap(dpy,config,NULL,attrs);
+}
+
 #ifdef __APPLE__
 static PFNGLBLITFRAMEBUFFERANGLEPROC native_blit;
 static PFNGLTEXSUBIMAGE3DOESPROC native_subimage;
@@ -1423,7 +1428,8 @@ void *lx_egl_resolve(const char *name) {
         {"eglGetDisplay",display},{"eglGetPlatformDisplayEXT",get_platform},
         {"eglChooseConfig",choose},{"eglGetConfigAttrib",attribute},
         {"eglCreateWindowSurface",create},{"eglCreatePlatformWindowSurfaceEXT",create_window},
-        {"eglCreatePlatformPixmapSurfaceEXT",create_pixmap},{"eglDestroySurface",destroy},
+        {"eglCreatePlatformPixmapSurfaceEXT",create_pixmap},{"eglCreatePixmapSurface",legacy_pixmap},
+        {"eglDestroySurface",destroy},
         {"eglMakeCurrent",bind_surface},{"eglGetCurrentSurface",current},
         {"eglQuerySurface",inspect},{"eglSwapBuffers",swap}
     };
@@ -1484,6 +1490,9 @@ int lx_egl_open(struct lx_library lib, void *platform, void *pbuffer) {
     const char *schedule = getenv("LINXNU_METAL_PIPELINE");
     const char *copy = getenv("LINXNU_METAL_SHM");
     pipeline = measure && schedule && !strcmp(schedule,"1") && (!copy || strcmp(copy,"cpu"));
+#ifdef LINXNU_CLIENT_EGL
+    if (!measure) pipeline = 1;
+#endif
 #elif defined(LINXNU_CLIENT_EGL)
     pipeline = required;
 #endif

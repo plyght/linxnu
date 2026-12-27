@@ -10,7 +10,8 @@ from pathlib import Path
 from catalog import ELFS
 from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, client_resources, generate,
                      program_record, python_files, python_sources, write_bundle)
-from egl_client import LINKED_VULKAN, VULKAN_CLIENTS, VULKAN_LOADER, WAYLAND_CLIENT, check_programs, needs_egl
+from egl_client import (LINKED_VULKAN, VULKAN_CLIENTS, VULKAN_LOADER, WAYLAND_CLIENT,
+                        check_programs, linked_vulkan, needs_egl)
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, mapped_size, require, resolve
 from fetch import checked
 from plan import annotations
@@ -275,9 +276,9 @@ class Files:
         def include(target, graph):
             require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
             vulkan_start = None
-            if graph[0].name in VULKAN_CLIENTS:
+            if graph[0].name in VULKAN_CLIENTS or linked_vulkan(graph[0]):
                 require(desktop and graph[0].name in required, "Vulkan requires explicit desktop selection")
-                if graph[0].name not in LINKED_VULKAN:
+                if graph[0].name not in LINKED_VULKAN and not linked_vulkan(graph[0]):
                     vulkan_start = len(graph)
                     self.vulkan_libraries(graph)
             size = sum(mapped_size(obj.elf) for obj in target.objects)
@@ -466,7 +467,7 @@ class Bundle:
         require(len(files.measured_modules(modules)) + len(files.scripts) +
                 len(client_resources(self.programs + [record], self.objects + pending)) <= MAX_IMAGES,
                 "too many extra source files")
-        vulkan = graph[0].name in VULKAN_CLIENTS
+        vulkan = graph[0].name in VULKAN_CLIENTS or linked_vulkan(graph[0])
         if self.desktop and (vulkan or needs_egl(graph)):
             check_programs(self.objects + pending, self.programs + [record])
             self.egl = True
