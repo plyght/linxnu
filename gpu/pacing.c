@@ -33,6 +33,31 @@ static unsigned long long lx_begin(unsigned long long count) {
     return count > HISTORY ? count-HISTORY : 0;
 }
 
+static struct lx_intervals lx_presentations(const unsigned long long *times, unsigned long long count, unsigned first) {
+    struct lx_intervals gaps = {0};
+    unsigned long long previous = 0;
+    for (unsigned long long i = lx_begin(count); i < count; ++i) {
+        if (i+1 < first) continue;
+        unsigned long long t = times[i%HISTORY];
+        if (t == ULLONG_MAX) t = 0;
+        if (previous && t > previous) gaps.samples[gaps.count++] = t-previous;
+        previous = t;
+    }
+    return gaps;
+}
+
+static void lx_summary_line(FILE *log, const char *name, struct lx_intervals *series) {
+    unsigned n = series->count;
+    unsigned long long *s = series->samples;
+    if (!n) {
+        fprintf(log,"%s unavailable. No usable timestamp pairs.\n",name);
+        return;
+    }
+    qsort(s,n,sizeof *s,compare_time);
+    fprintf(log,"%s, %u samples, median %.3f ms, 95th percentile %.3f ms.\n",
+            name,n,s[(n-1)/2]/1000.0,s[(95*n-1)/100]/1000.0);
+}
+
 static unsigned long long lx_visible(const struct lx_pacing *p, const unsigned long long *shown,
                                      unsigned long long count, unsigned long long tick) {
     unsigned long long id = 0, last = 0;

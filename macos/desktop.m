@@ -301,7 +301,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
     BOOL _clipboard;
     BOOL _verifyDrawable, _verifySidebar, _verifyCube, _verified, _entered;
-    BOOL _pacing, _eager, _matched, _cancelledTick;
+    BOOL _pacing, _eager, _matched, _cancelledTick, _timing;
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
     char _reportedScale;
@@ -339,6 +339,8 @@ static int present(void *context, const struct lx_frame *frame) {
     if (_verifyDrawable) { --argc; ++argv; }
     _clipboard = argc >= 3 && !strcmp(argv[2],"--clipboard");
     if (_clipboard) { --argc; ++argv; }
+    _timing = argc >= 3 && !strcmp(argv[2],"--timing");
+    if (_timing) { _pacing = YES; --argc; ++argv; }
     _argc = argc-1;
     _argv = argv+1;
     _notice = -1;
@@ -707,7 +709,7 @@ static int present(void *context, const struct lx_frame *frame) {
         @autoreleasepool {
             int status = desktop_linux_main(self->_argc,self->_argv);
             if (self->_pacing) dispatch_sync(dispatch_get_main_queue(),^{ self->_link.paused = YES; });
-            [self->_metrics finishCheckFrom:self->_resized];
+            [self->_metrics finishCheckFrom:self->_resized summaryHz:(self->_timing ? hz : 0)];
             dispatch_async(dispatch_get_main_queue(),^{
                 int result = status;
                 if (self->_verifyDrawable && !self->_verified) {

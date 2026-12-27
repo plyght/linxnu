@@ -65,6 +65,25 @@ static void missing(void) {
     assert(!r.linux_frames.count && !r.latency.count);
 }
 
+static void summary(void) {
+    const unsigned long long stamps[] = {10,8343,16677,ULLONG_MAX,40000,0,52000,52000,51999,61999};
+    struct lx_intervals gaps = lx_presentations(stamps,10,0);
+    assert(gaps.count == 3 && gaps.samples[0] == 8333 && gaps.samples[1] == 8334 && gaps.samples[2] == 10000);
+    FILE *out = tmpfile();
+    assert(out);
+    lx_summary_line(out,"Metal presentation interval",&gaps);
+    gaps = lx_presentations(stamps,10,10);
+    assert(!gaps.count);
+    lx_summary_line(out,"Metal presentation interval",&gaps);
+    rewind(out);
+    char result[512] = {0};
+    assert(fread(result,1,sizeof result-1,out) && feof(out));
+    assert(!strcmp(result,
+        "Metal presentation interval, 3 samples, median 8.334 ms, 95th percentile 10.000 ms.\n"
+        "Metal presentation interval unavailable. No usable timestamp pairs.\n"));
+    assert(!fclose(out));
+}
+
 static void wrap(void) {
     struct lx_pacing p = {0};
     unsigned long long shown[HISTORY];
@@ -87,6 +106,8 @@ static void wrap(void) {
     assert(r.callbacks.count == HISTORY-1);
     assert(r.encoding.count == HISTORY && r.completion.count == HISTORY && r.gpu.count == HISTORY);
     assert(r.gpu.samples[0] == count-HISTORY+1 && r.gpu.samples[HISTORY-1] == count);
+    struct lx_intervals intervals = lx_presentations(shown,count,0);
+    assert(intervals.count == HISTORY-1 && intervals.samples[0] == 2 && intervals.samples[HISTORY-2] == 2);
     for (unsigned i = 0; i < HISTORY-1; ++i) {
         assert(r.callbacks.samples[i] == 2);
         assert(r.display.samples[i] == 1 && r.latency.samples[i] == 1 && r.linux_frames.samples[i] == 2);
@@ -156,6 +177,7 @@ int main(void) {
     assert(!lx_microseconds(NAN) && !lx_microseconds(INFINITY) && !lx_microseconds(-1));
     assert(!lx_microseconds(1e20) && lx_microseconds(1.0/120) == 8333);
     cadence();
+    summary();
     missing();
     wrap();
     delivery();

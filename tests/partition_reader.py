@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import io
 import os
 import shutil
 import signal
@@ -231,6 +232,10 @@ def offline():
             "Automatic selection skipped the account requirement")
     for options in (("--inspect",), ("--setup", "--user", "linxnu"), ("--desktop",), ("--check-desktop",),
                     ("--prepare-commands", "24"), ("--aurora-libs",)):
+        result = subprocess.run([*command[:-1], *options, "--timing"], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        require(result.returncode == 2 and b"--timing requires --pond" in result.stderr,
+                "Frame measurements accepted outside a Pond launch")
         result = subprocess.run([*command[:-1], *options, "--network"], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
         require(result.returncode == 2 and b"--network requires --pond" in result.stderr,
@@ -438,9 +443,17 @@ def window(fd, selection, kind, folder):
                 require(identity == (1100, 1101), "Wrong account on the selected volume")
             refused(FIXTURE, fd, selection, b"claim")
             verify(root, user=user)
-            with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True,
-                                     show_apps=True, verified=matches, identity=identity) as state:
+            with contextlib.redirect_stdout(io.StringIO()) as summary, mounted_workstation(
+                    root, work, fullscreen, errors, verify_drawable=True, timing=fullscreen,
+                    show_apps=True, verified=matches, identity=identity) as state:
                 check_window(state, errors, fullscreen, home=bool(user))
+            if fullscreen:
+                timing = summary.getvalue()
+                require(timing.startswith("AppKit initially requested ") and len(timing.splitlines()) == 7
+                        and "Metal presentation interval" in timing, "No timing report from partition launcher")
+                print(timing, end="")
+            else:
+                require(not summary.getvalue(), "Unexpected timing report")
         log = os.pread(errors.fileno(), 1 << 20, 0)
         require(not os.listdir(work) and log.count(RELEASED) == 1 and log.count(b" unmounted, ") == 1,
                 "Missing desktop shutdown or media release")

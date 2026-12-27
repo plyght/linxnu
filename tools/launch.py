@@ -200,9 +200,25 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 
 @contextlib.contextmanager
+def timing_output(active):
+    if not active:
+        yield subprocess.DEVNULL
+        return
+    with tempfile.TemporaryFile() as report:
+        yield report
+        data = os.pread(report.fileno(), 1025, 0)
+        if (len(data) <= 1024 and data.startswith(b"AppKit initially requested ") and data.endswith(b"\n")
+                and data.count(b"\n") == 7 and all(c == 10 or 32 <= c < 127 for c in data)):
+            print(data.decode("ascii"), end="")
+        else:
+            print("Frame timing unavailable.")
+
+
+@contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
-                        verified=None, writable=False, clipboard=False, extra=(), network=False, discover=False):
+                        verified=None, writable=False, clipboard=False, extra=(), network=False, discover=False,
+                        timing=False):
     keywords = None
     if discover and show_apps:
         names, extra, keywords = installed_apps(root.shell, linked_files([BUILD / runner]), verified, extra=extra)
@@ -218,10 +234,12 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
             raise FileNotFoundError("Build the clipboard helper with make build/pasteboard first.")
         command.append("--clipboard")
+    if timing:
+        command.append("--timing")
     parent, window = socket.socketpair()
-    with parent, window, session_bus(
+    with parent, window, timing_output(timing) as output, session_bus(
             [BUILD / "dbus-daemon"], cwd, errors, identity=identity, network=network) as bus, desktop(
-                command, cwd, None, subprocess.DEVNULL, errors, notify=window, root=root) as (session, niri):
+                command, cwd, None, output, errors, notify=window, root=root) as (session, niri):
         window.close()
         parent.settimeout(10)
         output_scale(session, parent.recv(1))

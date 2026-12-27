@@ -103,21 +103,18 @@ int lx_metal_capture(uint32_t token, uint32_t width, uint32_t height) {
 
 #include "pacing.c"
 
-static void presentation(const unsigned long long *times, unsigned long long submitted, unsigned first) {
-    unsigned long long gaps[HISTORY], previous = 0;
-    unsigned count = 0;
-    for (unsigned long long i = lx_begin(submitted); i < submitted; ++i) {
-        unsigned long long t = times[i%HISTORY];
-        if (first) {
+static void presentation(const unsigned long long *times, unsigned long long submitted, unsigned first,
+                         struct lx_intervals *intervals) {
+    if (first) {
+        for (unsigned long long i = lx_begin(submitted); i < submitted; ++i) {
+            unsigned long long t = times[i%HISTORY];
             if (t == ULLONG_MAX || !t)
                 fprintf(stderr,"Metal drawable %llu %s\n",i+1,t ? "unreported" : "dropped");
             else fprintf(stderr,"Metal drawable %llu presented %llu us\n",i+1,t);
-            if (i+1 < first) continue;
         }
-        if (t == ULLONG_MAX) t = 0;
-        if (previous && t > previous) gaps[count++] = t-previous;
-        previous = t;
     }
+    unsigned count = intervals->count;
+    unsigned long long *gaps = intervals->samples;
     if (!count) {
         fputs("SKIP Metal presentation timing, no consecutive increasing drawable timestamps\n",stderr);
         return;
@@ -193,15 +190,29 @@ static void presentation(const unsigned long long *times, unsigned long long sub
     }];
 }
 - (void)finish {
-    [self finishCheckFrom:0];
+    [self finishCheckFrom:0 summaryHz:0];
 }
-- (void)finishCheckFrom:(unsigned)first {
+- (void)finishCheckFrom:(unsigned)first summaryHz:(int)hz {
     dispatch_group_wait(_pending,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     @synchronized (self) {
         fprintf(stderr,"Metal submitted %llu, shown %llu, dropped %llu, unreported %llu, idle ticks %llu, no drawable %llu\n",
                 _submitted,_shown,_dropped,_submitted-_shown-_dropped,_idle,_timeouts);
-        presentation(_times,_submitted,first);
+        struct lx_intervals gaps = lx_presentations(_times,_submitted,first);
+        presentation(_times,_submitted,first,&gaps);
         if (_pacing.ticks) lx_pacing_print(stderr,&_pacing,_times,_submitted);
+        if (hz) {
+            struct lx_pacing_report report;
+            lx_pacing_measure(&_pacing,_times,_submitted,&report);
+            printf("AppKit initially requested %d Hz.\n",hz);
+            printf("Metal submitted %llu frames, %llu shown, %llu dropped, %llu unreported.\n",
+                   _submitted,_shown,_dropped,_submitted-_shown-_dropped);
+            printf("Recent timing includes idle gaps and covers up to %d frames.\n",HISTORY);
+            lx_summary_line(stdout,"Display link interval",&report.display);
+            lx_summary_line(stdout,"Linux frame interval",&report.linux_frames);
+            lx_summary_line(stdout,"Metal presentation interval",&gaps);
+            lx_summary_line(stdout,"Linux frame to presentation",&report.latency);
+            fflush(stdout);
+        }
     }
 }
 @end

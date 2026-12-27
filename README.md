@@ -14,6 +14,8 @@ Add `--clipboard` at launch to move plain text between clipboards. In the focuse
 
 Pond starts with networking off. Adding `--network` to `--pond` lets Linux programs connect to TCP services reachable from the Mac, including local services. This also applies in a read-only session. The [desktop test](tests/wayland_menu.py) runs installed Bash and curl against a private HTTPS server with certificate verification.
 
+Add `--timing` to `--pond` for a local frame report on close. It separates the initial refresh request, display callbacks, Linux frames and Metal presentation timestamps. The last 512 frames can include idle gaps. A 120 Hz request alone cannot establish sustained 120 fps. Timing keeps display callbacks active while idle, which can use more power.
+
 Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](docs/storage-preflight.md) from the mounted home. The wallpaper stays in memory while the session runs. Click the sidebar’s window count to switch windows across workspaces or show only the current workspace.
 
 To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.

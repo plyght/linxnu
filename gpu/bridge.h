@@ -17,6 +17,6 @@ int lx_metal_wait(id<MTLCommandBuffer>,uint32_t);
 - (void)displayLink:(double)time;
 - (void)idle;
 - (void)timeout;
-- (void)finishCheckFrom:(unsigned)first;
+- (void)finishCheckFrom:(unsigned)first summaryHz:(int)hz;
 - (void)finish;
 @end

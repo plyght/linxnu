@@ -59,11 +59,11 @@ def pacing_report(log, submitted, shown, idle, timeouts, bypassed):
             require(values == sorted(values), "Pacing percentiles out of order")
 
 
-def metal_report(log, eager, timing):
+def metal_report(log, eager, timing, summary=None):
     def fields(pattern):
         rows = re.findall(pattern, log, re.MULTILINE)
         require(len(rows) == 1, f"Expected a single Metal report matching {pattern!r}")
-        return tuple(map(int, rows[0]))
+        return tuple(map(int, rows[0])) if isinstance(rows[0], tuple) else (int(rows[0]),)
 
     completed, w, h, rw, rh, resized = fields(
         rb"^PASS AppKit completed (\d+) Metal commands at (\d+)x(\d+) and (\d+)x(\d+), resized at command (\d+)$")
@@ -87,6 +87,16 @@ def metal_report(log, eager, timing):
     else:
         require(b"Pacing display links" not in log, "Unexpected display link sampling")
     gaps = sorted(b-a for a, b in zip(stamps[resized-1:], stamps[resized:]) if 0 < a < b)
+    if summary is not None:
+        hz, = fields(rb"^Window starts at \d+x\d+, display link requests (\d+) Hz$")
+        count = len(gaps)
+        actual = (f"Metal presentation interval, {count} samples, median {gaps[(count-1)//2]/1000:.3f} ms, "
+                  f"95th percentile {gaps[(95*count-1)//100]/1000:.3f} ms." if gaps else
+                  "Metal presentation interval unavailable. No usable timestamp pairs.")
+        lines = summary.decode("ascii").splitlines()
+        require(len(lines) == 7 and lines[0] == f"AppKit initially requested {hz} Hz." and
+                lines[1] == f"Metal submitted {submitted} frames, {shown} shown, {dropped} dropped, {pending} unreported."
+                and lines[5] == actual, "User timing summary disagrees with drawable timestamps")
     skipped = b"SKIP Metal presentation timing" in log
     if not gaps:
         require(skipped and b"Metal presentation intervals" not in log, "Unverified Metal presentation timings")
@@ -99,7 +109,10 @@ def metal_report(log, eager, timing):
 
 def appkit(executable, eager, timing):
     command = [executable, "--window-check", "--ram-file", "config.kdl", "--", "--config", "config.kdl"]
-    env = dict(os.environ, LINXNU_PACING=str(int(timing)))
+    summary = timing and eager
+    if summary:
+        command.insert(2, "--timing")
+    env = dict(os.environ, LINXNU_PACING=str(int(timing and not summary)))
     if eager is None:
         env.pop("LINXNU_EAGER_PRESENT", None)
     else:
@@ -107,9 +120,10 @@ def appkit(executable, eager, timing):
     with tempfile.TemporaryDirectory() as work:
         result = subprocess.run(command, cwd=work, input=CLIENT_CONFIG, capture_output=True, timeout=70, env=env)
     sys.stderr.buffer.write(result.stderr[:16384])
-    require(result.returncode == 0 and not result.stdout, f"AppKit window failed with status {result.returncode}")
+    require(result.returncode == 0 and (summary or not result.stdout),
+            f"AppKit window failed with status {result.returncode}")
     require(b"ANGLE Metal Renderer" in result.stderr, "Missing ANGLE Metal renderer")
-    metal_report(result.stderr, eager is not False, timing)
+    metal_report(result.stderr, eager is not False, timing, result.stdout if summary else None)
     mode = "default" if eager is None else str(eager)
     print(f"PASS AppKit rendered two sizes without exporting frames, eager={mode}, timing={timing}", flush=True)
 

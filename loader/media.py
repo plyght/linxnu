@@ -482,7 +482,8 @@ def run_desktop(root, args, cwd, report):
                              egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write, clipboard=args.clipboard,
                              runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user),
-                             extra=args.extra, network=args.network, discover=args.installed_apps) as state:
+                             extra=args.extra, network=args.network, discover=args.installed_apps,
+                             timing=args.timing) as state:
         run_window(state)
 
 
@@ -622,6 +623,8 @@ def main():
     access.add_argument("--read-write", action="store_true",
                         help="Mount the partition read/write for this desktop. Requests macOS access if needed.")
     parser.add_argument("--window", action="store_true")
+    parser.add_argument("--timing", action="store_true",
+                        help="With --pond, measure frame timing locally and print the results on close")
     parser.add_argument("--clipboard", action="store_true", help="Transfer plain text with Command+Shift+V or C")
     parser.add_argument("--network", action="store_true",
                         help="With --pond, allow Linux commands and apps to make outgoing TCP connections "
@@ -648,6 +651,8 @@ def main():
     args = parser.parse_args()
     if args.network and not args.pond:
         parser.error("--network requires --pond")
+    if args.timing and not args.pond:
+        parser.error("--timing requires --pond")
     if args.installed_apps and not args.pond and args.setup is None:
         parser.error("--installed-apps requires --pond or --setup")
     args.extra = tuple((name, terminal) for terminal, names in ((False, args.app), (True, args.terminal_app))
