@@ -10,12 +10,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from catalog import PACKAGES
-from compose import include_elf, root_files
+from compose import TRACKER_PARSER, include_elf, root_files
 from elf import Elf, require
 from fetch import CACHE, KEYRING, LIMIT, checked, download, members, verify
 from roots import BASE, BYTES, describe, make_image, materialize
 
-INDEX = "1066f4105487ee0aaceae2d4145bf9614ea97370fd8a04095a6a7713c6695d06"
+INDEX = "ad253d465bd0665290004ba9949ffbed5702d00f7adfde3beeacb1e89b3d1bcf"
 IMAGE = Path("build/desktop-roots/gtk.img")
 SIZE = 4 * BYTES
 HOME = Path("home/linxnu")
@@ -27,8 +27,8 @@ APPS = Path("usr/share/applications")
 ICONS = Path("usr/share/icons/hicolor")
 ASSOCIATIONS = b"inode/directory=pcmanfm.desktop;\ntext/plain=l3afpad.desktop;\n"
 CACHES = {
-    SCHEMAS / "gschemas.compiled": (".gschemas", 44493,
-                                    "16aca293fd5a46ed48f81967b54564579944fc4c7cb9901c0948ca7392450c35"),
+    SCHEMAS / "gschemas.compiled": (".gschemas", 56013,
+                                    "7850540d224ed8bd45683d953dd0d017d01f38600a3b9f45b27c63e57b60aaea"),
     MIME / "mime.cache": (".mime", 192688,
                           "fe560a0e224705e02ea582565ebe542f6fc55cd65c7606beaec338c1c6d11d57"),
 }
@@ -74,7 +74,11 @@ def verified_files(files, directories):
                 data = checked(extracted[source], expected, source)
                 require(not path.is_absolute() and ".." not in path.parts and path not in files,
                         "unsafe or duplicate GTK path")
-                if path.parent in (Path("usr/bin"), Path("usr/lib")):
+                if path == TRACKER_PARSER:
+                    parser = Elf(name, data)
+                    require(not parser.soname and not parser.interp and not parser.runpath, "incorrect GTK parser")
+                    include_elf(files, path, data)
+                elif path.parent in (Path("usr/bin"), Path("usr/lib")):
                     elf = Elf(name, data)
                     require(path.parent == Path("usr/bin") or elf.soname == name, "incorrect GTK library name")
                     include_elf(files, path, data)
@@ -108,16 +112,7 @@ def icon_theme(files):
                          ("mimetypes/unknown", "unknown")):
         data_file(files, ICONS / "48x48" / (name + ".png"),
                   files[Path("usr/share/libfm/images", source + ".png")][1])
-    installed = {str(p.parent.relative_to(ICONS)) for p in files if p.is_relative_to(ICONS)}
-    embedded = {"16x16/actions", "16x16/status", "24x24/status", "32x32/status", "48x48/status"}
-    directories = sorted(installed | embedded)
-    theme = "[Icon Theme]\nName=Hicolor\nDirectories=" + ",".join(directories) + "\n"
-    for directory in directories:
-        dimension, group = directory.split("/")
-        context = {"apps": "Applications", "places": "Places", "mimetypes": "MimeTypes",
-                   "actions": "Actions", "status": "Status"}[group]
-        theme += f"\n[{directory}]\nSize={int(dimension.split('x')[0])}\nContext={context}\nType=Fixed\n"
-    data_file(files, ICONS / "index.theme", theme.encode("ascii"))
+    require(ICONS / "index.theme" in files, "missing hicolor icon theme")
 
 
 def linux_files(source, create, directories, offline):
@@ -137,9 +132,10 @@ def ownership(image):
     commands = []
     paths = {path: ("directory", 0o755, 0, 0) for path in (
         Path("home"), Path("usr"), Path("usr/bin"), Path("usr/lib"), Path("usr/share"), APPS)}
-    for name in ("l3afpad", "pcmanfm", "aplay"):
+    for name in ("l3afpad", "pcmanfm", "aplay", "nautilus", "gnome-text-editor"):
         paths[Path("usr/bin", name)] = ("regular", 0o755, 0, 0)
-    for name in ("l3afpad.desktop", "pcmanfm.desktop", "mimeinfo.cache"):
+    for name in ("l3afpad.desktop", "pcmanfm.desktop", "org.gnome.Nautilus.desktop",
+                 "org.gnome.TextEditor.desktop", "mimeinfo.cache"):
         paths[APPS / name] = ("regular", 0o644, 0, 0)
     paths[HOME] = ("directory", 0o700, 1100, 1101)
     for path in (NOTE, SILENCE):
@@ -183,7 +179,7 @@ def main():
     if args.create:
         create_recipe(files)
     materialize(IMAGE, files, image_size=SIZE)
-    print("Verified signed L3afpad, PCManFM and aplay with GTK schemas, icons, MIME associations and a home document")
+    print("Verified signed L3afpad, PCManFM, aplay, Nautilus and GNOME Text Editor with schemas and icons")
 
 
 if __name__ == "__main__":

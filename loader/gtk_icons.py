@@ -6,6 +6,7 @@ GTK = "libgtk-3.so.0"
 PIXBUF = "libgdk_pixbuf-2.0.so.0"
 ICONS = "459a3137b825a975e37e2ef13a20ac4ddfbc3d3769459b5ef5c97eeee4d073d3"
 FUNCTIONS = {
+    GTK: ("gtk_icon_theme_new", "gtk_icon_theme_set_search_path"),
     PIXBUF: ("gdk_pixbuf_new", "gdk_pixbuf_get_pixels_with_length", "gdk_pixbuf_get_rowstride"),
     "libgio-2.0.so.0": ("g_resources_lookup_data",),
     "libglib-2.0.so.0": ("g_bytes_unref", "g_bytes_get_data"),
@@ -27,18 +28,23 @@ def prepare(objects, programs):
     if hashlib.sha256(gtk.read(section)).hexdigest() != ICONS:
         return False
     pixbuf = images[PIXBUF]
-    sites = [addr for name, defined, addr in symbols(pixbuf) if defined and name == "gdk_pixbuf_new_from_resource"]
-    if len(sites) != 1:
-        return False
-    pc = sites[0]
-    if not 0 < pc < pixbuf.rx[5] - 4 or pc in pixbuf.refs or pixbuf.at("I", pc)[0] != 0xa9bd7bfd:
-        return False
+    entries = ((pixbuf, "gdk_pixbuf_new_from_resource", 0xa9bd7bfd, "_lx_gtk_icon", "_lx_gtk_original"),
+               (gtk, "gtk_icon_theme_load_icon_for_scale", 0xa9bc7bfd, "_lx_gtk_theme", "_lx_gtk_theme_original"))
+    sites = []
+    for image, function, op, target, original in entries:
+        addresses = [addr for name, defined, addr in symbols(image) if defined and name == function]
+        if len(addresses) != 1:
+            return False
+        pc, = addresses
+        if not 0 < pc < image.rx[5] - 4 or pc in image.refs or image.at("I", pc)[0] != op:
+            return False
+        sites.append((image, pc, op, target, original))
     for library, names in FUNCTIONS.items():
         export(images[library], {name: name for name in names})
     for name, address in (("begin", section[3]), ("end", section[3] + section[5])):
         label = "_lx_gtk_icons_" + name
         gtk.labels.setdefault(address, []).extend([".globl " + label, label + ":"])
-    target = "_lx_gtk_icon"
-    pixbuf.adapt_site(pc, [pixbuf.page(16, target), "add x16,x16," + pixbuf.low(target), "br x16",
-                           ".globl _lx_gtk_original", "_lx_gtk_original:", ".long 0xa9bd7bfd"])
+    for image, pc, op, target, original in sites:
+        image.adapt_site(pc, [image.page(16, target), "add x16,x16," + image.low(target), "br x16",
+                              ".globl " + original, original + ":", f".long {op:#x}"])
     return True

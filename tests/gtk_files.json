@@ -1,4 +1,63 @@
 {
+  "core/acl-2.4.0-1-aarch64.pkg.tar.xz": [
+    "8d400d781a3fd765f0f7c98183492850f830da3d3efb05518b5927b446387350",
+    "f32a36149697857cc1ee8d9db2119c701246f94db3cef61cd73864b84c5473d9",
+    [
+      "usr/lib/libacl.so.1.2.2400",
+      "libacl.so.1",
+      "976ae00af71340cf57b1502f45a657897dd5f8951b7ed1a18ecbf9739f751866"
+    ]
+  ],
+  "core/gnutls-3.8.14-1-aarch64.pkg.tar.xz": [
+    "c72b599b7179b52ca8e5c327593510afc9dc7dc744e02f14b45b557a21e1aaac",
+    "1c30eadd30431ae28e7cae370797de8fdd6faa5a70d4c0dd5fc8ec4f461db131",
+    [
+      "usr/lib/libgnutls.so.30.43.0",
+      "libgnutls.so.30",
+      "7b21c9d866e383357450cc7006f5872b4e0554da1bc6da2751269bdac058e8b0"
+    ]
+  ],
+  "core/leancrypto-1.9.1-1-aarch64.pkg.tar.xz": [
+    "dff917183d2a2149c6a698ca3bbf6f645accdcf632b404159ff85d4e4a711fbb",
+    "74b67f085cc6047ac3cda0aff42fe98d533f5bff12ed40880755c1de3360bc34",
+    [
+      "usr/lib/libleancrypto.so.1.9.1",
+      "libleancrypto.so.1.9",
+      "a5688fbcf9437a67c17c8019450cefa893a61ecf563555a783faf3b485a90973"
+    ]
+  ],
+  "core/libarchive-3.8.12-2-aarch64.pkg.tar.xz": [
+    "6d085305a2715f9e8d1a761bc3bf4b54e51e47d7419dead6b17120d1b836ba04",
+    "002d70cff5703acbafa8ed617c3721bc2782fa1bea34985948580b99949af9e0",
+    [
+      "usr/lib/libarchive.so.13.8.12",
+      "libarchive.so.13",
+      "2021513c18480ee8a3f6be87c08076d6ef55102a8ff4f82989bc2982278997a9"
+    ]
+  ],
+  "core/libelf-0.197-1-aarch64.pkg.tar.xz": [
+    "d089e8549ef4039f4938c61a928162de56a6930eb6538e342091b9e5912a3f1c",
+    "dfeafbdde2491a2d3356d5981c92381c6569a0f5d79d5d7d5d4f034341a50307",
+    [
+      "usr/lib/libdw-0.197.so",
+      "libdw.so.1",
+      "8f2c63061a10016e05670c4239f31622eb80e39d251bb07bde45d1cdce7eb1ac"
+    ],
+    [
+      "usr/lib/libelf-0.197.so",
+      "libelf.so.1",
+      "372df579fe312b07d124df585d636bcd872563345471a60ec3066f2fba8548ea"
+    ]
+  ],
+  "core/libp11-kit-0.26.6-1-aarch64.pkg.tar.xz": [
+    "f6ec06e91d1eb4d0bcaa7c54f2672f5e3ba8dd4871bb511d6372c934644ec40b",
+    "1cf28510c5e6c01a4f2c36626d4697d0ede4d60ed820631eb4fc299051f19f4a",
+    [
+      "usr/lib/libp11-kit.so.0.4.12",
+      "libp11-kit.so.0",
+      "7911292ccdc2b8adce8ffb4a0ae27df2b801bb2f343da304567d54fb88bc6cb3"
+    ]
+  ],
   "core/libseccomp-2.6.2-1-aarch64.pkg.tar.xz": [
     "ae88745c407a05601aa8b2e255c42eb375822db020b9746be7fb5748e3a827d3",
     "d4afa7d308f07a77a5e7905c753141a6d0141be0ce407992baeacb854af523c8",
@@ -6,6 +65,15 @@
       "usr/lib/libseccomp.so.2.6.2",
       "libseccomp.so.2",
       "2d87de416dcf6e78a1b020452fee74f5fe9a716ad4699036dbad7f8d470659c2"
+    ]
+  ],
+  "core/libtasn1-4.21.0-1-aarch64.pkg.tar.xz": [
+    "96ef7088790462586eec0b5ba2aacdcbd1fc71bfd2a6dbe8bd7c20b03ed298a8",
+    "ab5e8cc870b8ba2ab5c8a904880487b7de0b6f80eff32dc37a502192074f2765",
+    [
+      "usr/lib/libtasn1.so.6.6.5",
+      "libtasn1.so.6",
+      "81ec234fdbd574a920058bad9f916ce938923ed4e02a2a4e07fc72703110bb68"
     ]
   ],
   "core/libxml2-2.15.4-1-aarch64.pkg.tar.xz": [
@@ -17,6 +85,38 @@
       "4b35c8763ef09eb47d84eebe1eb1096388851ab75b1c5ad79f1ddf8e49a4aa47"
     ]
   ],
+  "core/lz4-1:1.11.1-1-aarch64.pkg.tar.xz": [
+    "575406fb4286fa688e5eee31d7b3f045e6f4858dab068537a1d646f97d66ca84",
+    "bd0d6082d194e25e73abd9a8cb814668ead7b4472abe525e95e14eae350b7ea3",
+    [
+      "usr/lib/liblz4.so.1.11.1",
+      "liblz4.so.1",
+      "0c897a25f9956b3270a8407db83eb13ad05ee9e164cb29f03a885f38f06b4212"
+    ]
+  ],
+  "core/lzo-2.10-5-aarch64.pkg.tar.xz": [
+    "7831512f18a7764b64f04c2c3483405c7576aefaf543b3fcfd462721afcf3c7d",
+    "6e2099240a1cf828c09d7284a0717bbfa15ba539720e3217e3e2f5bcdd064534",
+    [
+      "usr/lib/liblzo2.so.2.0.0",
+      "liblzo2.so.2",
+      "e03e25238acb17faf6f9a42dd997dcef86f7bf0a60d1f4396c11c24dbdfe73d4"
+    ]
+  ],
+  "core/nettle-4.0-1-aarch64.pkg.tar.xz": [
+    "0912dee3f6f20361e607e7101f39345af7ca9fe7bc51a4ba34620468f8949300",
+    "7997c704dd94c86f17e09159b944eb28d622248a8b270a0d530f5d314333930a",
+    [
+      "usr/lib/libhogweed.so.7.0",
+      "libhogweed.so.7",
+      "1bea819f95ef79f5e08c3ca928848585499cc95bf1ab5d5aff50928e64bd6840"
+    ],
+    [
+      "usr/lib/libnettle.so.9.0",
+      "libnettle.so.9",
+      "1f106fa9c0d264fcbb7384f8a0e045b7e6e88534c3c77f9c3d721f79a5dcb4ab"
+    ]
+  ],
   "core/sqlite-3.55.0-1-aarch64.pkg.tar.xz": [
     "d2adedb13434a26cc8f7b165e798df2cfd9fdf14e39afa56ec6dcf8fe4fd3d45",
     "66e05ffddf13039b0d407ae970f1d9a28d84e9cd7eaeb07e8b870a10da0ff154",
@@ -24,6 +124,145 @@
       "usr/lib/libsqlite3.so.3.55.0",
       "libsqlite3.so.0",
       "de5e459b7bbffb2f55ec1d95af13fdce766ba4e6e4d812e4690a568ebc2b5ea8"
+    ]
+  ],
+  "extra/adwaita-icon-theme-51.0-1-any.pkg.tar.xz": [
+    "095a796743bfd6b3cbd1a1f6744d73383999739f55b8f5e4532fc8e4a6b78f89",
+    "e01e44fddadc1ce0ad365d8b5f0203d0ab9b8e1a93b07b84afdf59a6bc4e4960",
+    [
+      "usr/share/icons/Adwaita/16x16/mimetypes/application-x-generic.png",
+      "application-x-generic.png",
+      "c1940729aa16ad281a6e469cafd19f27d14152c0709fcb75229218edbf0230a4"
+    ],
+    [
+      "usr/share/icons/Adwaita/16x16/mimetypes/text-x-generic.png",
+      "text-x-generic.png",
+      "5b64e32a533a0d9850d4bfb342ce0ae0ea7b41646e4497ace210bd3445ac4899"
+    ],
+    [
+      "usr/share/icons/Adwaita/16x16/places/folder.png",
+      "folder.png",
+      "d81c25021046eb5d60d099fa86f5933e4f22c63c1e58e5ba11febe9e3c74547f"
+    ],
+    [
+      "usr/share/icons/Adwaita/16x16/places/user-home.png",
+      "user-home.png",
+      "7e03d3756cd7606048e88106f6e5a46bea5c99a2e5b89396ffed61dbded77bf6"
+    ],
+    [
+      "usr/share/icons/Adwaita/index.theme",
+      "index.theme",
+      "1c4d7942f8c7b38a674fbef3860da3e08352b06d6d996b307de3964433a05d36"
+    ],
+    [
+      "usr/share/icons/Adwaita/scalable/mimetypes/application-x-generic.svg",
+      "application-x-generic.svg",
+      "3911d04c33cb9518cab90a7055f47aac6a30f2be671061b604a7afbc7633674f"
+    ],
+    [
+      "usr/share/icons/Adwaita/scalable/mimetypes/text-x-generic.svg",
+      "text-x-generic.svg",
+      "64108a1a334565899320868710d84fa51548091ab19b25770e50cf12e3654ac9"
+    ],
+    [
+      "usr/share/icons/Adwaita/scalable/places/folder.svg",
+      "folder.svg",
+      "462e9669fb54319438dc0bc8be53d09c47f9888a80f1fcb1e99d1ec1b9e8b1cb"
+    ],
+    [
+      "usr/share/icons/Adwaita/scalable/places/user-home.svg",
+      "user-home.svg",
+      "087ff08577b21d5f9a30835a0f326ecfdbb113e1554e75359d7931e39e22d0f1"
+    ],
+    [
+      "usr/share/icons/Adwaita/scalable/status/image-missing.svg",
+      "image-missing.svg",
+      "e66de83d084c5fc73430fe17950c6dad44ecb0ec59d30313ae1d57c9ea6d12c3"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/document-edit-symbolic.svg",
+      "document-edit-symbolic.svg",
+      "2f4ca9dcaaeb89c7606777976f69b622cbb87d0531b31d2842071edcc546f92a"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/document-new-symbolic.svg",
+      "document-new-symbolic.svg",
+      "fb0360649806b52a2f3f09581fd99e8455477fd7196a976ffffa689afcadc562"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/edit-clear-rtl-symbolic.svg",
+      "edit-clear-rtl-symbolic.svg",
+      "be8b2b41f1385b0d39c37e767a09bc8c8774a30fe6a377be22a791d2d506aec2"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/edit-find-replace-symbolic.svg",
+      "edit-find-replace-symbolic.svg",
+      "d9c94fca6b3f862c63b6c2e3778c1d399291c44964906f2dcb76a4ce939586fc"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/edit-undo-symbolic.svg",
+      "edit-undo-symbolic.svg",
+      "2dff50d718e7a31d52f4a28adc9d5ae454c709bcd404ce0bad96fdc0ac3656b7"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/process-stop-symbolic.svg",
+      "process-stop-symbolic.svg",
+      "9b0926889bfeb12a62bd5ae758f8eb748feec8e08997a5b1a64d189e3fd86887"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/sidebar-show-symbolic.svg",
+      "sidebar-show-symbolic.svg",
+      "697450358fb5e2296f29ea00377977e27639195c54e0f836b0d9b2afe944bbc2"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/tab-new-symbolic.svg",
+      "tab-new-symbolic.svg",
+      "69779c377008214a3f03235ef10f7eb283a6b424ea1e8f5a9a0e0fc974e7a643"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/actions/view-restore-symbolic.svg",
+      "view-restore-symbolic.svg",
+      "5939be1f621d8147c1c4d79c4f74b67f3d7855c79be10d75ab199e2ea5fb0df1"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/mimetypes/x-office-calendar-symbolic.svg",
+      "x-office-calendar-symbolic.svg",
+      "4b043a8d2cb441e3c90fe1b03db7af12dd64f0efa782852a2bc28d15f2c0d6e2"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/status/folder-open-symbolic.svg",
+      "folder-open-symbolic.svg",
+      "d63f0fbaf917cb88f32613cae646a21c7838d55f9900e05817889b5f3072d664"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/status/image-missing-symbolic.svg",
+      "image-missing-symbolic.svg",
+      "beb284fcd6cc19c9a95fe603bc833f7d5120abbc3f5fc36bb5f9507bd66338f0"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/status/non-starred-symbolic.svg",
+      "non-starred-symbolic.svg",
+      "485a152a3121c2b7b587c4a1ea244467edddf2f46bdb919e07332f9f7c01347a"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/status/starred-symbolic.svg",
+      "starred-symbolic.svg",
+      "d78a02b605c42d3dba52a76de05ef70cc4e370b4dab5fad314b7353f5754f770"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/status/user-trash-full-symbolic.svg",
+      "user-trash-full-symbolic.svg",
+      "f8a0c7579885db5c22988e8936e2bb5acc83a73552198e2436adb8bd4de188d4"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/ui/list-drag-handle-symbolic.svg",
+      "list-drag-handle-symbolic.svg",
+      "b4715a449b0beaca9bcf48e0518040d770e822420fabb7aca51cb81867c13e63"
+    ],
+    [
+      "usr/share/icons/Adwaita/symbolic/ui/window-new-symbolic.svg",
+      "window-new-symbolic.svg",
+      "1d99caf797ed5f44b25d29525cfb1c30a7c373e1ae7f1c16a18dfad47513d903"
     ]
   ],
   "extra/alsa-lib-1.2.16.1-1-aarch64.pkg.tar.xz": [
@@ -68,6 +307,20 @@
       "2102652eb623a5314adb3329926a8d20a3cd0d1b709941b422614ab925362a17"
     ]
   ],
+  "extra/avahi-1:0.9rc5-2-aarch64.pkg.tar.xz": [
+    "ef808937dd227d0edca14cd59b6618270f9b7fbedff529eb1df5b89799db2da8",
+    "64d8000053fce66a30e18e693c22ace5828c3e96b580d7d1405b1acfcdf4709b",
+    [
+      "usr/lib/libavahi-client.so.3.2.9",
+      "libavahi-client.so.3",
+      "22c6ed51195e602f229677c1368aaab650645ea53d4310f8cd3036d275c858c5"
+    ],
+    [
+      "usr/lib/libavahi-common.so.3.5.4",
+      "libavahi-common.so.3",
+      "376be5df255dffc0e7535c4613b9c66bc3e1aa07689bd29b9717badcf5584093"
+    ]
+  ],
   "extra/cairo-1.18.6-1-aarch64.pkg.tar.xz": [
     "8c5a5c0470ff369386a3597d1e414c79c951a18d03313c162e5fff3d91989773",
     "37a4d936e0cc69ed53a003155bf963494bbe34fd365d69677c4f2bcdf4fc2c8d",
@@ -75,6 +328,29 @@
       "usr/lib/libcairo-gobject.so.2.11806.6",
       "libcairo-gobject.so.2",
       "9882d39fd7c4446393ec2f97a67614e14f18aa2cbe00a60096556b3236ebaf85"
+    ],
+    [
+      "usr/lib/libcairo-script-interpreter.so.2.11806.6",
+      "libcairo-script-interpreter.so.2",
+      "e83ede7c9efa3b38ced52d20d7cae1ed9bfc853ca75868e20afcb5d12c67e8dc"
+    ]
+  ],
+  "extra/editorconfig-core-c-0.12.11-1-aarch64.pkg.tar.xz": [
+    "21acd0a1c77fd1487f229463c8cbd7dde26bb07086b342dfad9edd3fe6af4628",
+    "c1963036ca30edc05867247b3fc0c6ef1ec5320da620177b346445327fc4a2db",
+    [
+      "usr/lib/libeditorconfig.so.0.12.11",
+      "libeditorconfig.so.0",
+      "07759fac7910ad444f444b30ae2019910bc2fab482efb119ca058b4220a40418"
+    ]
+  ],
+  "extra/enchant-2.8.22-1-aarch64.pkg.tar.xz": [
+    "38dda9b95d5391c1e0d88eeabe8798b0dd8b63a3976e4279889d19c0cec5c6b6",
+    "42fd42da65fd59eca12f4ec7bfa16b4c4df9d1cf7b3ec5341dde95c31c1d842d",
+    [
+      "usr/lib/libenchant-2.so.2.8.22",
+      "libenchant-2.so.2",
+      "9dc3bf251ae45ce060ae18f504832f3d3fa1f65a506aaeb04e86c26758533441"
     ]
   ],
   "extra/gdk-pixbuf2-2.44.8-1-aarch64.pkg.tar.xz": [
@@ -98,6 +374,71 @@
       "usr/share/glycin-loaders/2+/conf.d/glycin-image-rs.conf",
       "glycin-image-rs.conf",
       "016b3edcde13c6bf5d699ef178d73f3fccb7d06f2761b592200bdff62d0f7a7a"
+    ]
+  ],
+  "extra/glycin-gtk4-2.2.6-2-aarch64.pkg.tar.xz": [
+    "89f93c3c1de27399f698d1e9279514833622e0f3e84118748e69310f0f31da91",
+    "dedcabb746960235dd60ad3604ec723396cb97f6676bb8c64d973d2272e542fc",
+    [
+      "usr/lib/libglycin-gtk4-2.so.0",
+      "libglycin-gtk4-2.so.0",
+      "ef4a1c94fb2c833cbb0758ef06842f35f5b2ad542e433f3e381634140b9e4115"
+    ]
+  ],
+  "extra/gnome-autoar-0.5.2-1-aarch64.pkg.tar.xz": [
+    "89eda1fcb6f72eb749c12c747af893d1a728f1e3b2552321b6ce26f927a843a9",
+    "32b48b61bacae1d0050f9df66f50e31570895bba59bd9a2e9af486bc341439f4",
+    [
+      "usr/lib/libgnome-autoar-0.so.0.2.1",
+      "libgnome-autoar-0.so.0",
+      "4c8a279784343137dfa7f0b6494978c252d9c9d1ec90066eadd9484fc5651b32"
+    ]
+  ],
+  "extra/gnome-desktop-4-1:51.0-1-aarch64.pkg.tar.xz": [
+    "9cbc06ec322a27bc89c4709331428683a2263406cbe0e0f28a583dfb8fd2a920",
+    "212504855967ded71f8eba1f32a5f79bc39bd2e434257f4e3b84b1aa07f53e77",
+    [
+      "usr/lib/libgnome-desktop-4.so.2.1.4",
+      "libgnome-desktop-4.so.2",
+      "4fbbbc1aad99b38c5bafdd553792e8bc3b15dbc6022aa96ef151d8503447bbf1"
+    ]
+  ],
+  "extra/gnome-text-editor-51.0-2-aarch64.pkg.tar.xz": [
+    "05d515fdacb558dd26ce2360ae65306c486ce89c911a4e4cb9e28533772d8a0c",
+    "61389ce4cc27ad68597e55e3dd0a731a6f9e78a6da03eb2e24e25f9d2024c552",
+    [
+      "usr/bin/gnome-text-editor",
+      "gnome-text-editor",
+      "9e4c6f2aead9b63c4b946ce28d80196426a5b0ee96f8ac766c0304e42d9cb284"
+    ],
+    [
+      "usr/share/applications/org.gnome.TextEditor.desktop",
+      "org.gnome.TextEditor.desktop",
+      "7594f3c05b77d9b152f56703bee11dd67b1027f0cd1dcf4a9ec7fdf0f12ff71c"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gnome.TextEditor.gschema.xml",
+      "org.gnome.TextEditor.gschema.xml",
+      "800fa66f03266200723044a90cbf4bb5f9d6a98edf212e8f652a084f4375d22b"
+    ],
+    [
+      "usr/share/icons/hicolor/scalable/apps/org.gnome.TextEditor.svg",
+      "org.gnome.TextEditor.svg",
+      "72d965e4c36df8f9d0dc7744e8a7945ac5701abda03b10293bc7e08ab04c1a81"
+    ],
+    [
+      "usr/share/icons/hicolor/symbolic/apps/org.gnome.TextEditor-symbolic.svg",
+      "org.gnome.TextEditor-symbolic.svg",
+      "22711495ade9528b9cb962cfdeedc17d991f0de304a9228d09ddb2ec9668b02d"
+    ]
+  ],
+  "extra/graphene-1.10.8-2.1-aarch64.pkg.tar.xz": [
+    "2f928a829385d79626cba58fcc111f8f930d1ae951d83f405813a3886ab9ec7b",
+    "ee7224f1aaff41b75eb745daae70accc83502c7e64e0eed954f9312403e4e498",
+    [
+      "usr/lib/libgraphene-1.0.so.0.1000.8",
+      "libgraphene-1.0.so.0",
+      "9e490219bd2e7e380d5b1b90de8bea3b5076b8e3d0948af0457d553222a66229"
     ]
   ],
   "extra/gsettings-desktop-schemas-51.0-1-any.pkg.tar.xz": [
@@ -268,6 +609,63 @@
       "0f02db915e726017c17c1619ee9fd8f9ee7e6d4698f0fc160a0eb88b29f2bafd"
     ]
   ],
+  "extra/gst-plugins-bad-libs-1.28.10-2-aarch64.pkg.tar.xz": [
+    "0f6a8070179ed14ab13fd8c929b4dbdfbcc7d25365593e8a79e4cf2d968909d7",
+    "eb36ca29e3b592b891a6720cd031283099961e713630162be1fd65a0db78e7db",
+    [
+      "usr/lib/libgstplay-1.0.so.0.2810.0",
+      "libgstplay-1.0.so.0",
+      "10c0b5585e0388d9d5d9507c2c3cf3e42f9cd9c59c41a4dc23ee1916afd196ad"
+    ]
+  ],
+  "extra/gst-plugins-base-libs-1.28.10-2-aarch64.pkg.tar.xz": [
+    "20856045f5cd8dd08bf4338be7ec9a863dd0d920933a8c1c8926395263c0d669",
+    "2fd809827f69fac5d78dd6baadaa79e73f102714938b5d5d3198aad56e3b6dec",
+    [
+      "usr/lib/libgstallocators-1.0.so.0.2810.0",
+      "libgstallocators-1.0.so.0",
+      "a04ac16c7802f883c3945a592520e51ad8a98b0dd24b56280720e2bda574c512"
+    ],
+    [
+      "usr/lib/libgstaudio-1.0.so.0.2810.0",
+      "libgstaudio-1.0.so.0",
+      "fe6ddf1ce3d30f9bafd993842dc303df2d9ecfe1ecfa4d049be9e766a15d0cd8"
+    ],
+    [
+      "usr/lib/libgstgl-1.0.so.0.2810.0",
+      "libgstgl-1.0.so.0",
+      "6e3f822af1890ee3facec610ff1f795071fb19d33280e4670426b8b5acfb62f4"
+    ],
+    [
+      "usr/lib/libgstpbutils-1.0.so.0.2810.0",
+      "libgstpbutils-1.0.so.0",
+      "5d5e2b8dc17421c65e111e1613a37abcf914b681b71b67f8e621a366883bdca2"
+    ],
+    [
+      "usr/lib/libgsttag-1.0.so.0.2810.0",
+      "libgsttag-1.0.so.0",
+      "dd52ae9565addce4c48eedb05008b76d112811a35590cf312a97e8b369f1014c"
+    ],
+    [
+      "usr/lib/libgstvideo-1.0.so.0.2810.0",
+      "libgstvideo-1.0.so.0",
+      "cd6ba18f0997d77779ad6343f6c3508bed9205df3c54c4e63e771c90fbc05265"
+    ]
+  ],
+  "extra/gstreamer-1.28.10-2-aarch64.pkg.tar.xz": [
+    "15104d3d159420992f3c6677746ee6490ab09e43afb6a66951eaef9f773b847c",
+    "cd44f20bb99eeb97a79c5865b062f982f2b01a957ce2c5129c0b556c106f61dc",
+    [
+      "usr/lib/libgstbase-1.0.so.0.2810.0",
+      "libgstbase-1.0.so.0",
+      "7034cda85dbd60997996939b6b893a5a41d9c8cd37f51a70aea6c1df3724675d"
+    ],
+    [
+      "usr/lib/libgstreamer-1.0.so.0.2810.0",
+      "libgstreamer-1.0.so.0",
+      "3363a3333336901171421589157dda895087d30526794a1fe9d385da69d4c009"
+    ]
+  ],
   "extra/gtk3-1:3.24.52-2-aarch64.pkg.tar.xz": [
     "0c1ea65dd3683d5e1fdf1020f9157c09ac60638f99e11b13c5235a47ed4737d4",
     "15b3328c977a06aac5a862f249fd6ae6101d6e7eec2f7ba5cc3e3c227be5b2e2",
@@ -300,6 +698,106 @@
       "usr/share/glib-2.0/schemas/org.gtk.Settings.FileChooser.gschema.xml",
       "org.gtk.Settings.FileChooser.gschema.xml",
       "c7089f41d22b3854c05fe4996ff271949b40148a40b9c6f0ae0349792dc94b77"
+    ]
+  ],
+  "extra/gtk4-1:4.24.2-1-aarch64.pkg.tar.xz": [
+    "0fa1a4b53ec0d8e0ef4a0de0eb9aa60f2fa28c4de836ce377ec2a21546a2320e",
+    "e9f6e39fe626e0ded4caf07212133d6696e42e41c3458df034e26bf82962c2ea",
+    [
+      "usr/lib/libgtk-4.so.1.2400.2",
+      "libgtk-4.so.1",
+      "888488c7eafe27232f0b407d41fd1fdb36fcc032f0260b0b14089b8854482a41"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gtk.gtk4.Inspector.gschema.xml",
+      "org.gtk.gtk4.Inspector.gschema.xml",
+      "0a716456c56ff6a4f3ad1d72b2205b2e982a231a9586cba32bc7d1bcc93cf45a"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gtk.gtk4.Settings.ColorChooser.gschema.xml",
+      "org.gtk.gtk4.Settings.ColorChooser.gschema.xml",
+      "3c60a020ac823ad9c02394c8579296711a148fb6e15dac1c4dffa3470303af32"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gtk.gtk4.Settings.Debug.gschema.xml",
+      "org.gtk.gtk4.Settings.Debug.gschema.xml",
+      "f3093b00e9184a19289f0755345e3414921aafe15433342b36b327ade2048998"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gtk.gtk4.Settings.EmojiChooser.gschema.xml",
+      "org.gtk.gtk4.Settings.EmojiChooser.gschema.xml",
+      "893b260569e832bb96bfa5ff95893f85d81543069799f22bf66dd419ad50a702"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gtk.gtk4.Settings.FileChooser.gschema.xml",
+      "org.gtk.gtk4.Settings.FileChooser.gschema.xml",
+      "e7a7482f7937a0588961613df2b14e509b08c1281bdb0b12ab279856d7d8fcea"
+    ]
+  ],
+  "extra/gtksourceview5-5.22.1-1-aarch64.pkg.tar.xz": [
+    "eddfe3681de2d6dd95c319ae6b114bd1391d479e59b4445b5a836c20ff23b592",
+    "3f8d72a510ef0873c25ca91f7d2f8e1ad8288e1d8faeb389d20269fba36df2a6",
+    [
+      "usr/lib/libgtksourceview-5.so.0.0.0",
+      "libgtksourceview-5.so.0",
+      "0c3db0ac699f13c9413464564132b45a62abf46468fcdce4f74824a7c2ade206"
+    ],
+    [
+      "usr/share/gtksourceview-5/fonts/BuilderBlocks.ttf",
+      "BuilderBlocks.ttf",
+      "6ac040df3984e9f0038b9a082d52b0c14e73367a883647d46f3cfe1050dc120f"
+    ],
+    [
+      "usr/share/gtksourceview-5/language-specs/language.dtd",
+      "language.dtd",
+      "9bf87347562d65348a72f631f8f810e9b8097e13b51d8ecfa5383a7d176f529a"
+    ],
+    [
+      "usr/share/gtksourceview-5/language-specs/language.rng",
+      "language.rng",
+      "481a7edc6fdba4a90a4b03456184ed0bc922e853151721aff30a441ebbfe7a45"
+    ],
+    [
+      "usr/share/gtksourceview-5/language-specs/language2.rng",
+      "language2.rng",
+      "e6e873d3710f601f11aa425ce4901066001f0757c1a8da490723fccd79fab211"
+    ],
+    [
+      "usr/share/gtksourceview-5/snippets/snippets.rng",
+      "snippets.rng",
+      "5df4f18094813e11238708743aa8aa295306b26fe33019d90824a412022fa2d8"
+    ],
+    [
+      "usr/share/gtksourceview-5/styles/styles.rng",
+      "styles.rng",
+      "100fcc3e8fe5160ced3895cd6760d3e9387e160c6bb758b1c964e71f6a5a1a48"
+    ]
+  ],
+  "extra/harfbuzz-15.2.0-1-aarch64.pkg.tar.xz": [
+    "046984a85fef843e5fb8ae457e9be5791872c92871b7d7f199e96da7327bce62",
+    "62e686f9d7444509260c8b536088f27613f263abf26c825649704b5d235b3e8c",
+    [
+      "usr/lib/libharfbuzz-subset.so.0.61520.0",
+      "libharfbuzz-subset.so.0",
+      "ebf2f24eab975be6513c413bb10bb7462b5b46f542935366d5a28fa809e06d61"
+    ]
+  ],
+  "extra/hicolor-icon-theme-0.18-1-any.pkg.tar.xz": [
+    "cdba2a3dba1dc73a10a1e2a4ac0da06deafa92ac243d81e127a1fcdafbe4a588",
+    "a25911051b351fdc48cdb1d5b303b143c1a7df5407272f636fcfa6f37ee4067c",
+    [
+      "usr/share/icons/hicolor/index.theme",
+      "index.theme",
+      "a02db5e1b203d981701481bbef8b6fae1c576baf34927eecbc0feae0d2cb9bc5"
+    ]
+  ],
+  "extra/jbigkit-2.2-1-aarch64.pkg.tar.xz": [
+    "1be37e2dc4b2029668838e9dc7068c5674199a883ca5a0f4c11c7d8005f626ba",
+    "a9a18e51c58154f771d8139f5f1c442eefb6756a2b94563af7da67c8e66a0b40",
+    [
+      "usr/lib/libjbig.so.2.2",
+      "libjbig.so.2.2",
+      "103578d80923b2741b90d8e85f818bd60488f7aae710e09c1572a627b5bc6f40"
     ]
   ],
   "extra/json-glib-1.10.8-1-aarch64.pkg.tar.xz": [
@@ -395,6 +893,24 @@
       "d8814a8eb7dc2dbace5cff1c0681caf271adc77ec2440cc3901e6ca993d18afe"
     ]
   ],
+  "extra/lcms2-2.20-1-aarch64.pkg.tar.xz": [
+    "e9bb9f60db4824e7a58479628f5f9960c2462f35ef8da0e93aa934973763d7b9",
+    "7423433ac47e6dea2bf6dc622cd826663b6656a029796c53df9c9be204d2c123",
+    [
+      "usr/lib/liblcms2.so.2.0.20",
+      "liblcms2.so.2",
+      "14d10866027577e1586d7ea532dc4529ff5470a41ed630f4ed39470142df08a6"
+    ]
+  ],
+  "extra/libadwaita-1:1.10.0-1-aarch64.pkg.tar.xz": [
+    "da53f6a11f846069cfd68df60902d27b7ab317b8c3aca3418349c19d7564755e",
+    "e7c8314b1984d62879ca0fa9e0021c27b2ddd863305a6e4d21bbfe1133fe56ea",
+    [
+      "usr/lib/libadwaita-1.so.0",
+      "libadwaita-1.so.0",
+      "c4ab24fb7121539b173c1c1edaa00e7dae4918cffd53d03212b0e592b7d538bf"
+    ]
+  ],
   "extra/libcloudproviders-0.4.2-1-aarch64.pkg.tar.xz": [
     "e4c7732f816d048149c8410192b60bf98f7685ed86a18bba8e57ddc8c3f73665",
     "f57200375cfb4693da65da2776eb7ce334aceb94f413869f8e5f5801cbe10610",
@@ -402,6 +918,33 @@
       "usr/lib/libcloudproviders.so.0.4.2",
       "libcloudproviders.so.0",
       "6965b2bfcad7d55c54959c61f29b40b2c97fa3dd1fcdcbd82b908d8c21be6e03"
+    ]
+  ],
+  "extra/libcolord-1.4.8-2-aarch64.pkg.tar.xz": [
+    "19937a3e61f1493d304d3515f48282edc64b84fb5898f26ccbbb9aa9ee4a82bd",
+    "725e672870906085749c6e40f7253bc01ba44c61fc20425259324b67423ef725",
+    [
+      "usr/lib/libcolord.so.2.0.5",
+      "libcolord.so.2",
+      "1461d86e9c643298d3371dbcf7e9ec34c8c762bf25e6af08243d979dba32eaa2"
+    ]
+  ],
+  "extra/libcups-2:2.4.21-1-aarch64.pkg.tar.xz": [
+    "260d24a7e7c8a3b3e2912076eb42a676cfb18a51ffc0359b377b371ba916aa14",
+    "5feecd08570ed102b204f89f822717e465aba8dde59510f3b14c20db772e92a4",
+    [
+      "usr/lib/libcups.so.2",
+      "libcups.so.2",
+      "6af602ebb60e26f3fe8a61c2c14b91812c0e64955ec395ac8b4b5250f94573c4"
+    ]
+  ],
+  "extra/libdeflate-1.26-1-aarch64.pkg.tar.xz": [
+    "d8798122abe2cdc8f496d7a65904b6c14bfcd4448d31a47629aaeb021d1134e9",
+    "691e10caba6354a0bb8eb329d6f8a876064d80dc90c320fe3f541e0fed8d67ec",
+    [
+      "usr/lib/libdeflate.so.0",
+      "libdeflate.so.0",
+      "bf3c8b7aeccfd0636761837d52c19c3d8516d9897c29b667b4ff8d8ad3766451"
     ]
   ],
   "extra/libepoxy-1.5.10-3-aarch64.pkg.tar.xz": [
@@ -514,6 +1057,69 @@
       "1313513b636e2ef0703d8142c549c7e9476361d49b3f6cf544f1447623d01fe7"
     ]
   ],
+  "extra/libnautilus-extension-51.2-1-aarch64.pkg.tar.xz": [
+    "aded47f9cca0b19089ba71ddb292a6a698ba48daf3f2a3f49d7e09ea323c3749",
+    "60fa245a97e81ea64debf9207b57f9bfe9b5527d7206987391451a29c3d49b5f",
+    [
+      "usr/lib/libnautilus-extension.so.4.1",
+      "libnautilus-extension.so.4",
+      "d19a36b32ae18e8d030e390285788fe275f6e141a517955f40d8c3ddac0d758e"
+    ]
+  ],
+  "extra/libportal-0.11.0-1-aarch64.pkg.tar.xz": [
+    "6582109400340020c47371df93dcf30766872d189811af1c7e14472caccfae40",
+    "ecaa5bd0efb5d8c9cf2ef44400f3648ebf878267f39cca4b62fe109379363acf",
+    [
+      "usr/lib/libportal.so.1.0.0",
+      "libportal.so.1",
+      "2b5702ae5b91678a167e31b6ca7e1fed44b2dd94cd90ad598b68db4cd394305c"
+    ]
+  ],
+  "extra/libportal-gtk4-0.11.0-1-aarch64.pkg.tar.xz": [
+    "c3d11b53afa23161149249d9fd13cc2add006950ccde58d43ed2846456fb0598",
+    "650fadb85c3584b2a74d7ddf1d70a405b121e16d9b573c67fd4978931622492c",
+    [
+      "usr/lib/libportal-gtk4.so.1.0.0",
+      "libportal-gtk4.so.1",
+      "df4399f6f308a11d31c23d04179ca195b12a6b413cbbbec4076b6e345c2d9471"
+    ]
+  ],
+  "extra/libspelling-0.4.11-1-aarch64.pkg.tar.xz": [
+    "99dd1a4e106d493a0fe885dcdb1d5209034663aad4b70731a1bf70eeff4a6ed1",
+    "90f5a4ad7bf2c4f6be035049090e0afd09a265b6a20ffc0b1c6f02525bb7fa5e",
+    [
+      "usr/lib/libspelling-1.so.2.0.0",
+      "libspelling-1.so.2",
+      "43f21f24f61012ccd8dd61d944f480d4b9d17b62d478dc1c21d5331f2a35882c"
+    ]
+  ],
+  "extra/libstemmer-3.2.1-1-aarch64.pkg.tar.xz": [
+    "795da59fe876be38a29de255a8e8b776118ae9863d03f32aef4227747875bf56",
+    "ec1177ccab96cf3f947d10b5b596b9e046a6522d7b92f29d86a55cfffca26b26",
+    [
+      "usr/lib/libstemmer.so.0.0.0",
+      "libstemmer.so.0",
+      "9bc486a3bcbbb0fb5b621aa9209b693ddaa198bc04977d785d053abf3b2d1ffd"
+    ]
+  ],
+  "extra/libtiff-4.7.2-2-aarch64.pkg.tar.xz": [
+    "60308af15d83863b3ee1587922add34faca8d950b55aae29434de1423638a9f5",
+    "fbaa11aa24da920b08fd060172f99f70d2782e0778b0b286581585f66c705226",
+    [
+      "usr/lib/libtiff.so.6.3.0",
+      "libtiff.so.6",
+      "1ad31aabe7d5bce90e863c46bb576062be094b94dc14210a01a01f9538d9349b"
+    ]
+  ],
+  "extra/libx11-1.8.14-1-aarch64.pkg.tar.xz": [
+    "0cdaa6fafbcfddc005d6e30ae1f0a00d1692879f05cc12eb4f002d86a15f6e29",
+    "c170426815020e7a116af59bdddd9260ac42dda9ee4a7e5b8a5873972a1cdc87",
+    [
+      "usr/lib/libX11-xcb.so.1.0.0",
+      "libX11-xcb.so.1",
+      "cd1f732ea4411192f1fb2a26c0d3601450068b8bc00b1093b9f880748e549af3"
+    ]
+  ],
   "extra/libxcomposite-0.4.7-1-aarch64.pkg.tar.xz": [
     "37f2d1eb8e2eeef41c0b6cc290aba66ed1783ada5657801929d5390893383978",
     "0908be5df7c311c397949b56929236af47e0a9d6c44e88d3657789941efa65ad",
@@ -568,6 +1174,15 @@
       "b757d3f3e823a9e476d54309e66fc889d0b93604db7edb5f0b35294a496ac2a5"
     ]
   ],
+  "extra/libxkbcommon-1.13.3-1-aarch64.pkg.tar.xz": [
+    "6ddc0c90bd0368ad3825761a2b2fdb4c9fd07e5c09e5e6cbad230765a46969d0",
+    "3db18f067fa6422d33ce233bfff2d3dca615ffaaa726fc39ea67e38b8ebaa74e",
+    [
+      "usr/lib/libxkbregistry.so.0.13.3",
+      "libxkbregistry.so.0",
+      "e3810bd6e137ebbcc98c832e2c7440c67aba01ab12e4af8d3cf3b966c5a26e93"
+    ]
+  ],
   "extra/libxrandr-1.5.5-1-aarch64.pkg.tar.xz": [
     "50ced1a5945e325ef28fd4a5f9ee3e45e49f538841271f49326916576213a5f3",
     "ab470b50026dfc384a74289a6ab30d73839bcb2cc33149cdafafbb50aba84b0e",
@@ -575,6 +1190,30 @@
       "usr/lib/libXrandr.so.2.2.0",
       "libXrandr.so.2",
       "354311ad6b3a93fc755a9a34c58c9bf7aa7dc02ee1ab8e7178cc5f4929a3a6d5"
+    ]
+  ],
+  "extra/localsearch-3.12.0-1-aarch64.pkg.tar.xz": [
+    "428fe5e942e0847a967a7a8ba4bbe329e4f1cb479b3c5121a78f688d19dc8f62",
+    "3c03a801ab053aa4714f3610b06df10f73156c299780135f7b546f7205cfc504",
+    [
+      "usr/share/glib-2.0/schemas/org.freedesktop.Tracker3.Extract.gschema.xml",
+      "org.freedesktop.Tracker3.Extract.gschema.xml",
+      "17f0a20f7e95efa2a420e4ab4b4f2e43b2e58ee1bb03d1f19aad7a9c7f59d13c"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.freedesktop.Tracker3.FTS.gschema.xml",
+      "org.freedesktop.Tracker3.FTS.gschema.xml",
+      "d4a96a14de9aa830818a0928e4ab987d3fb3114abd99683f04afff3283b7ee5d"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.freedesktop.Tracker3.Miner.Files.gschema.xml",
+      "org.freedesktop.Tracker3.Miner.Files.gschema.xml",
+      "2f1af5abafaa5c683a5fff03427c13213300d1e9ec235e2fb3e56af08efc3080"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.freedesktop.TrackerMiners3.enums.xml",
+      "org.freedesktop.TrackerMiners3.enums.xml",
+      "cfa52fabfae4f21986ac15d8106f6f91f92d035e1fcab866656776b813fc069a"
     ]
   ],
   "extra/lxmenu-data-0.1.7-1-any.pkg.tar.xz": [
@@ -665,6 +1304,63 @@
       "b24c8e78257132cce2e09f26f1db11e66628e8c1cf92e4191f27cc5bc954e93a"
     ]
   ],
+  "extra/ministream-0.99.1-1-aarch64.pkg.tar.xz": [
+    "6e446e8987dbf335f8e830a1a78c36d79fc139ed7d851a4b2422b14824aab37f",
+    "2b9cc945aa3b979998367040b172cb369609f947e2f6f16dc2961fdef3ee4898",
+    [
+      "usr/lib/libministream.so.0.99.1",
+      "libministream.so.1",
+      "752513a198599a277092ef2c6fb6155791fee6d92841f4ba064047e9f92e68be"
+    ]
+  ],
+  "extra/nautilus-51.2-1-aarch64.pkg.tar.xz": [
+    "0000ab85c545b7f9f0d360b2de728dcf37353529a88f8df836154ab5bf4a9e62",
+    "b779322717806f09ee2eee57a32525215b5122dbba76502db165e506394aad8c",
+    [
+      "usr/bin/nautilus",
+      "nautilus",
+      "7bf0669bfd952ce36924f4cf4f4956d62c3c71174164d1d6ee1df2c2cc9f4629"
+    ],
+    [
+      "usr/share/applications/org.gnome.Nautilus.desktop",
+      "org.gnome.Nautilus.desktop",
+      "dc37a2b3e3b2d2937063400a9ba777ce2298bfe7be1200d06837848335265969"
+    ],
+    [
+      "usr/share/glib-2.0/schemas/org.gnome.nautilus.gschema.xml",
+      "org.gnome.nautilus.gschema.xml",
+      "fe4e7fe8413a4d89262809e01524a9350ed83c707d0ea0d4a29ec7423d69d963"
+    ],
+    [
+      "usr/share/icons/hicolor/scalable/apps/org.gnome.Nautilus.svg",
+      "org.gnome.Nautilus.svg",
+      "f38bab4647df800d79f3de043975c8b8d05ce6f7e67c966b49e820efb58d44f9"
+    ],
+    [
+      "usr/share/icons/hicolor/symbolic/apps/org.gnome.Nautilus-symbolic.svg",
+      "org.gnome.Nautilus-symbolic.svg",
+      "6bc398d269bc598f7b3df9da8ba98412e3e48c8adf9e7086c8b18fc561ebf9bb"
+    ],
+    [
+      "usr/share/nautilus/ontology/nautilus.description",
+      "nautilus.description",
+      "f1991858c48d80705ccdad0569f7e544907b44eb9b6fb6c8924177a2a783b2e7"
+    ],
+    [
+      "usr/share/nautilus/ontology/nautilus.ontology",
+      "nautilus.ontology",
+      "fb92d2e2947ecf9469d4a5cb782ce44fbdf0bca9d2ecfbc2f6e5cf107b9f2e25"
+    ]
+  ],
+  "extra/orc-0.4.44-1-aarch64.pkg.tar.xz": [
+    "17d187c9a6381bf1bb991f5d98e1c3b19b636ed7bd05b5f4d6601bf41b19868f",
+    "d79eeac99a2d2d98e87e9d0fa2295dfee224a1c0f22e1368829f69ddbcedc062",
+    [
+      "usr/lib/liborc-0.4.so.0.44.0",
+      "liborc-0.4.so.0",
+      "44832c1146f2d7815748fc4b2e754273b210c4ea8467cf27a1a8fed98f791b8c"
+    ]
+  ],
   "extra/pcmanfm-1.4.0-2-aarch64.pkg.tar.xz": [
     "17cbb189ddd53d72b61bb14f06168eb680097cae667c37da96d58a930bd1dd22",
     "8b29061688b26988b9935e63ea0aae411c8d15351677fb09ffd1a1c816cacdbd",
@@ -725,6 +1421,20 @@
       "usr/lib/libtinysparql-3.0.so.0.1200.0",
       "libtinysparql-3.0.so.0",
       "4794555fcee7375ad8c75e7bb31c9afff001b227190cd1c6d62d02cdbb6571d7"
+    ],
+    [
+      "usr/lib/tinysparql-3.0/libtracker-parser-libicu.so",
+      "libtracker-parser-libicu.so",
+      "0a8f5073b81ec7c323ca912ec458a5d70264d62ce868e93623cf8cf0226b7666"
+    ]
+  ],
+  "extra/vulkan-icd-loader-1.4.370.0-1-aarch64.pkg.tar.xz": [
+    "329756a986c77068fea61588dd2e2228574be4ab1e37e2a0f6d55b7896d55e1b",
+    "1ef8cba0c1026ae9cf49c96a801f72d52749bb075bd51c165c85228ea29a9359",
+    [
+      "usr/lib/libvulkan.so.1.4.370",
+      "libvulkan.so.1",
+      "03bb028e0528d7b480b072b23e116aa9851a6a572fd8c7d535ef2cab2df2bf7b"
     ]
   ]
 }

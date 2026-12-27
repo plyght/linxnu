@@ -19,7 +19,7 @@ check-usr-files:
 check-inline-programs:
 	python3 -B tests/inline_programs.py
 check-desktop-imports:
-	PYTHONPATH=tests python3 -B -c 'import file_manager, gtk_editor, x11_editor, gtk_icons, fm_launch, pcm_session, alsa'
+	PYTHONPATH=tests python3 -B -c 'import file_manager, gnome_session, gtk_editor, x11_editor, gtk_icons, fm_launch, pcm_session, alsa'
 	PYTHONPATH=tests python3 -B -c 'import desktop_terminal; desktop_terminal.check_screen()'
 	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config, desktop_scale'
 	PYTHONPATH=tests python3 -B -c 'import partition_reader, launcher, session_config, metal_desktop, selected_desktop'

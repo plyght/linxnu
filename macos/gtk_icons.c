@@ -69,3 +69,23 @@ void *gtk_icon(const char *path, void **error) {
     }
     return original(path, error);
 }
+
+extern void *new_theme(void) __asm__("_lx_gtk_icon_theme_new");
+extern void set_search_path(void *, const char **, int) __asm__("_lx_gtk_icon_theme_set_search_path");
+extern void *theme_original(void *, const char *, int, int, unsigned, void **) __asm__("_lx_gtk_theme_original");
+void *gtk_theme(void *, const char *, int, int, unsigned, void **) __asm__("_lx_gtk_theme");
+
+void *gtk_theme(void *theme, const char *name, int size, int scale, unsigned flags, void **error) {
+    enum { NO_SVG = 1, FORCE_SVG = 2, USE_BUILTIN = 4, GENERIC_FALLBACK = 8 };
+    unsigned fallback = USE_BUILTIN | GENERIC_FALLBACK;
+    if (theme && name && (flags & (fallback | FORCE_SVG)) == fallback && !strcmp(name, "image-missing")) {
+        void *resources = new_theme();
+        if (resources) {
+            set_search_path(resources, NULL, 0);
+            void *icon = theme_original(resources, name, size, scale, flags | NO_SVG, error);
+            drop(resources);
+            return icon;
+        }
+    }
+    return theme_original(theme, name, size, scale, flags, error);
+}

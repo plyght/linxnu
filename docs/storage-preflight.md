@@ -613,10 +613,16 @@ The ARM Linux reference ran GNOME Text Editor 51.0 and Nautilus 51.2
 using GTK 4.24.2, the private session bus and the installed GSettings
 schemas. To request both on a matching test installation, include
 `--installed-apps --require gnome-text-editor --require nautilus` at
-setup and `--installed-apps` at launch. Text Editor opened and edited
-a local file. Nautilus renamed a local file while a second process
-confirmed its device and inode stayed the same. Both checks verified
-the file owner, permissions and contents after an ext4 remount.
+setup and `--installed-apps` at launch. The `arm-gnome-check` and
+`mac-gnome-check` targets use the same disposable GTK installation as
+the PCManFM test below. Nautilus renames a document and a second Linux
+process checks that its device and inode stayed the same. The test then
+launches Text Editor with the new path, types into its window and checks
+the saved contents both immediately and after a read-only remount.
+It also verifies permissions and ownership. This sequence opens Text
+Editor directly through the session launcher. Double-clicking a document
+in Nautilus remains unverified.
+
 Nautilus reported missing services for indexing and network locations,
 and its tag database failed to initialize. Read-only homes can also
 trigger a misleading home directory warning.
@@ -638,12 +644,15 @@ steps. GDK draws into shared buffers. The first allocation of each
 `gdk-wayland` pool fixes its size for the compositor.
 
 GTK 3.24.52 uses GdkPixbuf to load its window controls. Setup recognizes
-one verified GTK resource section and one GdkPixbuf function layout.
+the verified GTK resource section and both library entry points.
 For those builds the adapter reads embedded PNG icons with the installed
-libpng. The PNG bytes must lie inside that exact section. Other resources
-still go through GdkPixbuf, including external images that may require
-Glycin and an unsupported sandbox process. File dialogs, themes and apps
-that load such images can still fail.
+libpng. The PNG bytes must lie inside that exact section. When GTK 3 needs
+its generic `image-missing` fallback, a private GTK icon theme uses the
+bundled PNG at the requested scale. The installed Adwaita theme stays
+intact. Explicit SVG requests and other icon names keep their normal
+lookup rules. External images may require Glycin and an unsupported
+sandbox process. File dialogs, themes and apps that load such images
+can still fail.
 
 The optional `make arm-gtk-check` and `make mac-gtk-check` targets take
 `INSTALLED_IMAGE` pointing to a disposable ext4 desktop fixture and
