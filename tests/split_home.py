@@ -13,11 +13,36 @@ from durability import digest
 
 def prepare(root, files, variant):
     arch = variant == "arch" or variant.startswith("arch-")
-    options = split_home(root, files, arch=arch)
+    options = split_home(root, files, arch=arch, generated=variant.startswith("arch-generated"))
     table = root / ("@" if arch else "root") / "etc/fstab"
     text = table.read_text()
     system, home, _, _ = text.splitlines(True)
-    if variant == "arch-compressed":
+    if variant.startswith("arch-generated"):
+        ids = {p.name: str(i) for i, p in enumerate(root.iterdir(), 256)}
+        if variant == "arch-generated-ids":
+            text = text.replace("subvol=/@ ", "subvolid=" + ids["@"] + ",subvol=/@ ")
+            text = text.replace("subvol=/@home", "subvol=/@home,subvolid=" + ids["@home"])
+        elif variant == "arch-generated-stale":
+            text = text.replace("subvol=/@home", "subvolid=" + ids["@"] + ",subvol=/@home")
+        elif variant == "arch-generated-overflow":
+            text = text.replace("subvol=/@home", "subvol=/@home,subvolid=" + str(2**64 + int(ids["@home"])))
+        elif variant == "arch-generated-default":
+            text = text.replace("zstd:3", "zstd", 1).replace("relatime", "noatime")
+        elif variant == "arch-generated-different":
+            text = text.replace("zstd:3", "zstd:1", 1)
+        elif variant == "arch-generated-incomplete":
+            text = text.replace("rw,", "", 1)
+        elif variant == "arch-generated-conflicting":
+            text = text.replace("relatime", "relatime,noatime")
+        elif variant == "arch-generated-readonly":
+            text = text.replace("rw,", "ro,")
+        elif variant == "arch-generated-unknown":
+            text = text.replace("ssd", "degraded")
+        elif variant != "arch-generated":
+            raise ValueError(variant)
+        table.write_text(text)
+        options.extend(("--compress", "zstd:3"))
+    elif variant == "arch-compressed":
         table.write_text(text.replace("subvol=/@", "compress=zstd:1,subvol=@")
                          .replace("subvol=@home", "subvol=/@home,compress=zstd:1"))
         options.extend(("--compress", "zstd:1"))
@@ -139,11 +164,13 @@ if __name__ == "__main__":
         member.mode = 0o755
         files[path] = member, None
     accepted = ("original", "compressed", "block-group-tree", "comment", "removable", "first-boot",
-                "reordered", "arch", "arch-compressed")
+                "reordered", "arch", "arch-compressed", "arch-generated", "arch-generated-ids", "arch-generated-default")
     refused = ("foreign", "shared", "traversal", "options", "duplicate", "duplicate-root", "hidden",
                "symlink", "mount-link", "directory", "missing", "empty", "oversized", "nul", "ordinary",
                "nested", "alias", "escaped", "stale-uuid", "no-compression", "arch-wrong-home", "arch-mismatch",
-               "arch-duplicate-option", "arch-double-slash", "arch-ambiguous", "arch-foreign")
+               "arch-duplicate-option", "arch-double-slash", "arch-ambiguous", "arch-foreign", "arch-generated-stale",
+               "arch-generated-overflow", "arch-generated-different", "arch-generated-incomplete",
+               "arch-generated-conflicting", "arch-generated-readonly", "arch-generated-unknown")
     for case in accepted:
         verify(sys.argv[1:], files, case, True)
     for case in refused:

@@ -251,7 +251,12 @@ static int read_at(void *context, word pos, void *dst, word n) {
 static enum volume_format detect(struct file *file) {
     unsigned char primary[BTRFS_SUPER_SIZE];
     if (read_at(file, 0, primary, sizeof primary)) return VOLUME_UNKNOWN;
-    if (!memcmp(primary, "LUKS\xba\xbe", 6)) return VOLUME_UNKNOWN;
+    if (!memcmp(primary, "LUKS\xba\xbe", 6)) {
+#ifdef LINXNU_MEDIA_READER
+        fputs("Partition rejected at LUKS signature\n", stderr);
+#endif
+        return VOLUME_UNKNOWN;
+    }
 #ifdef LINXNU_ROOT
     static const unsigned char boot[1024];
     if (!root_size_valid(file->size) || memcmp(primary, boot, sizeof boot)) return VOLUME_UNKNOWN;

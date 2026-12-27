@@ -25,6 +25,7 @@ BUILD = Path(__file__).resolve().parents[1] / "build"
 RELEASED = b"PASS selected child read-only, claim released\n"
 WRITABLE_RELEASED = b"PASS selected child read-write, flushed, closed and claim released\n"
 PREPARED = b"PASS Linux read-only preflight complete\n"
+LUKS_REFUSAL = "The partition has a LUKS signature. Linxnu cannot open encrypted volumes. Leave encryption in place."
 UNMOUNTED = "Linux unmounted. The partition was flushed, closed and released."
 RECOVERY = ("Clean shutdown could not be confirmed. Changes may already be on disk. "
             "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
@@ -103,10 +104,19 @@ def inspection_report(files):
     return result
 
 
+def luks_detected(log):
+    return b"Partition rejected at LUKS signature\n" in log.splitlines(keepends=True)
+
+
+def inspection_status(code, log):
+    if code == 125 and luks_detected(log):
+        raise DesktopMismatch(LUKS_REFUSAL)
+
+
 @contextlib.contextmanager
 def inspection(uid, *, authorize=False):
     with selected(uid, authorize=authorize) as (fd, selection), reader(
-            [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED) as files:
+            [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED, report=inspection_status) as files:
         yield files
 
 
@@ -165,7 +175,7 @@ def select_commands(files, limit, required, *, profile=None, linux=False):
 
 
 def read_commands(binary, fd, selection, limit, required):
-    with reader([binary], media_handles(fd, selection), RELEASED) as files:
+    with reader([binary], media_handles(fd, selection), RELEASED, report=inspection_status) as files:
         return select_commands(files, limit, required)
 
 
@@ -444,6 +454,8 @@ def completed_mount(errors):
 
 def preflight_failure(errors):
     log = os.pread(errors.fileno(), 65536, 0)
+    if luks_detected(log):
+        return LUKS_REFUSAL
     for event, reason in (
             (b"Attachment rejected at claim\n", "macOS did not grant the disk claim. Close other disk tools."),
             (b"Attachment rejected at mounts\n", "macOS could not confirm the partition was unmounted."),
@@ -451,6 +463,7 @@ def preflight_failure(errors):
             (b"Partition flush unavailable before mount\n", "macOS could not flush the partition cache."),
             (b"Linux shell or dependency verification failed\n", "Bash, /bin/sh or a library did not match this build."),
             (b"Linux account or mount verification failed\n", "Linux could not verify the account and home mount."),
+            (b"FAIL Aurora first boot pending\n", "Aurora first boot is incomplete. Finish setup in Linux before writing."),
             (b"FAIL mount Linux root ", "Linux could not mount the root and home layout read-only."),
             (b"FAIL shell failed ", "Check the Linux account, home permissions and desktop files."),
             (b"Volume rejected or session failed\n", "Could not verify a clean, supported ext4 or Btrfs filesystem.")):
@@ -537,7 +550,10 @@ def desktop(uid, args):
         except DesktopMismatch:
             raise
         except (OSError, RuntimeError, ValueError) as error:
-            if b"Linux shell or dependency verification failed\n" in os.pread(errors.fileno(), 16384, 0):
+            log = os.pread(errors.fileno(), 16384, 0)
+            if not report and luks_detected(log):
+                raise DesktopMismatch(LUKS_REFUSAL) from error
+            if b"Linux shell or dependency verification failed\n" in log:
                 raise DesktopMismatch("Bash, /bin/sh or a required library did not match this build.") from error
             if args.user and not report:
                 raise DesktopMismatch("Could not verify the requested Linux account and its read-only desktop files.") from error

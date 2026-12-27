@@ -96,7 +96,7 @@ def install_image(source, destination):
         os.close(fd)
 
 
-def split_home(root, files, *, arch=False):
+def split_home(root, files, *, arch=False, generated=False):
     system, home = ("@", "@home") if arch else ("root", "home")
     populate(root / system, files)
     (root / home).mkdir()
@@ -108,6 +108,11 @@ def split_home(root, files, *, arch=False):
     efi = uuid.uuid4().hex[:8].upper()
     root_options = "subvol=/@" if arch else "subvol=root,compress=zstd:1"
     home_options = "subvol=@home" if arch else "subvol=home,compress=zstd:1"
+    if generated:
+        require(arch, "Expected the Arch subvolume layout")
+        flags = "rw,relatime,compress=zstd:3,ssd,discard=async,space_cache=v2,"
+        root_options = flags + "subvol=/@"
+        home_options = flags + "subvol=/@home"
     table = root / system / "etc/fstab"
     table.write_text(
         f"UUID={filesystem} / btrfs {root_options} 0 0\n"
@@ -133,7 +138,7 @@ def make_image(kind, files, path, subvolume="systems/alpine", image_size=BYTES):
         else:
             split = kind in ("btrfs-split", "btrfs-at")
             if split:
-                options = split_home(root, files, arch=kind == "btrfs-at")
+                options = split_home(root, files, arch=kind == "btrfs-at", generated=kind == "btrfs-at")
                 installed_uuid = options[1]
                 options[1] = str(uuid.uuid4())
             else:

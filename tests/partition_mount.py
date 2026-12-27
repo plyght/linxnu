@@ -56,7 +56,9 @@ def offline_mount_status():
     with tempfile.TemporaryFile() as errors:
         for event, phrase in ((b"Attachment rejected at claim", "disk claim"),
                               (b"Attachment rejected at mounts", "unmounted"),
+                              (b"Partition rejected at LUKS signature", "LUKS"),
                               (b"Partition flush unavailable before mount", "flush"),
+                              (b"FAIL Aurora first boot pending", "first boot"),
                               (b"FAIL mount Linux root 0x1", "root and home"),
                               (b"Linux account or mount verification failed", "account"),
                               (b"Volume rejected or session failed", "ext4 or Btrfs")):
@@ -428,6 +430,28 @@ def verify_home(kind, fd):
     print(f"PASS btrfs restore verified the existing document and both Bash edits in {name}", flush=True)
 
 
+def pending_setup(command, source, work):
+    with tempfile.TemporaryFile() as image, source.open("rb") as original, tempfile.TemporaryFile() as errors:
+        shutil.copyfileobj(original, image)
+        image.flush()
+        fd = image.fileno()
+        require(os.fstat(fd).st_nlink == 0, "Expected an unlinked test image")
+        target = "/var/lib/aurora/firstboot"
+        script = [f"mkdir {path}" for path in ("/var", "/var/lib", "/var/lib/aurora", target)]
+        script.append(f"write /dev/null {target}/pending")
+        subprocess.run(["debugfs", "-w", "-f", "-", f"/proc/self/fd/{fd}"], pass_fds=(fd,), check=True,
+                       input=("\n".join(script) + "\n").encode(), capture_output=True, timeout=30)
+        before = digest(fd)
+        try:
+            with root_service(command, root_handles(image), work, errors, user=USER, preflight=decline):
+                raise Rejected("Writable mount during first boot")
+        except (OSError, ValueError):
+            log = os.pread(errors.fileno(), 65536, 0)
+            require(b"FAIL Aurora first boot pending\n" in log and PREPARED not in log and digest(fd) == before,
+                    "Missing first boot refusal or modified filesystem")
+    print("PASS incomplete Aurora first boot blocked while the partition was still read-only", flush=True)
+
+
 def linux(kind, prefix, source):
     def binary(name, write=False):
         wrapper = ["/usr/bin/env", "LINXNU_DURABILITY=write"] if write else []
@@ -440,6 +464,8 @@ def linux(kind, prefix, source):
         work.mkdir()
         uid = uuid4()
         record = MountRecord(uid, Path(folder) / "status")
+        if kind == "ext4":
+            pending_setup(command, source, work)
         prepare(image, source, binary("ref-persistence-test", True), work, errors)
         before = digest(image.fileno())
         refused(command, root_handles(image), work)

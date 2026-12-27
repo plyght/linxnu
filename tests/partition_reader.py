@@ -28,8 +28,8 @@ from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILI
 from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, check_desktop_programs,
-                   desktop_root, inspection_report, installation, library_target, prepare_libraries, report_lines,
-                   unprivileged)
+                   desktop_root, inspection_report, inspection_status, installation, library_target, prepare_libraries,
+                   report_lines, unprivileged)
 
 VOLUMES = ("ext4", "btrfs-16")
 FIXTURE = BUILD / "fixture-inspect"
@@ -161,6 +161,17 @@ def offline():
     check_handoff()
     check_library_cache()
     check_setup_kit()
+    event = b"Partition rejected at LUKS signature\n"
+    inspection_status(125, b"unrelated " + event)
+    inspection_status(125, event[:-1])
+    inspection_status(0, RELEASED)
+    try:
+        inspection_status(125, b"private identifier\n" + event + b"Volume rejected or session failed\n")
+    except DesktopMismatch as error:
+        require("LUKS" in str(error) and "private" not in str(error), "Incorrect inspection message")
+    else:
+        raise AssertionError("Missing encrypted partition diagnostic")
+    print("PASS inspection reports a LUKS signature without printing disk details")
     for report in ({"bash": True}, {"bash": True, "cat": False}):
         try:
             report_lines(report, required=("cat",))
@@ -395,8 +406,37 @@ def window(fd, selection, kind, folder):
         check_log(log, fullscreen, kind)
 
 
+def encrypted_device():
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder).resolve() / "test.img"
+        source = path.with_name("signature.img")
+        uid = uuid4()
+        with source.open("xb") as volume:
+            volume.write(b"LUKS\xba\xbe\x00\x02")
+            volume.truncate(128 << 20)
+        table(source, path, 512, selected=uid.bytes_le)
+        path.chmod(0o400)
+        before = digest(path)
+        with attached(path) as (parent, child, fd):
+            selection = (uid, parent, child, path.stat().st_size, 512, 2 << 20, source.stat().st_size, "data")
+            try:
+                with reader([FIXTURE], media_handles(fd, selection), RELEASED, report=inspection_status) as files:
+                    files.inventory()
+            except DesktopMismatch as error:
+                require("LUKS" in str(error), "Unexpected inspection error")
+            else:
+                raise AssertionError("Inspected a partition with a LUKS signature")
+            result = probe(FIXTURE, fd, selection)
+            require(result.returncode == 125 and not result.stdout and b"PASS " not in result.stderr and
+                    b"Partition rejected at LUKS signature\n" in result.stderr, "Could not reclaim the refused partition")
+        require(digest(path) == before, "LUKS signature check modified the test image")
+    print("PASS refused a LUKS signature before mount, reclaimed the partition and verified unchanged bytes")
+
+
 def devices(desktop=False):
     require(sys.platform == "darwin" and os.geteuid() != 0, "Expected an unprivileged Mac runner")
+    if not desktop:
+        encrypted_device()
     volumes = (*VOLUMES, "btrfs-split") if desktop else VOLUMES
     for kind in volumes:
         source = BUILD / "desktop-roots" / (kind + ".img")

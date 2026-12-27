@@ -17,6 +17,7 @@ REPO = "plyght/linxnu"
 KIT_RUN = 52067698253
 KIT_SIZE = 8463126
 KIT_DIGEST = "76c94e9a212b48ef0a57588f4dbd4c61c8152e6b6c2b6a7d4aca643332bdbf3e"
+KIT_ROOT = "1680ea623425d7ae81cda69b5031a48caf50ef1aef4cdbc66b324d2ad8460d0b"
 INPUTS = {
     "darwin-assembly": ("kernel.s",),
     "root-data": ("root.s", "persistence.s"),
@@ -108,6 +109,8 @@ def prepare_kit(path, build):
         data = source.read(KIT_SIZE + 1)
     require(len(data) == KIT_SIZE and hashlib.sha256(data).hexdigest() == KIT_DIGEST,
             "Linux setup kit does not match this source. Use the original ZIP.")
+    require(hashlib.sha256((PROJECT / "lab/root.c").read_bytes()).hexdigest() == KIT_ROOT,
+            "The kit uses different partition checks. Use the kit from the matching source bundle.")
     with staging(build) as folder:
         extract(data, (name for group in INPUTS.values() for name in group), folder, "auto")
     print(f"Verified the pinned Linux inputs from {REPO} run {KIT_RUN} locally.")
