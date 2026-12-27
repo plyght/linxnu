@@ -50,7 +50,18 @@ BACKGROUND = b"Linux background syncfs complete\n"
 
 
 def offline_mount_status():
-    from media import preflight_failure, session_signals
+    from media import check_space, preflight_failure, session_signals
+
+    for blocks, files, free, reason in ((0, 32, 21, "no space"), (1, 32, 0, "no free inodes"),
+                                        (1, 32, 1, ""), (1, 0, 0, "")):
+        data = struct.pack("<32x3Q64x", blocks, files, free)
+        try:
+            check_space(data, "the home filesystem")
+        except MountError as error:
+            require(reason and reason in str(error), "Unexpected Linux free space rejection")
+        else:
+            require(not reason, "Full Linux filesystem passed the space check")
+    print("PASS writable preflight checks user-available blocks and finite inode counts")
 
     summary = b"PASS btrfs unmounted, 15 writes, 3 syncs\n"
     with tempfile.TemporaryFile() as errors:

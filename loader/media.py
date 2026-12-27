@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -434,10 +435,33 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
         yield root
 
 
+def check_space(data, name):
+    if len(data) != 120:
+        raise MountError(f"Linux could not report free space for {name}.")
+    available, files, free_files = struct.unpack_from("<3Q", data, 32)
+    if not available:
+        raise MountError(f"Linux reports no space available to your account on {name}. Free space in Linux first.")
+    if files and not free_files:
+        raise MountError(f"Linux reports no free inodes on {name}. Remove unneeded files in Linux first.")
+
+
+def check_writable_space(channel):
+    for path, name in ((b"/\0", "the root filesystem"), (b".\0", "the home filesystem")):
+        fd, _ = filesystem_request(channel, 56, -100, 0o40000, body=path)
+        if fd < 0:
+            raise MountError(f"Linux could not open {name} to check free space.")
+        try:
+            status, data = filesystem_request(channel, 44, fd, limit=120)
+            check_space(data if not status else b"", name)
+        finally:
+            filesystem_request(channel, 57, fd)
+
+
 @contextlib.contextmanager
 def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=False, service=None,
                   compositor=None, panel=None, on_mounted=None, extra=(), x11=()):
     def verify(probe):
+        check_writable_space(probe.shell)
         commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot, extra=extra, x11=x11)
         report.update(commands)
         try:
