@@ -162,12 +162,12 @@ id<MTLTexture> lx_metal_texture(uint32_t token) {
 }
 
 int lx_metal_fence(void *display, uint32_t token) {
-#ifdef LINXNU_WINIT
-    if (!desktop_wayland_complete(0)) return -1;
-#endif
     if (!token || token > SOURCE_SLOTS) return -1;
     unsigned slot = token-1;
     if (!events[slot]) {
+#ifdef LINXNU_WINIT
+        if (!desktop_wayland_complete(0)) return -1;
+#endif
         if (!lx_metal_required()) return 0;
         fputs("Metal transfers require ANGLE shared events\n",stderr);
         return -1;
@@ -182,7 +182,11 @@ int lx_metal_fence(void *display, uint32_t token) {
     EGLSync fence = create_sync(display,EGL_SYNC_METAL_SHARED_EVENT_ANGLE,attrs);
     if (!fence) return -1;
     flush_gl();
-    return destroy_sync(display,fence) ? 1 : -1;
+    EGLBoolean dropped = destroy_sync(display,fence);
+#ifdef LINXNU_WINIT
+    if (!desktop_wayland_complete(0)) return -1;
+#endif
+    return dropped ? 1 : -1;
 }
 
 int lx_metal_wait(id<MTLCommandBuffer> command, uint32_t token) {
@@ -380,6 +384,11 @@ static int finish_import(void *task) {
     return finish_transfer(command);
 }
 
+static int finish_immediate(id<MTLCommandBuffer> command) {
+    int ready = desktop_wayland_complete(0);
+    return finish_transfer(command) && ready;
+}
+
 static EGLSync import_fence(EGLDisplay display, id<MTLCommandBuffer> command) {
     if (!pipeline || !create_sync || !destroy_sync || !wait_sync ||
         !extension(query_string(display,EGL_EXTENSIONS),"EGL_ANGLE_metal_shared_event_sync"))
@@ -416,15 +425,16 @@ static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommand
     }
     [command commit];
     ++submitted;
-    if (!fence) return finish_transfer(command);
+    if (!fence) return finish_immediate(command);
     EGLBoolean accepted = wait_sync(display,fence,0);
     EGLBoolean dropped = destroy_sync(display,fence);
     if (!accepted || !dropped) {
         egl_error();
-        return finish_transfer(command) && !lx_metal_required();
+        return finish_immediate(command) && !lx_metal_required();
     }
     void *task = (__bridge_retained void *)command;
-    if (!desktop_wayland_defer(peer,task,finish_import)) return finish_import(task) && !lx_metal_required();
+    if (!desktop_wayland_defer(peer,task,finish_import))
+        return finish_immediate((__bridge_transfer id<MTLCommandBuffer>)task) && !lx_metal_required();
     ++deferred;
     return 1;
 }
@@ -490,7 +500,7 @@ void *lx_metal_snapshot(void *display, unsigned long peer, void *alias, size_t s
     @autoreleasepool {
         long page = sysconf(_SC_PAGESIZE);
         PFNEGLCREATEIMAGEKHRPROC create = lx_egl_resolve("eglCreateImageKHR");
-        if (!peer || !desktop_wayland_complete(0) || !create || !renderer_device ||
+        if (!peer || !create || !renderer_device ||
             page <= 0 || span%(size_t)page ||
             span > renderer_device.maxBufferLength || width > 8192 || height > 8192 ||
             !width || !height || width*height*4 > span ||

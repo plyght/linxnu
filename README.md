@@ -20,6 +20,8 @@ Click **Files** in Pond’s sidebar to browse the signed-in Linux user’s home 
 
 While the Bash panel or Files has focus, Option+E opens Files. Option+Return opens the installed Foot terminal if it appears in Apps. Control+Shift+Space toggles Apps search and Escape closes it. The first two shortcuts follow [Pond’s bindings](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/config/niri/cfg/keybinds.kdl#L8-L14) with Option as the modifier.
 
+Pond reads supported [Niri settings](tools/pond_niri.py) from the Linux account’s `~/.config/niri/config.kdl` and its Pond includes at launch. Workspace names, window gaps, column widths, borders, animations and navigation shortcuts carry over. Option acts as Mod. The session skips startup commands and leaves the Linux configuration untouched.
+
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
 
 To copy one document to Finder, launch Pond with `--drag-out --window`. Drag a file in PCManFM onto the arrow in the upper right. Hold the button until the Mac shows the filename, then drop it into Finder. The [file transfer](docs/storage-preflight.md#clipboard) is optional and leaves the original on Linux.
@@ -30,13 +32,13 @@ Pond starts with networking off. Adding `--network` to `--pond` lets Linux progr
 
 For experimental sound output, add `--require aplay` to setup and `--audio` to the Pond launch. The [ALSA adapter](loader/alsa.py) supports one verified ARM64 build and blocking 48 kHz stereo S16_LE playback. It sends PCM to the Mac’s default output. Sound is off by default. Recording, PulseAudio and PipeWire are unsupported.
 
-Add `--timing` to `--pond` for a local frame report on close. It separates the initial refresh request, display callbacks, Linux frames and Metal presentation timestamps. The last 512 frames can include idle gaps. A 120 Hz request alone cannot establish sustained 120 fps. Timing keeps display callbacks active while idle, which can use more power.
+Add `--timing` to `--pond` for a local frame report on close. It separates the initial refresh request, display callbacks, Linux frames and Metal presentation timestamps. The last 512 frames can include idle gaps. Niri can queue eight Metal imports and checks completion before handing each shared buffer back to its Linux client. A 120 Hz request alone cannot establish sustained 120 fps. Timing keeps display callbacks active while idle, which can use more power.
 
 Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](docs/storage-preflight.md) from the mounted home. The wallpaper stays in memory while the session runs. **Appearance** opens Pond’s five themes. On a read/write home, a selection changes the Linux account’s `theme.json`. A read-only session previews the theme until you close the desktop. Click the sidebar’s window count to switch windows across workspaces or show only the current workspace.
 
 When Linux apps send notifications, click the sidebar’s **Notifications** count to open Pond’s notification center. It shows up to eight active messages from the private Linux session bus. Escape returns to the desktop. Dismissed and expired messages leave the list. The center keeps no history on disk.
 
-To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.
+To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. Verified Bash and sh scripts can appear as terminal apps. Include the external commands they use at setup. [Program limits](docs/storage-preflight.md) still apply.
 
 For an installed X11 program, add `--x11-app NAME` to both `--setup` and `--pond`. Each launch opens its own Xwayland window in Niri. The installation needs Xwayland, xkbcomp and the keyboard data. The [X11 test](tests/x11_apps.py) checks pointer input in xeyes, 1× and 2× display scale with xwininfo, two-way text transfer with xsel and display reuse with xsetroot. X11 uses software drawing and has no TCP listener.
 

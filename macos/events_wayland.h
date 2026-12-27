@@ -79,20 +79,46 @@ struct upload_map {
 };
 static struct upload_map uploads[MAX_MAPS];
 static pthread_mutex_t delivery_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct {
-    word peer, failed;
+enum { MAX_DELIVERIES = 8 };
+struct delivery {
+    word peer;
     void *task;
     int (*finish)(void *);
+};
+static struct {
+    struct delivery items[MAX_DELIVERIES];
+    unsigned count, peak, pressure;
 } delivery;
+
+static int finish_deliveries(word peer) {
+    int ok = 1;
+    unsigned keep = 0;
+    for (unsigned i = 0; i < delivery.count; ++i) {
+        struct delivery item = delivery.items[i];
+        if (!peer || peer == item.peer) {
+            if (item.task && item.finish(item.task)) continue;
+            item.task = NULL;
+            ok = 0;
+        }
+        delivery.items[keep++] = item;
+    }
+    delivery.count = keep;
+    return ok;
+}
 
 int desktop_wayland_defer(word peer, void *task, int (*finish)(void *)) {
     if (!peer || !task || !finish) return 0;
     pthread_mutex_lock(&delivery_lock);
-    int ok = !delivery.task && !delivery.failed;
+    int ok = 1;
+    for (unsigned i = 0; i < delivery.count; ++i)
+        if (!delivery.items[i].task || delivery.items[i].task == task) ok = 0;
+    if (ok && delivery.count == MAX_DELIVERIES) {
+        ++delivery.pressure;
+        ok = finish_deliveries(delivery.items[0].peer);
+    }
     if (ok) {
-        delivery.peer = peer;
-        delivery.task = task;
-        delivery.finish = finish;
+        delivery.items[delivery.count++] = (struct delivery){peer, task, finish};
+        if (delivery.count > delivery.peak) delivery.peak = delivery.count;
     }
     pthread_mutex_unlock(&delivery_lock);
     return ok;
@@ -100,11 +126,7 @@ int desktop_wayland_defer(word peer, void *task, int (*finish)(void *)) {
 
 int desktop_wayland_complete(word peer) {
     pthread_mutex_lock(&delivery_lock);
-    if (delivery.task && (!peer || delivery.peer == peer)) {
-        if (!delivery.finish(delivery.task)) delivery.failed = delivery.peer;
-        delivery.task = NULL;
-    }
-    int ok = !delivery.failed || (peer && peer != delivery.failed);
+    int ok = finish_deliveries(peer);
     pthread_mutex_unlock(&delivery_lock);
     return ok;
 }
@@ -129,8 +151,10 @@ static void display_reset(void) {
     pool_socket = -1;
 #endif
 #ifdef LINXNU_WINIT
-    desktop_wayland_complete(0);
     pthread_mutex_lock(&delivery_lock);
+    finish_deliveries(0);
+    if (delivery.peak)
+        fprintf(stderr, "Wayland import queue %u peak pending, %u capacity drains\n", delivery.peak, delivery.pressure);
     memset(&delivery, 0, sizeof delivery);
     pthread_mutex_unlock(&delivery_lock);
     pthread_mutex_lock(&ticket_lock);

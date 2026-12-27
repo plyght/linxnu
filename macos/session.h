@@ -13,7 +13,8 @@ enum {
 };
 typedef unsigned long slot;
 enum { SESSION_NAME = 32, SESSION_HOME = sizeof "/home/" + SESSION_NAME, SESSION_ACCOUNT = 0x10001,
-       SESSION_CHECK_COMMAND = 0x10002, SESSION_WAL_REGION = 0x10003 };
+       SESSION_CHECK_COMMAND = 0x10002, SESSION_WAL_REGION = 0x10003, SESSION_POND_NIRI = 0x10004 };
+#define SESSION_POND_CONFIG "/run/linxnu-niri.kdl"
 enum { SESSION_WAL_BYTES = 32768, SESSION_WAL_REGIONS = 32, SESSION_WAL_MAP = 0x10000001 };
 struct session_profile {
     char home[sizeof "HOME=/home/" + SESSION_NAME], user[sizeof "USER=" + SESSION_NAME];

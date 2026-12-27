@@ -484,9 +484,18 @@ class Desktop:
 
 
 @contextlib.contextmanager
-def desktop(command, cwd, config, output, errors, image=None, notify=None, root=None, export=None, drop=None):
+def desktop(command, cwd, config, output, errors, image=None, notify=None, root=None, export=None, drop=None,
+            *, layout=None):
     if sum(option is not None for option in (config, image, root)) != 1:
         raise ValueError("Expected one Niri configuration source")
+    filename = "config.kdl"
+    if layout is not None:
+        if root is None or not isinstance(layout, bytes) or not 0 < len(layout) <= 16384 or b"\0" in layout:
+            raise ValueError("Invalid Pond session settings")
+        status, _ = filesystem_request(root.compositor, 0x10004, body=layout)
+        if status:
+            raise ValueError("Could not install the private Pond session settings")
+        filename = "/run/linxnu-niri.kdl"
     host, guest = socket.socketpair()
     with host, guest, contextlib.ExitStack() as stack:
         args = list(command)
@@ -514,7 +523,7 @@ def desktop(command, cwd, config, output, errors, image=None, notify=None, root=
             source = subprocess.DEVNULL
             fds.append(image.fileno())
             env = root_env(image)
-        args.extend(["--config", "config.kdl"])
+        args.extend(["--config", filename])
         with launch(args, pass_fds=fds, cwd=cwd, env=env, stdin=source, stdout=output, stderr=errors) as niri:
             guest.close()
             if root is not None:

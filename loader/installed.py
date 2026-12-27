@@ -228,14 +228,21 @@ class Files:
         graph.append(parser)
         self.module_libraries(graph, parser.needed)
 
-    def command(self, name, names, first, scripts):
+    def command(self, name, names, first, scripts, *, helpers=None):
         path = Path("usr/bin", name)
         if path not in self:
             require(first and path in self.script_data, "missing installed executable " + name)
             data = self.script_data[path]
             header = data.split(b"\n", 1)[0][2:].strip(b" \t")
             if header.startswith(b"/usr/bin/env"):
-                require("env" in names, "include env with installed env scripts")
+                require(header.split() in ([b"/usr/bin/env", b"bash"], [b"/usr/bin/env", b"sh"]) and name != "env",
+                        "unsupported env interpreter")
+                if "env" in names:
+                    require(Path("usr/bin/env") in self, "expected an installed helper executable env")
+                else:
+                    require(helpers is not None, "include env with installed env scripts")
+                    if "env" not in helpers:
+                        helpers.append("env")
             if path in (PYDOC, PYCONFIG) or header == b"/usr/bin/python3.14":
                 require(path in (PYDOC, PYCONFIG) and name in self.inventory(), "unapproved Python command")
                 if not self.python:
@@ -261,14 +268,14 @@ class Files:
             self.python_extensions(graph)
         return graph
 
-    def programs(self, names):
+    def programs(self, names, *, helpers=None):
         require(len(set(names)) == len(names) and 0 < len(names) <= MAX_IMAGES,
                 "empty or duplicate program list")
         require(all(NAME.fullmatch(name) for name in names), "expected program basenames")
         graphs = []
         scripts = {}
         for name in names:
-            graph = self.command(name, names, graphs[0] if graphs else None, scripts)
+            graph = self.command(name, names, graphs[0] if graphs else None, scripts, helpers=helpers)
             if graph:
                 graphs.append(graph)
         self.scripts = scripts
@@ -283,7 +290,22 @@ class Files:
         available = self.inventory()
         for name in names:
             require(name in available, "required command missing from inventory " + name)
-        graphs = self.programs(names)
+        dependencies = [] if desktop else None
+        graphs = self.programs(names, helpers=dependencies)
+
+        def helper_graphs(helpers):
+            result = []
+            for helper in helpers:
+                require(helper in available, "missing installed helper " + helper)
+                graph = self.command(helper, names, graphs[0], self.scripts)
+                require(graph, "expected an installed helper executable " + helper)
+                result.append(graph)
+            return result
+
+        if dependencies:
+            require(len(names) + len(dependencies) <= limit, "command limit reached for script interpreter")
+            graphs.extend(helper_graphs(dependencies))
+            names.extend(dependencies)
         bundle = Bundle(linux, adjacent=True, desktop=desktop, profile=profile)
 
         def include(target, graph):
@@ -316,9 +338,11 @@ class Files:
             nonlocal bundle
             saved = self.images.copy(), self.paths.copy(), self.script_data.copy(), self.scripts.copy(), self.bytes
             try:
-                graph = self.command(name, names, graphs[0], self.scripts) if name else None
-                target = bundle
                 helpers = []
+                graph = None
+                if name is not None:
+                    graph = self.command(name, names, graphs[0], self.scripts, helpers=helpers if desktop else None)
+                target = bundle
                 if name is None or (graph and graphical_x11(graph)):
                     helpers = [helper for helper in X11_SUPPORT if helper not in names]
                     require(len(names) + len(helpers) + bool(name) <= limit, "command limit reached for X11")
@@ -326,14 +350,14 @@ class Files:
                         path = Path("usr/bin", helper)
                         require(helper in available and path not in self.scripts and path not in self.unavailable,
                                 "missing installed X11 support " + helper)
-                    if helpers:
-                        target = copy.copy(bundle)
-                        target.objects = bundle.objects.copy()
-                        target.programs = bundle.programs.copy()
-                        dependencies = [self.command(helper, names, graphs[0], self.scripts) for helper in helpers]
-                        require(all(dependencies), "expected an X11 helper executable")
-                        for dependency in dependencies:
-                            include(target, dependency)
+                elif helpers:
+                    require(len(names) + len(helpers) + 1 <= limit, "command limit reached for script interpreter")
+                if helpers:
+                    target = copy.copy(bundle)
+                    target.objects = bundle.objects.copy()
+                    target.programs = bundle.programs.copy()
+                    for dependency in helper_graphs(helpers):
+                        include(target, dependency)
                 if graph:
                     include(target, graph)
                 elif name:

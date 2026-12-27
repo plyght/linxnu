@@ -339,7 +339,7 @@ mac-media-selected-check: mac-partition mac-persistence-writer mac-media-fixture
 arm-media-rw: arm-desktop-root arm-quickshell-root build/ref-persistence.o
 	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/ref-desktop-root.s build/ref-persistence.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-mounted-rw
 arm-media-rw-check: arm-media-rw arm-media-ready arm-persistence-writer
-	python3 -B tests/partition_mount.py --linux $(WINIT_RUN)
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/partition_mount.py --linux $(WINIT_RUN)
 MAC_SESSION = -DDISTRO -DSESSION $(MAC_SH) macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/session.S build/busybox.s
 
 .PHONY: linux-durability mac-durability
@@ -802,8 +802,8 @@ mac-foot: mac-workstation
 	python3 -B tests/desktop_files.py build/desktop-roots/ext4.img $(NOTIFICATION_APPS) build/desktop-root build/dbus-daemon
 .PHONY: arm-egl-commands mac-egl-commands
 EGL_COMMANDS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS -DLINXNU_CLIENT_EGL -DWAYLAND_EGL macos/events.c macos/client_egl.c wayland/egl.c
-SELECTED_COMMANDS ?= cat mg seq sort wc weston-simple-egl weston-simple-shm
-SELECTED_LIMIT ?= 14
+SELECTED_COMMANDS ?= bashbug cat mg mkdir seq sort wc weston-simple-egl weston-simple-shm
+SELECTED_LIMIT ?= 16
 SELECTED_FLAGS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos/events.c
 .PHONY: arm-selected-desktop mac-selected-desktop arm-selected-check mac-selected-check
 arm-selected-desktop: arm-inspect arm-winit-root arm-quickshell-root arm-bus

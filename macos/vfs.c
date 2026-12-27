@@ -715,20 +715,33 @@ static long script_program(struct packet *packet, slot *out) {
 }
 
 #ifdef LINXNU_NIRI_ROOT
-static int prepared_executable(const char *name) {
+static int prepared_executable(struct packet *packet) {
+    const char *name = (const char *)packet->bytes;
     if (strncmp(name, "/usr/bin/", 9) || !name[9] || strchr(name + 9, '/')) return 0;
-    for (slot i = 0; i < bundle_count; ++i) {
-        const struct program *program = &bundle_programs[i];
-        if (!program->count || program->objects[0] >= glibc_count) return 0;
-        const struct source *source = &bundle_files[program->objects[0]];
+    for (slot i = 0; i < bundle_count + bundle_extra_count; ++i) {
+        const struct source *source;
+        int script = i >= bundle_count;
+        if (script) {
+            const struct dependency *extra = &bundle_extras[i - bundle_count];
+            if (extra->program != BUNDLE_SCRIPT) continue;
+            source = &extra->file;
+        } else {
+            const struct program *program = &bundle_programs[i];
+            if (!program->count || program->objects[0] >= glibc_count) return 0;
+            source = &bundle_files[program->objects[0]];
+        }
         if (!source_hashes(source) || strcmp(source->path, name)) continue;
         slot how[] = {04000, 0, 5};
         long fd = call(437, CWD, (long)name, (long)how, sizeof how, 0);
         if (fd < 0) return 0;
         unsigned info[32] = {0};
-        int ok = !call(80, fd, (long)info, 0, 0, 0) && info[4] == 0100755 &&
+        int ok = !call(80, fd, (long)info, 0, 0, 0) && (info[4] == 0100755 || (script && info[4] == 0100555)) &&
                  info[6] == 0 && protected_source(fd);
         if (close_linux(fd) || !ok) return 0;
+        if (script) {
+            slot size = 0;
+            return script_program(packet, &size) >= 0 && size == sizeof(struct script_command);
+        }
         return executable(name) == (long)i;
     }
     return 0;
@@ -813,6 +826,8 @@ static long translate_flags(slot flags) {
 }
 
 #ifdef LINXNU_SESSION_CONFIG
+static long pond_config = -1;
+
 static struct {
     const char *path;
     int fd;
@@ -847,6 +862,16 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     if (nr == 220) return replicate(s, passed);
     if (passed >= 0) return -22;
     if (nr == 81) return p->size ? -22 : single(nr, 0);
+#ifdef LINXNU_SESSION_CONFIG
+    if (nr == SESSION_POND_NIRI) {
+        if (s != peers || !s->graphical || pond_config < 0) return -13;
+        if (x || y || z || !p->size || p->size > 16384 || memchr(name, 0, p->size)) return -22;
+        long target = pond_config;
+        pond_config = -1;
+        long n = call(64, target, path, p->size, 0, 0);
+        return close_linux(target) || n != (long)p->size ? -5 : 0;
+    }
+#endif
 #ifdef LINXNU_SESSION_USER
     if (nr == SESSION_WAL_REGION) return p->size ? -22 : wal_region(s, x, fd, y, z);
     if (nr == SESSION_ACCOUNT) {
@@ -1021,7 +1046,7 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             long rc = call(nr, dir, path, y, z, 0);
 #if defined(BUNDLE) && defined(LINXNU_NIRI_ROOT)
             if (rc == -13 && y == 1 && (nr == 48 || z == 0 || z == 512) &&
-                dir == CWD && prepared_executable(name)) return 0;
+                dir == CWD && prepared_executable(p)) return 0;
 #endif
             return rc;
         }
@@ -1611,6 +1636,12 @@ static int session_config(struct runtime *fs) {
             ram_directory(fs, path, SAFE | NO_DEV, 0755)) return -1;
     }
     if (desktop_assets(kernel)) return -1;
+#ifdef LINXNU_SESSION_USER
+    if (account.name) {
+        pond_config = open_linux(CWD, SESSION_POND_CONFIG, 0301, 0444);
+        if (pond_config < 0) return -1;
+    }
+#endif
     for (int i = 0; i < CONFIG_DIRS; ++i) {
         const char *path = config_dirs[i].path;
         if (read_only(path, SAFE | NO_DEV)) return -1;
@@ -1662,6 +1693,8 @@ static int runtime_session(int (*child)(int), const int *channels) {
     if (enter && (single(SETRESUID, 0) || single(SETRESGID, 0))) result = -1;
 #endif
 #ifdef LINXNU_SESSION_CONFIG
+    if (pond_config >= 0 && close_linux(pond_config)) result = -1;
+    pond_config = -1;
     for (int i = 0; i < CONFIG_DIRS; ++i) {
         if (config_dirs[i].fd >= 0 && close_linux(config_dirs[i].fd)) result = -1;
         config_dirs[i].fd = -1;

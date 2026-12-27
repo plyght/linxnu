@@ -554,8 +554,11 @@ checks Metal support in Niri, Quickshell and any selected GLES command
 runner. Niri tries a 67 by 5 pixel BGRA image with tightly packed rows.
 It uses a [Metal buffer-to-texture copy](https://developer.apple.com/documentation/metal/mtlblitcommandencoder)
 and compares all the bytes. During normal display, it uses the same copy
-for registered BGRA frames and waits for completion before releasing
-the source buffer. A failed check stops the launch. The same
+for registered BGRA frames. Niri can queue up to eight imports before
+draining the oldest. It checks the GPU result before replying to the
+client that owns each source buffer. The import log reports queue depth,
+capacity drains, completion waits on the CPU and GPU time separately.
+A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
 
@@ -636,6 +639,15 @@ Foot for terminal apps. It refuses an unavailable selection during the
 read-only check. The menu accepts no command arguments. An executable
 that needs other services, plugins or system calls may still fail after
 launch. Use only programs you trust with the selected account and files.
+
+For a shell script in `/usr/bin`, prepare its name, Foot and any external
+commands the script calls. The desktop selector adds the installed
+`env` executable for supported `#!/usr/bin/env bash` and
+`#!/usr/bin/env sh` scripts. This takes one command slot. Launch with
+`--terminal-app NAME` to use Foot. Only verified scripts are listed.
+The test runs the Arch Linux `bashbug --version` script with `mkdir`
+available. Interactive bug reporting and arbitrary script dependencies
+are outside that check.
 
 With `--installed-apps`, setup checks each graphical launcher's linked
 libraries. A dependency on libX11 or libxcb without libwayland-client
@@ -917,6 +929,23 @@ with the old file open must reopen it to see the new contents.
 After an interrupted write, preserve any hidden `.linxnu-*` file
 until you have checked both versions. Unsaved typing exists only in
 the editor. Closing the entire desktop can discard it.
+
+At launch, Pond reads the account's `~/.config/niri/config.kdl` and
+the [Pond configuration](https://github.com/bflycomputer/pond-interface/tree/259c8bdf6525ef02fb39860ad6ade832765e3aad/config/niri)
+includes for layout, animation, input and shortcuts under `cfg/`.
+It recognizes the [packaged shell link](https://github.com/bflycomputer/pond-pkgbuilds/blob/accc7f8ddb0cd761010243db2f463c0601d8d9a3/pond-interface/pond-shell/PKGBUILD#L68-L80)
+to `/usr/share/pond-interface/config/niri/shell` for layout and animation
+defaults. Each file is limited to 16 KiB. Home files must belong to the
+Linux user and packaged files to root. The reader skips unsafe links,
+writable-by-others files and unsupported syntax.
+
+Niri gets a private, temporary configuration with up to 32 named
+workspaces, column widths, gaps, borders, focus rings, supported
+animations, workspace switching and up to 128 window management shortcuts.
+Option acts as Mod. Control+F11, Control+Shift+Space, Option+E and
+Option+Return stay reserved. The importer skips startup commands, custom
+shaders and launch bindings. It leaves the installed files unchanged.
+The bundled layout applies when no supported settings are available.
 
 With `--pond-sidebar`, the sidebar reads the signed-in user's
 [theme](https://github.com/bflycomputer/pond-interface/blob/259c8bdf6525ef02fb39860ad6ade832765e3aad/shell/Theme.qml)

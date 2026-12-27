@@ -411,6 +411,9 @@ long ash_syscall(const word *r) {
 #ifdef LINXNU_WINIT
     if (r[8] == 56 && (int)r[0] == -100 && !(r[2] & ~(word)02000000)) {
         const char *path = session_cursor_file(r[1], valid);
+#ifdef LINXNU_WINIT_ROOT
+        if (!path && glibc_path(r[1], SESSION_POND_CONFIG)) path = SESSION_POND_CONFIG;
+#endif
         if (path) {
             word request[9] = {(word)path, r[2], [8] = STREAM_OPEN};
             return dispatch(request, NULL, NULL, NULL);
@@ -920,7 +923,8 @@ int main(int argc, char **argv) {
     int libraries = argc == 2 && !strcmp(argv[1], "--list-command-libraries");
     int graphics = argc == 2 && !strcmp(argv[1], "--list-command-graphics");
     if (graphics || libraries || (argc == 2 && !strcmp(argv[1], "--list-commands"))) {
-        if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT) return 125;
+        if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT ||
+            bundle_extra_count > BUNDLE_LIMIT) return 125;
         for (slot i = 0; i < bundle_count; ++i) {
 #ifndef LINXNU_CLIENT_EGL
             if (bundle_egl[i]) continue;
@@ -941,6 +945,13 @@ int main(int argc, char **argv) {
                 }
             }
             if (putchar('\n') == EOF) return 125;
+        }
+        for (slot i = 0; i < bundle_extra_count; ++i) {
+            const struct dependency *item = &bundle_extras[i];
+            if (item->program != BUNDLE_SCRIPT) continue;
+            const char *path = item->file.path;
+            if (!memchr(path, 0, sizeof item->file.path) || strncmp(path, "/usr/bin/", 9) || !path[9] ||
+                strpbrk(path + 9, "/\t\r\n") || printf("%s%s\n", path, graphics ? "\tdefault" : "") < 0) return 125;
         }
         return fflush(stdout) == EOF ? 125 : 0;
     }
@@ -1091,7 +1102,8 @@ int main(int argc, char **argv) {
     }
 #endif
 #ifdef LINXNU_WINIT_ROOT
-    if (argc != 3 || strcmp(argv[1], "--config") || strcmp(argv[2], "config.kdl")) return 64;
+    if (argc != 3 || strcmp(argv[1], "--config") ||
+        (strcmp(argv[2], "config.kdl") && (root_fd < 0 || strcmp(argv[2], SESSION_POND_CONFIG)))) return 64;
 #elif defined(LINXNU_QT_ROOT)
     if (argc != 2 || strcmp(argv[1], "--no-color")) return 64;
 #if defined(LINXNU_POND) && defined(LINXNU_QT_EGL)

@@ -30,6 +30,7 @@ check-desktop-imports:
 	python3 -ISB -Werror tests/selection_text.py
 	python3 -ISB -Werror tests/wayland_export_paths.py
 	python3 -ISB -Werror tests/home_browser.py
+	python3 -ISB -Werror tests/pond_niri_config.py
 	python3 -ISB -Werror tests/wallpaper_png.py
 	python3 -ISB -Werror tests/terminal_grid.py
 	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline

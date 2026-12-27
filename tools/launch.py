@@ -15,7 +15,7 @@ from applications import FOOT, available, discovered_menu, menu
 from file_drop import drops
 from file_export import exports, file_channel
 from home_files import home_files
-from pond_settings import preferences
+from pond_settings import niri_config, preferences
 from pcm_output import Playback
 from private_bus import session_bus
 from pty_bridge import terminal_stream
@@ -253,12 +253,14 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         helper = BUILD / "playback"
         if helper.is_symlink() or not helper.is_file() or not os.access(helper, os.X_OK):
             raise FileNotFoundError("Build the audio helper with make build/playback first.")
+    layout = niri_config(root, identity[0]) if sidebar and identity is not None else None
     sound = contextlib.closing(Playback([BUILD / "playback"])) if audio else contextlib.nullcontext()
     parent, window = socket.socketpair()
     with parent, window, timing_output(timing) as output, sound as playback, file_channel(drag_out) as (
             listener, sender), file_channel(drag_in) as (inbox, drop), session_bus(
             [BUILD / "dbus-daemon"], cwd, errors, identity=identity, network=network, playback=playback) as bus, desktop(
-                command, cwd, None, output, errors, notify=window, root=root, export=sender, drop=drop) as (session, niri):
+                command, cwd, None, output, errors, notify=window, root=root, export=sender, drop=drop,
+                layout=layout) as (session, niri):
         window.close()
         for endpoint in (sender, drop):
             if endpoint is not None:

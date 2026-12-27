@@ -17,18 +17,18 @@ from uuid import uuid4
 from attached import Rejected, attached, device_pair, diagnostic, require
 from app_menu import click
 from applications import fork_connection
-from desktop_commands import KEYS, send_input, type_line
+from desktop_commands import KEYS, captures, dismiss, send_input, type_line
 from durability import check_filesystem, digest
 from editor_session import control
 from foot import focused
 from launcher import check_log, check_timing, close_window, wait_window
 from launch import metal_buffers, mounted_workstation, running
 from metal_desktop import check as check_transfers
-from pond_settings import NOFOLLOW, Preferences, Unavailable
+from pond_settings import NOFOLLOW, Preferences, Unavailable, niri_config
 from pond_sidebar import BASE
 from pty_bridge import terminal_stream
 from shared_root import CWD, HEADER, REPLY, call, read
-from session import (client_env, command_stream, filesystem_request, media_handles, root_handles, root_service,
+from session import (client_env, command_stream, desktop, filesystem_request, media_handles, root_handles, root_service,
                      selection_bytes, session_owner, shared_root)
 from volumes import digest as disk_digest, table
 
@@ -52,6 +52,13 @@ COMMAND = 'umask 077; test "$(cat original)" = before && echo changed > original
 FILES = {b"original": b"changed\n", b"new-note": b"ordinary\n"}
 INSTALLED = ("bash", "cat", "foot", "mg", "weston-simple-egl")
 BACKGROUND = b"Linux background syncfs complete\n"
+NIRI = {
+    b".config/niri/config.kdl\0": (b'workspace "Studio"\nworkspace "Inbox"\ninclude "./cfg/layout.kdl"\n'
+                                  b'include "./cfg/keybinds.kdl"\n'),
+    b".config/niri/cfg/layout.kdl\0": b'layout { gaps 14; }\nanimations { workspace-switch { off; }; }\n',
+    b".config/niri/cfg/keybinds.kdl\0": (b'binds { Ctrl+F10 { focus-workspace "Inbox"; }; '
+                                        b'Ctrl+F9 { focus-workspace "Studio"; }; }\n'),
+}
 
 
 def offline_mount_status():
@@ -400,6 +407,49 @@ def prepare_theme(channel, peer):
     print("PASS Pond theme persisted, read-only, locked, stale, linked and malformed settings refused", flush=True)
 
 
+def prepare_layout(root):
+    channel = root.shell
+    require(niri_config(root, 1100) is None, "Missing Niri configuration should keep the session defaults")
+    for name in (b".config/niri\0", b".config/niri/cfg\0"):
+        call(channel, 34, CWD, 0o700, body=name)
+    for path, data in NIRI.items():
+        call(channel, 56, CWD, NOFOLLOW | 0o301, 0o600, body=path)
+        call(channel, 64, body=data, expected=len(data))
+        call(channel, 57)
+    settings = niri_config(root, 1100)
+    require(settings and b"gaps 14;" in settings and b"Ctrl+F9" in settings and b"include" not in settings,
+            "Missing or unfiltered Pond layout")
+    call(channel, 0x10004, body=settings, expected=-13)
+    call(root.panel, 0x10004, body=settings, expected=-13)
+    call(root.compositor, 0x10004, body=b"\0", expected=-22)
+    return settings
+
+
+def verify_layout(channel, session):
+    path = b"/run/linxnu-niri.kdl\0"
+    call(channel, 56, CWD, 1, body=path, expected=-13)
+    call(channel, 56, CWD, NOFOLLOW, body=path)
+    try:
+        info = call(channel, 80)
+        require(struct.unpack_from("<3I", info, 16) == (0o100444, 1, 0), "Unprotected session configuration")
+        length, = struct.unpack_from("<Q", info, 48)
+        require(b"gaps 14;" in call(channel, 63, 0, 16384, expected=length), "Missing custom Niri layout")
+    finally:
+        call(channel, 57)
+    for key, name in ((68, "Inbox"), (67, "Studio")):
+        send_input(session.seat, ((1, 29, 1), (1, key, 1), (1, key, 0), (1, 29, 0)))
+        deadline = time.monotonic() + 12
+        while not any(w["is_focused"] and w["name"] == name for w in session.request("Workspaces")["Workspaces"]):
+            require(time.monotonic() < deadline, "Niri missed an installed workspace binding")
+            time.sleep(0.02)
+    print("PASS Pond loaded the Linux layout and changed named workspaces with the installed shortcuts", flush=True)
+
+
+def layout_readback(channel):
+    require(all(setting_value(channel, path, data) for path, data in NIRI.items()), "Installed Niri files changed")
+    print("PASS original Niri settings unchanged on a read-only remount", flush=True)
+
+
 def prepare_clock(root):
     with fork_connection(root.shell) as peer:
         state = Preferences(peer, 1100, True)
@@ -583,6 +633,13 @@ def linux(kind, prefix, source):
                 before_clients(root, report)
                 file_sync(root)
                 prepare_clock(root)
+                if kind == "ext4":
+                    settings = prepare_layout(root)
+                    with tempfile.TemporaryFile() as frames, desktop(
+                            binary("root-winit"), work, None, frames, errors, root=root, layout=settings) as (session, niri):
+                        stream = captures(frames, niri)
+                        dismiss(session, stream, next(stream))
+                        verify_layout(root.shell, session)
                 with command_stream(binary("ref-desktop-root"), root, work, errors) as (terminal, shell):
                     terminal.settimeout(45)
                     terminal.sendall((COMMAND + " && cat original new-note && exit 0; exit 1\n").encode("ascii"))
@@ -609,6 +666,8 @@ def linux(kind, prefix, source):
                     contents(root)
                     require(clock_value(root.shell, b"24"), "Linux clock setting did not persist")
                     require(theme_value(root.shell, b"daylight"), "Linux theme did not persist")
+                    if kind == "ext4":
+                        layout_readback(root.shell)
                     if kind == "btrfs-split":
                         call(root.shell, 56, CWD, 0, body=b"synced-note\0")
                         require(call(root.shell, 63, 0, 256, expected=len(synced)) == synced, "Lost synced document")
@@ -794,6 +853,7 @@ def device(kind, *, selected=False):
                     if selected:
                         require(set(report) == set(INSTALLED), "Wrong command selection")
                         prepare_clock(root)
+                        prepare_layout(root)
                     refused(writer, device_handles(selection), work, stage=b"claim")
                     peer = fork_connection(root.shell) if selected else contextlib.nullcontext()
                     with peer as observer, mounted_workstation(
@@ -802,6 +862,7 @@ def device(kind, *, selected=False):
                             show_apps=True, verified=report, identity=session_owner(root, USER), drag_in=selected) as state:
                         original = wait_window(state, errors, fullscreen)
                         if selected:
+                            verify_layout(observer, state[0])
                             edit_in_pond(state, original, observer)
                         else:
                             type_line(state[0].seat, COMMAND + " && exit 21; exit 22")
@@ -831,6 +892,7 @@ def device(kind, *, selected=False):
                     require(theme_value(root.shell, b"daylight"), "Pond theme did not survive reattachment")
                     require(setting_value(root.shell, POND_DOCUMENT, POND_TEXT),
                             "Pond document did not survive reattachment")
+                    layout_readback(root.shell)
                     print("PASS reattached Linux home contains Pond's document with its owner and mode", flush=True)
                     terminal_readback([BUILD / "fixture-shell-desktop"], root, work, log)
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")

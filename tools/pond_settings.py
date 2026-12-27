@@ -27,10 +27,122 @@ class Unavailable(Exception):
     pass
 
 
-class Preferences:
-    def __init__(self, channel, uid, writable):
+class SettingsFiles:
+    def __init__(self, channel, uid):
         self.channel = channel
         self.uid = uid
+
+    def request(self, number, *args, body=b"", limit=0, missing=False):
+        status, data = filesystem_request(self.channel, number, *args, limit=limit, body=body)
+        if status == -2 and missing:
+            return None
+        if status < 0 or (limit and len(data) != limit):
+            raise Unavailable
+        return data if limit else status
+
+    def mount_mode(self):
+        fd = self.request(56, AT_FDCWD, DIRECTORY | NOFOLLOW | NONBLOCK, body=b".\0")
+        try:
+            info = self.request(44, fd, limit=120)
+        finally:
+            self.request(57, fd)
+        kind, = struct.unpack_from("<Q", info)
+        flags, = struct.unpack_from("<Q", info, 80)
+        if kind not in (0xEF53, 0x9123683E):
+            raise Unavailable
+        return "ro" if flags & 1 else "rw"
+
+    @contextlib.contextmanager
+    def folder(self, create, *, parts=(b".config\0", b"pond-interface\0")):
+        with contextlib.ExitStack() as stack:
+            flags = DIRECTORY | NOFOLLOW | NONBLOCK
+            parent = self.request(56, AT_FDCWD, flags, body=b".\0")
+            stack.callback(self.request, 57, parent)
+            for part in parts:
+                fd = self.request(56, parent, flags, body=part, missing=True)
+                if fd is None:
+                    if not create:
+                        yield None
+                        return
+                    self.request(34, parent, 0o700, body=part)
+                    self.request(82, parent)
+                    fd = self.request(56, parent, flags, body=part)
+                stack.callback(self.request, 57, fd)
+                info = self.request(80, fd, limit=128)
+                mode, _, owner = struct.unpack_from("<III", info, 16)
+                if not stat.S_ISDIR(mode) or owner != self.uid or mode & 0o022:
+                    raise Unavailable
+                parent = fd
+            yield parent
+
+    def inspect(self, fd, *, limit=4096):
+        info = self.request(80, fd, limit=128)
+        mode, links, owner = struct.unpack_from("<III", info, 16)
+        size, = struct.unpack_from("<Q", info, 48)
+        if not stat.S_ISREG(mode) or owner != self.uid or links != 1 or not 0 < size <= limit or mode & 0o022:
+            raise Unavailable
+        return info[:32], self.request(67, fd, size, limit=size)
+
+    def read(self, parent, name, *, limit=4096):
+        fd = self.request(56, parent, NOFOLLOW | NONBLOCK, body=name, missing=True)
+        if fd is None:
+            return None
+        try:
+            return self.inspect(fd, limit=limit)
+        finally:
+            self.request(57, fd)
+
+
+def niri_config(root, uid):
+    from pond_niri import MAX_FILE, configure, selected_files
+
+    home = (b".config\0", b"niri\0")
+    shared = b"/usr/share/pond-interface/config/niri/shell"
+    with fork_connection(root.shell) as channel:
+        source = SettingsFiles(channel, uid)
+        package = SettingsFiles(channel, 0)
+        try:
+            with source.folder(False, parts=home) as folder:
+                if folder is None:
+                    return None
+                config = source.read(folder, b"config.kdl\0", limit=MAX_FILE)
+                if config is None:
+                    return None
+                files = {"config.kdl": config[1]}
+                active = selected_files(config[1])
+                if any(name.startswith("cfg/") for name in active):
+                    with contextlib.suppress(Unavailable), source.folder(False, parts=(*home, b"cfg\0")) as cfg:
+                        if cfg is not None:
+                            for name in ("layout.kdl", "animation.kdl", "input.kdl", "keybinds.kdl"):
+                                entry = "cfg/" + name
+                                if entry in active:
+                                    with contextlib.suppress(Unavailable):
+                                        record = source.read(cfg, name.encode("ascii") + b"\0", limit=MAX_FILE)
+                                        if record is not None:
+                                            files[entry] = record[1]
+                active = selected_files(config[1], files)
+                if not any(name.startswith("shell/") for name in active):
+                    return configure(files)
+                link, path = filesystem_request(channel, 78, folder, 256, body=b"shell\0", limit=256)
+                if link == len(shared) and path == shared:
+                    for name in ("shell/layout.kdl", "shell/animation.kdl"):
+                        if name not in active:
+                            continue
+                        path = shared + b"/" + name.split("/")[1].encode("ascii") + b"\0"
+                        with contextlib.suppress(Unavailable):
+                            fd = package.request(437, AT_FDCWD, NONBLOCK, 5, body=path)
+                            try:
+                                files[name] = package.inspect(fd, limit=MAX_FILE)[1]
+                            finally:
+                                package.request(57, fd)
+        except Unavailable:
+            return None
+    return configure(files)
+
+
+class Preferences(SettingsFiles):
+    def __init__(self, channel, uid, writable):
+        super().__init__(channel, uid)
         self.home_mode = None
         self.writable = False
         self.theme = "daylight"
@@ -77,66 +189,6 @@ class Preferences:
             if len(pairs) != 1:
                 return
         self.theme_readable = True
-
-    def request(self, number, *args, body=b"", limit=0, missing=False):
-        status, data = filesystem_request(self.channel, number, *args, limit=limit, body=body)
-        if status == -2 and missing:
-            return None
-        if status < 0 or (limit and len(data) != limit):
-            raise Unavailable
-        return data if limit else status
-
-    def mount_mode(self):
-        fd = self.request(56, AT_FDCWD, DIRECTORY | NOFOLLOW | NONBLOCK, body=b".\0")
-        try:
-            info = self.request(44, fd, limit=120)
-        finally:
-            self.request(57, fd)
-        kind, = struct.unpack_from("<Q", info)
-        flags, = struct.unpack_from("<Q", info, 80)
-        if kind not in (0xEF53, 0x9123683E):
-            raise Unavailable
-        return "ro" if flags & 1 else "rw"
-
-    @contextlib.contextmanager
-    def folder(self, create):
-        with contextlib.ExitStack() as stack:
-            flags = DIRECTORY | NOFOLLOW | NONBLOCK
-            parent = self.request(56, AT_FDCWD, flags, body=b".\0")
-            stack.callback(self.request, 57, parent)
-            for part in (b".config\0", b"pond-interface\0"):
-                fd = self.request(56, parent, flags, body=part, missing=True)
-                if fd is None:
-                    if not create:
-                        yield None
-                        return
-                    self.request(34, parent, 0o700, body=part)
-                    self.request(82, parent)
-                    fd = self.request(56, parent, flags, body=part)
-                stack.callback(self.request, 57, fd)
-                info = self.request(80, fd, limit=128)
-                mode, _, owner = struct.unpack_from("<III", info, 16)
-                if not stat.S_ISDIR(mode) or owner != self.uid or mode & 0o022:
-                    raise Unavailable
-                parent = fd
-            yield parent
-
-    def inspect(self, fd):
-        info = self.request(80, fd, limit=128)
-        mode, links, owner = struct.unpack_from("<III", info, 16)
-        size, = struct.unpack_from("<Q", info, 48)
-        if not stat.S_ISREG(mode) or owner != self.uid or links != 1 or not 0 < size <= 4096 or mode & 0o022:
-            raise Unavailable
-        return info[:32], self.request(67, fd, size, limit=size)
-
-    def read(self, parent, name):
-        fd = self.request(56, parent, NOFOLLOW | NONBLOCK, body=name, missing=True)
-        if fd is None:
-            return None
-        try:
-            return self.inspect(fd)
-        finally:
-            self.request(57, fd)
 
     def create(self, folder, value):
         self.publish(folder, CLOCK, b'{"timeFormat":"' + value + b'"}\n')
