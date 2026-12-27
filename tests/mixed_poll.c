@@ -165,6 +165,67 @@ static void mixed_queue(int counter, int master) {
     puts("PASS mixed Linux epoll with a PTY, nested queues, pipe aliases, close and reuse, edge and one-shot");
 }
 
+static void mixed_select(const int low[2], int counter) {
+    enum { HIGH = SESSION_MAX / 64, WORDS = HIGH + 1 };
+    int reader = (int)REQUEST(25, low[0], 0, SESSION_MAX - 1), pair[2];
+    assert(reader == SESSION_MAX - 1 && counter == SESSION_MAX);
+    assert(!REQUEST(199, 1, 2049, 0, (word)pair));
+    assert(pair[0] == counter + 1 && pair[1] == counter + 2);
+    int n = pair[0] + 1;
+    word zero[2] = {0}, mask[] = {0, sizeof(word)}, delay[] = {0, 5000000};
+    word wanted[WORDS] = {[HIGH - 1] = 1ul << 63, [HIGH] = 3};
+    word reads[WORDS], writes[WORDS] = {[HIGH] = 7}, exceptions[WORDS];
+    memcpy(reads, wanted, sizeof reads);
+    assert(!REQUEST(72, SESSION_MAX, (word)reads, 0, 0, (word)zero));
+    assert(!reads[HIGH - 1] && reads[HIGH] == 3);
+    memcpy(reads, wanted, sizeof reads);
+    struct timespec before, after;
+    assert(!clock_gettime(CLOCK_MONOTONIC, &before));
+    assert(!REQUEST(72, n, (word)reads, 0, 0, (word)delay, (word)mask));
+    assert(!clock_gettime(CLOCK_MONOTONIC, &after));
+    assert((after.tv_sec - before.tv_sec) * 1000000000L + after.tv_nsec - before.tv_nsec >= 4000000);
+    assert(!memcmp(reads, (word[WORDS]){0}, sizeof reads));
+    assert(REQUEST(64, low[1], (word)"x", 1) == 1 && REQUEST(64, pair[1], (word)"y", 1) == 1);
+    memcpy(reads, wanted, sizeof reads);
+    memcpy(exceptions, wanted, sizeof exceptions);
+    assert(REQUEST(72, n, (word)reads, (word)writes, (word)exceptions, 0, (word)mask) == 4);
+    wanted[HIGH] = 2;
+    assert(!memcmp(reads, wanted, sizeof reads));
+    assert(!memcmp(writes, (word[WORDS]){[HIGH] = 3}, sizeof writes));
+    assert(!memcmp(exceptions, (word[WORDS]){0}, sizeof exceptions));
+    char byte;
+    assert(REQUEST(63, reader, (word)&byte, 1) == 1 && byte == 'x');
+    assert(REQUEST(63, pair[0], (word)&byte, 1) == 1 && byte == 'y');
+    assert(!REQUEST(57, pair[0]) && !REQUEST(57, pair[1]));
+    assert(REQUEST(72, n, (word)reads, 0, 0, (word)zero) == -9);
+    assert(!REQUEST(57, reader));
+    assert(REQUEST(72, -1, 0, 0, 0, (word)zero) == -22);
+    assert(REQUEST(72, n, 1, 0, 0, (word)zero) == -14);
+    assert(REQUEST(72, n, 0, 2, 0, (word)zero) == -14);
+    assert(REQUEST(72, n, 0, 0, 1, (word)zero) == -14);
+    assert(REQUEST(72, n, 0, 0, 0, 1) == -14);
+    assert(REQUEST(72, n, 0, 0, 0, (word)zero, 1) == -14);
+    mask[0] = 1;
+    assert(REQUEST(72, n, 0, 0, 0, (word)zero, (word)mask) == -14);
+    mask[0] = (word)zero;
+    mask[1] = 4;
+    assert(REQUEST(72, n, 0, 0, 0, (word)zero, (word)mask) == -22);
+    mask[1] = sizeof(word);
+    assert(!REQUEST(72, n, 0, 0, 0, (word)zero, (word)mask));
+    int pipefd[2];
+    assert(!REQUEST(59, (word)pipefd, 0) && pipefd[0] < 64 && !REQUEST(57, pipefd[1]));
+    word urgent = 1ul << pipefd[0];
+    delay[1] = 5000000;
+    assert(!clock_gettime(CLOCK_MONOTONIC, &before));
+    assert(!REQUEST(72, pipefd[0] + 1, 0, 0, (word)&urgent, (word)delay, (word)mask));
+    assert(!clock_gettime(CLOCK_MONOTONIC, &after));
+    assert(!urgent && !delay[0] && !delay[1] && !REQUEST(57, pipefd[0]));
+    assert((after.tv_sec - before.tv_sec) * 1000000000L + after.tv_nsec - before.tv_nsec >= 4000000);
+    delay[1] = 1000000000;
+    assert(REQUEST(72, n, 0, 0, 0, (word)delay) == -22);
+    puts("PASS mixed Linux pselect6 with a pipe, event counter and socketpair across descriptor 256");
+}
+
 static void capacity(int reader) {
     if (sysconf(_SC_OPEN_MAX) < 384) return;
     enum { ALIASES = SESSION_MAX - 8, PIPES = 12 };
@@ -251,6 +312,7 @@ int main(int argc, char **argv) {
     assert(REQUEST(73, (word)fds, 5, 0, (word)&result, 8) == -95);
     assert(!pthread_mutex_lock(&lock));
     active = 1;
+    mixed_select(low, counter);
     capacity(low[0]);
     mixed_queue(counter, master);
     assert(!close(master));

@@ -828,6 +828,7 @@ static long display_request(struct object *o, int key, int bind_name, const char
         o->peer_pid = pid;
         o->handle = pair[0];
         o->kind = PEER;
+        o->display_client = 1;
     }
     char *address = bind_name ? o->address : o->peer;
     if (key >= 16) {

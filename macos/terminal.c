@@ -77,10 +77,15 @@ static long terminal_attributes(int fd, slot request, slot address, range_fn che
     if (!check(address, size, get)) return -14;
     struct termios host;
     if (tcgetattr(fd, &host)) return -5;
-    struct linux_termios guest = {.control = 0xbf, .ispeed = 38400, .ospeed = 38400};
+    enum { LINE_SPEED = 38400, LINUX_CS8_CREAD = 0xb0, LINUX_B38400 = 15 };
+    struct linux_termios guest = {
+        .control = LINUX_CS8_CREAD | LINUX_B38400, .ispeed = LINE_SPEED, .ospeed = LINE_SPEED
+    };
     if (!get) {
         memcpy(&guest, (void *)address, size);
-        if (guest.line || guest.control != 0xbf || guest.cc[1] || guest.cc[10]) return -22;
+        if (guest.line || guest.cc[1] || guest.cc[10]) return -22;
+        if (guest.control != (LINUX_CS8_CREAD | LINUX_B38400) &&
+            (extended || guest.control != (LINUX_CS8_CREAD | LINE_SPEED))) return -22;
     }
     terminal_flags(&host.c_iflag, &guest.input, input, get);
     terminal_flags(&host.c_oflag, &guest.output, output, get);

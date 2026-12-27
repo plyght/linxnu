@@ -65,7 +65,7 @@ struct object {
 #endif
     int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe, domain;
 #ifdef LINXNU_DESKTOP_COMMANDS
-    int resolver, report_errors, display_listener;
+    int resolver, report_errors, display_listener, display_client;
 #endif
     struct node *node;
     char address[108], peer[108];
@@ -278,7 +278,7 @@ void desktop_terminal_fork(int pid) {
 }
 
 int desktop_terminal_session(void) {
-    if (terminal.child != -1 || terminal.slave < 0 || !terminal.unlocked || terminal.started) return -38;
+    if (terminal.child != -1 || terminal.slave < 0 || terminal.started) return -38;
     int member = join_terminal();
     if (member < 0) return -1;
     pid_t pid = setsid();
@@ -292,7 +292,8 @@ int desktop_terminal_session(void) {
 }
 
 int desktop_terminal_slave(const char *path, word flags) {
-    if (!terminal.started || terminal.slave < 0 || (flags & ~(word)(CE | 131072)) != 2) return -2;
+    if (!terminal.started || !terminal.unlocked || terminal.slave < 0 ||
+        (flags & ~(word)(CE | 131072 | 256)) != 2) return -2;
     char name[48];
     snprintf(name, sizeof name, "/dev/pts/%lu", terminal.number);
     if (strcmp(name, path)) return -2;
@@ -524,7 +525,12 @@ int desktop_shm_open(int fd) {
 }
 
 int desktop_terminal_master(word flags) {
-    if (channel[0] < 0 || !wayland_pipe_client()) return -6;
+    if (channel[0] < 0) return -6;
+    if (!wayland_pipe_client()) {
+        int client = 0;
+        while (client < COUNT && !objects[client].display_client) ++client;
+        if (client == COUNT) return -6;
+    }
     if ((flags & ~(word)(CE | 131072 | 0400 | NB)) != 2) return -22;
     if (terminal.number) return -16;
     int master, slave;
@@ -996,17 +1002,25 @@ static long check_mask(thread_range valid, word pointer, word size) {
     return valid(pointer, 8, 0) ? -95 : -14;
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static long empty_mask(thread_range valid, word pointer, word size) {
+    long rc = check_mask(valid, pointer, size);
+    if (rc != -95) return rc;
+    word bits;
+    memcpy(&bits, (void *)pointer, sizeof bits);
+    return bits ? -95 : 0;
+}
+#endif
+
 static long epoll_wait_for(const word *r, thread_range valid, int fd, struct object *o) {
     int maximum = (int)r[2];
     if (o->kind != QUEUE || maximum < 1 || maximum > INT_MAX / (int)sizeof(struct event)) return -22;
-    long rc = check_mask(valid, r[4], r[5]);
+    long rc;
 #ifdef LINXNU_DESKTOP_COMMANDS
-    if (rc == -95 && desktop_terminal_active()) {
-        word mask;
-        memcpy(&mask, (void *)r[4], sizeof mask);
-        if (!mask) rc = 0;
-    }
+    if (desktop_terminal_active()) rc = empty_mask(valid, r[4], r[5]);
+    else
 #endif
+        rc = check_mask(valid, r[4], r[5]);
     if (rc) return rc;
     if (maximum > WATCHES) maximum = WATCHES;
     uint64_t until;
@@ -1067,9 +1081,78 @@ static long epoll_wait_for(const word *r, thread_range valid, int fd, struct obj
     }
 }
 
+static long poll_ready(struct linux_pollfd *pollset, word count, uint64_t until) {
+    word tokens[LIMIT];
+    long rc = 0;
+    struct survey s = {0};
+#ifdef LINXNU_DESKTOP_COMMANDS
+    int low = 0;
+    short session_masks[SESSION_MAX];
+#endif
+    for (word i = 0; i < count; ++i) {
+        int fd = pollset[i].fd;
+        if (in_range(fd)) tokens[i] = slots[fd - FIRST].generation;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        else if (fd >= 0) {
+            low = 1;
+            struct pollfd local = session_pollfd(fd, pollset[i].events);
+            pollset[i].revents = local.revents;
+            tokens[i] = local.fd < 0 ? LIMIT : observe(&s, local);
+        }
+#endif
+    }
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (s.count && poll(s.fds, s.count, 0) < 0) return failure(errno);
+    nfds_t sessions = s.count;
+    for (nfds_t i = 0; i < sessions; ++i) session_masks[i] = s.fds[i].events;
+#endif
+    while (!rc) {
+        signal_pending();
+        s.count = 0;
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (low) {
+            for (word i = 0; i < count; ++i) {
+                int fd = pollset[i].fd;
+                if (fd < 0 || in_range(fd)) continue;
+                if (tokens[i] < sessions) {
+                    short mask = (pollset[i].events & (IN | OUT | PRI)) | ERR | HUP | NVAL;
+                    pollset[i].revents = s.fds[tokens[i]].revents & mask;
+                }
+                if (pollset[i].revents) ++rc;
+            }
+            if (!rc) {
+                s.count = sessions;
+                for (nfds_t i = 0; i < sessions; ++i) s.fds[i].events = session_masks[i];
+            }
+        }
+#endif
+        s.until = until;
+        memset(s.scanned, 0, sizeof s.scanned);
+        for (word i = 0; i < count; ++i) {
+            int fd = pollset[i].fd;
+            if (fd < 0) pollset[i].revents = 0;
+            if (!in_range(fd)) continue;
+            struct object *o = lookup(fd);
+            uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
+            if (!o || slots[fd - FIRST].generation != tokens[i])
+                pollset[i].revents = NVAL;
+            else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
+            if (pollset[i].revents) ++rc;
+        }
+#ifdef LINXNU_DESKTOP_COMMANDS
+        if (terminal.number) {
+            long status = terminal_interrupt(&s);
+            if (status) return status;
+        }
+#endif
+        if (rc || until <= now(1)) break;
+        rc = wait_survey(&s);
+    }
+    return rc;
+}
+
 static int poll_many(const word *r, thread_range valid, long *result) {
     struct linux_pollfd pollset[LIMIT];
-    word tokens[LIMIT];
     if (r[1] > LIMIT) {
         *result = -22;
         return 1;
@@ -1083,10 +1166,8 @@ static int poll_many(const word *r, thread_range valid, long *result) {
     int high = 0, low = 0;
     for (word i = 0; i < r[1]; ++i) {
         int fd = pollset[i].fd;
-        if (in_range(fd)) {
-            high = 1;
-            tokens[i] = slots[fd - FIRST].generation;
-        } else if (fd >= 0) low = 1;
+        if (in_range(fd)) high = 1;
+        else if (fd >= 0) low = 1;
     }
     if (!high && low) return 0;
 #ifndef LINXNU_DESKTOP_COMMANDS
@@ -1098,68 +1179,77 @@ static int poll_many(const word *r, thread_range valid, long *result) {
     uint64_t until;
     long rc = check_mask(valid, r[3], r[4]);
     if (!rc) rc = relative(valid, r[2], &until);
-    struct survey s = {0};
-#ifdef LINXNU_DESKTOP_COMMANDS
-    short session_masks[SESSION_MAX];
-    if (!rc && low) {
-        for (word i = 0; i < r[1]; ++i) {
-            int fd = pollset[i].fd;
-            if (fd < 0 || in_range(fd)) continue;
-            struct pollfd local = session_pollfd(fd, pollset[i].events);
-            pollset[i].revents = local.revents;
-            tokens[i] = local.fd < 0 ? LIMIT : observe(&s, local);
-        }
-        if (s.count && poll(s.fds, s.count, 0) < 0) rc = failure(errno);
-        for (nfds_t i = 0; i < s.count; ++i) session_masks[i] = s.fds[i].events;
-    }
-    nfds_t sessions = s.count;
-#endif
-    while (!rc) {
-        if (bytes && !valid(r[0], bytes, 1)) {
-            rc = -14;
-            break;
-        }
-        signal_pending();
-        s.count = 0;
-#ifdef LINXNU_DESKTOP_COMMANDS
-        if (low) {
-            for (word i = 0; i < r[1]; ++i) {
-                int fd = pollset[i].fd;
-                if (fd < 0 || in_range(fd)) continue;
-                if (tokens[i] < sessions) {
-                    short mask = (pollset[i].events & (IN | OUT)) | ERR | HUP | NVAL;
-                    pollset[i].revents = s.fds[tokens[i]].revents & mask;
-                }
-                if (pollset[i].revents) ++rc;
-            }
-            if (!rc) {
-                s.count = sessions;
-                for (nfds_t i = 0; i < sessions; ++i) s.fds[i].events = session_masks[i];
-            }
-        }
-#endif
-        s.until = until;
-        memset(s.scanned, 0, sizeof s.scanned);
-        for (word i = 0; i < r[1]; ++i) {
-            int fd = pollset[i].fd;
-            if (fd < 0) pollset[i].revents = 0;
-            if (!in_range(fd)) continue;
-            struct object *o = lookup(fd);
-            uint32_t mask = (pollset[i].events & TASKS) | ERR | HUP;
-            if (!o || slots[fd - FIRST].generation != tokens[i])
-                pollset[i].revents = NVAL;
-            else pollset[i].revents = (short)(ready(o, &s, mask) & mask);
-            if (pollset[i].revents) ++rc;
-        }
-        if (rc || until <= now(1)) {
-            if (bytes) memcpy((void *)r[0], pollset, bytes);
-            break;
-        }
-        rc = wait_survey(&s);
+    if (!rc) rc = poll_ready(pollset, r[1], until);
+    if (rc >= 0 && bytes) {
+        if (!valid(r[0], bytes, 1)) rc = -14;
+        else memcpy((void *)r[0], pollset, bytes);
     }
     *result = rc;
     return 1;
 }
+
+#ifdef LINXNU_DESKTOP_COMMANDS
+static long select_many(const word *r, thread_range valid) {
+    enum { BITS = 8 * sizeof(word), WORDS = (LIMIT + BITS - 1) / BITS };
+    if (r[0] > LIMIT) return -22;
+    word sets[3][WORDS] = {0};
+    word bytes = ((r[0] + BITS - 1) / BITS) * sizeof(word);
+    word mask[2];
+    if (r[5]) {
+        if (!valid(r[5], sizeof mask, 0)) return -14;
+        memcpy(mask, (void *)r[5], sizeof mask);
+        long status = empty_mask(valid, mask[0], mask[1]);
+        if (status) return status;
+    }
+    uint64_t until;
+    long rc = relative(valid, r[4], &until);
+    if (rc) return rc;
+    for (int i = 0; i < 3; ++i) {
+        word address = r[i + 1];
+        if (!bytes || !address) continue;
+        if (!valid(address, bytes, 0) || !valid(address, bytes, 1)) return -14;
+        memcpy(sets[i], (void *)address, bytes);
+    }
+    struct linux_pollfd pollset[LIMIT];
+    static const short interests[] = {IN, OUT, PRI};
+    static const short ready[] = {IN | HUP | ERR, OUT | ERR, PRI};
+    word count = 0;
+    for (word fd = 0; fd < r[0]; ++fd) {
+        short events = 0;
+        for (int i = 0; i < 3; ++i)
+            if (sets[i][fd / BITS] & (1ul << (fd % BITS))) events |= interests[i];
+        if (events) pollset[count++] = (struct linux_pollfd){(int)fd, events, 0};
+    }
+    memset(sets, 0, sizeof sets);
+    long bits = 0;
+    while (!bits) {
+        rc = poll_ready(pollset, count, until);
+        if (rc < 0) return rc;
+        if (!rc) break;
+        for (word j = 0; j < count; ++j) {
+            struct linux_pollfd p = pollset[j];
+            if (!p.revents) continue;
+            if (p.revents & NVAL) return -9;
+            for (int i = 0; i < 3; ++i) {
+                if (!(p.events & interests[i]) || !(p.revents & ready[i])) continue;
+                sets[i][p.fd / BITS] |= 1ul << (p.fd % BITS);
+                ++bits;
+            }
+            if (p.revents & (HUP | ERR)) pollset[j].fd = -1;
+        }
+    }
+    for (int i = 1; i <= 3; ++i)
+        if (bytes && r[i] && !valid(r[i], bytes, 1)) return -14;
+    for (int i = 1; i <= 3; ++i)
+        if (bytes && r[i]) memcpy((void *)r[i], sets[i - 1], bytes);
+    if (r[4] && valid(r[4], sizeof(struct linux_time), 1)) {
+        uint64_t current = now(1);
+        struct linux_time left = to_time(until > current ? until - current : 0);
+        memcpy((void *)r[4], &left, sizeof left);
+    }
+    return bits;
+}
+#endif
 
 static long vectors(struct request *req, thread_range valid, word pointer, word count) {
     if (count > VECTORS) return -22;
@@ -1479,6 +1569,7 @@ int desktop_events_call(const word *r, thread_range valid, long *result) {
         break;
     case 73: return poll_many(r, valid, result);
 #ifdef LINXNU_DESKTOP_COMMANDS
+    case 72: *result = select_many(r, valid); break;
     case 269: {
         struct object *o = lookup(fd);
         if (!o || !o->resolver) return 0;

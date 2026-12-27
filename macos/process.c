@@ -763,6 +763,15 @@ static long update_times(const slot *r) {
     return rpc(88, dir, !!r[2], r[3], n + 32);
 }
 
+#ifdef LINXNU_DESKTOP_COMMANDS
+static int attach_terminal(int fd) {
+    if (terminal_session != getpid() ||
+        (ioctl(fd, TIOCSCTTY, 0) && tcgetpgrp(fd) != getpid()) ||
+        tcsetpgrp(fd, getpid()) || !terminal_start(fd)) return -1;
+    return 0;
+}
+#endif
+
 static long path_call(const slot *r) {
     slot nr = r[8];
     int plain = nr == 43 || nr == 45 || nr == 49;
@@ -783,7 +792,12 @@ static long path_call(const slot *r) {
         if (!strncmp((const char *)packet.bytes, "/dev/pts/", 9)) {
             int slave = desktop_terminal_slave((const char *)packet.bytes, r[2]);
             if (slave < 0) return slave;
-            files[i] = (struct handle){slave, SLAVE, !!(r[2] & CLOSE_EXEC), 0};
+            int kind = r[2] & 256 ? SLAVE : TERMINAL;
+            if (kind == TERMINAL && attach_terminal(slave)) {
+                close(slave);
+                return -1;
+            }
+            files[i] = (struct handle){slave, kind, !!(r[2] & CLOSE_EXEC), 0};
             return i;
         }
         enum { SHM_FLAGS = CLOSE_EXEC | 0100000 | 0200 | 0100 | 2 };
@@ -970,8 +984,10 @@ struct pollfd session_pollfd(int fd, short events) {
     struct pollfd p = {-1, events & (POLLIN | POLLOUT), 0};
     if (fd < 0) return p;
     if (!allocated(fd)) p.revents = POLLNVAL;
-    else if (files[fd].local) p.fd = files[fd].fd;
-    else if (files[fd].monitor) {
+    else if (files[fd].local) {
+        p.fd = files[fd].fd;
+        p.events |= events & POLLPRI;
+    } else if (files[fd].monitor) {
         p.fd = files[fd].monitor - 1;
         p.events &= POLLIN;
     } else p.revents = p.events;
@@ -1006,7 +1022,7 @@ static long wait_input(const slot *r) {
 #endif
     for (slot i = 0; i < count; ++i) {
         if (local[i].fd < 0 || !local[i].revents) continue;
-        entries[i].ready = local[i].revents & 61;
+        entries[i].ready = local[i].revents & (POLLIN | POLLPRI | POLLOUT | POLLERR | POLLHUP | POLLNVAL);
         if (entries[i].ready) ++ready;
     }
     if (count) memcpy((void *)r[0], entries, count * sizeof *entries);
@@ -1094,6 +1110,16 @@ long session_call(const slot *r) {
         if (effective < 0) return effective;
         return id == effective && (unsigned)x == id ? 0 : -1;
     }
+    case 147: case 149: {
+        unsigned ids[3];
+        long rc = rpc(nr + 1, 0, 0, 0, 0);
+        if (rc) return rc;
+        if (packet.size != sizeof ids) return -5;
+        memcpy(ids, packet.bytes, sizeof ids);
+        for (unsigned i = 0; i < 3; i++)
+            if ((unsigned)r[i] != UINT_MAX && (unsigned)r[i] != ids[i]) return -1;
+        return 0;
+    }
     case 148: case 150: {
         for (unsigned i = 0; i < 3; i++)
             if (!valid(r[i], sizeof(unsigned), 1)) return -14;
@@ -1158,9 +1184,9 @@ long session_call(const slot *r) {
             return receive(z, sizeof(int), rpc(nr, h.fd, y, 0, 0));
         }
 #ifdef LINXNU_DESKTOP_COMMANDS
-        if (h.local == SLAVE && y == 0x540e && !z && terminal_session == getpid()) {
-            if ((ioctl(h.fd, TIOCSCTTY, 0) && tcgetpgrp(h.fd) != getpid()) ||
-                tcsetpgrp(h.fd, getpid()) || !terminal_start(h.fd)) return -1;
+        if (y == 0x540e && !z && terminal_session == getpid()) {
+            if (h.local == TERMINAL) return 0;
+            if (h.local != SLAVE || attach_terminal(h.fd)) return -1;
             files[x].local = TERMINAL;
             return 0;
         }
