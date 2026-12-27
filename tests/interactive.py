@@ -81,10 +81,18 @@ def refused(command, cwd, errors):
 
 def start_tee(terminal, shell):
     fd = terminal.fileno()
-    exchange(terminal, b"tee\r", b"tee\r\n")
+    first = exchange(terminal, b"tee\r", b"tee\r\n")
     end = time.monotonic() + 20
     while os.tcgetpgrp(fd) == shell.pid:
-        require(time.monotonic() < end, "Bash did not hand off the terminal")
+        if time.monotonic() >= end:
+            last = first
+            if select.select([terminal], [], [], 0)[0]:
+                try:
+                    last += terminal.read(4096)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+            raise ValueError(f"Bash did not hand off the terminal, shell={shell.poll()} after {last[-256:]!r}")
         time.sleep(0.005)
     group = os.tcgetpgrp(fd)
     require(group > 0 and group != shell.pid and os.getsid(group) == shell.pid and
@@ -131,19 +139,24 @@ def follow_file(terminal, shell, peer):
     print("PASS tail -f followed two changes from another Linux client before its 45 second polling interval")
 
 
+def shell_ready(terminal, shell):
+    fd = terminal.fileno()
+    exchange(terminal, b"")
+    require(os.getsid(shell.pid) == os.getpgid(shell.pid) == shell.pid and
+            shell.pid != os.getsid(0) and not os.get_inheritable(fd), "Missing private PTY session")
+    require(os.tcgetpgrp(fd) == shell.pid, "Bash did not own the foreground")
+    mode = termios.tcgetattr(fd)
+    require(not mode[3] & (termios.ICANON | termios.ECHO), "Readline did not take over input")
+    output = exchange(terminal, b"[[ -t 0 && -t 1 && -t 2 && $TERM = xterm-256color ]] && "
+                                b"echo version=$BASH_VERSION flags=$-\r")
+    require(re.search(rb"\nversion=5\.\S+ flags=\w*i\w*m\w*\r?\n", output), "No interactive Bash")
+
+
 def exercise(command, cwd, errors, image):
     with shared_root(command, image, cwd, errors) as root, command_terminal(
             command, root, cwd, errors) as (terminal, shell):
         fd = terminal.fileno()
-        exchange(terminal, b"")
-        require(os.getsid(shell.pid) == os.getpgid(shell.pid) == shell.pid and
-                shell.pid != os.getsid(0) and not os.get_inheritable(fd), "Missing private PTY session")
-        require(os.tcgetpgrp(fd) == shell.pid, "Bash did not own the foreground")
-        mode = termios.tcgetattr(fd)
-        require(not mode[3] & (termios.ICANON | termios.ECHO), "Readline did not take over input")
-        output = exchange(terminal, b"[[ -t 0 && -t 1 && -t 2 && $TERM = xterm-256color ]] && "
-                                    b"echo version=$BASH_VERSION flags=$-\r")
-        require(re.search(rb"\nversion=5\.\S+ flags=\w*i\w*m\w*\r?\n", output), "No interactive Bash")
+        shell_ready(terminal, shell)
         output = exchange(terminal, b"echo edted\x02\x02\x02i\x05\r")
         require(b"\nedited\r\n" in output, "Bash line editing failed")
         require(b"\nedited\r\n" in exchange(terminal, b"\x10\r"), "Bash history failed")
@@ -166,7 +179,7 @@ def exercise(command, cwd, errors, image):
         print("PASS private Bash PTY, Readline editing and history, read, tee interrupted, status 130, pipeline and wait")
     with shared_root(command, image, cwd, errors) as root, command_terminal(
             command, root, cwd, errors) as (terminal, shell):
-        exchange(terminal, b"")
+        shell_ready(terminal, shell)
         group = start_tee(terminal, shell)
     try:
         os.getpgid(group)
