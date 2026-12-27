@@ -22,7 +22,7 @@ from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, ma
 from fetch import checked
 from plan import annotations
 from session import launch, root_handles, root_image
-from applications import MAX_INVENTORY, MAX_LAUNCHERS, X11_SUPPORT, desktop_candidates, desktop_limit, x11_client
+from applications import MAX_INVENTORY, MAX_LAUNCHERS, X11_SUPPORT, desktop_inventory, desktop_limit, x11_client
 
 MAX_REQUESTS = 4095
 
@@ -81,8 +81,10 @@ def receive(sock, size):
 
 
 class Files:
-    def __init__(self, sock):
+    def __init__(self, sock, *, user=None):
         self.sock = sock
+        self.user = user
+        self.personal_launchers = set()
         self.images = {}
         self.unavailable = {}
         self.script_data = {}
@@ -113,15 +115,24 @@ class Files:
             self.names = tuple(sorted(items))
         return self.names
 
-    def launchers(self):
-        programs = self.inventory()
-        size = self.request(b"/usr/share/applications")
+    def launcher_directory(self, path):
+        size = self.request(path)
         if size == -13:
+            if path.startswith(b"~"):
+                raise LauncherError("Cannot safely list the selected Linux account’s launchers. Check the account "
+                                    "and home or retry with --no-installed-apps and --require.")
             raise LauncherError("Cannot safely list installed launchers within the size limits. "
                                 "Retry with --no-installed-apps and select programs with --require.")
         if not 0 <= size <= MAX_INVENTORY:
             raise ReaderError("Invalid desktop inventory size")
-        return desktop_candidates(launcher_records(receive(self.sock, size)), programs)
+        return launcher_records(receive(self.sock, size))
+
+    def launchers(self):
+        programs = self.inventory()
+        records = self.launcher_directory(b"/usr/share/applications")
+        personal = self.launcher_directory(b"~/.local/share/applications") if self.user else {}
+        matches, self.personal_launchers = desktop_inventory(records, programs, personal=personal)
+        return {name: entry[0] for name, entry in matches.items()}
 
     def discovered(self):
         names = self.inventory()
@@ -436,11 +447,16 @@ class Files:
                     "vim", "less", "diff", "gzip", "tar", "curl", "file", "which", "sleep", "nproc", "printenv",
                     "seq", "gawk", "xargs", "od", "printf", "base64", *UTILITIES) if desktop else ("env",)
         if launchers:
-            graphical = [name for name, terminal in launchers.items() if not terminal]
-            terminals = [name for name, terminal in launchers.items() if terminal]
-            if terminals and "foot" in available:
-                graphical.extend(("foot", *terminals))
-            priority = (*graphical, *priority)
+            apps = []
+            for personal in (True, False):
+                group = [name for name in launchers if (name in self.personal_launchers) == personal]
+                apps.extend(name for name in group if not launchers[name])
+                terminals = [name for name in group if launchers[name]]
+                if terminals and "foot" in available:
+                    apps.extend(("foot", *terminals))
+                    if "fish" in terminals:
+                        apps.extend(("uname", "mkdir"))
+            priority = (*apps, *priority)
         if desktop and "fish" in required:
             priority = ("uname", "mkdir", *priority)
         order = {name: i for i, name in enumerate(dict.fromkeys(priority))}
@@ -484,20 +500,23 @@ class Files:
 
 
 @contextlib.contextmanager
-def mounted(command, image, selection=None, *, attached_fd=None, direct=False):
+def mounted(command, image, selection=None, *, attached_fd=None, direct=False, user=None):
     handles = root_handles(image, selection, attached_fd=attached_fd, direct=direct)
-    with reader(command, handles, b" direct partition reads" if direct else None) as files:
+    with reader(command, handles, b" direct partition reads" if direct else None, user=user) as files:
         yield files
 
 
 @contextlib.contextmanager
-def reader(command, handles, evidence=None, *, report=None):
+def reader(command, handles, evidence=None, *, report=None, user=None):
+    if user is not None:
+        require(user != "root" and re.fullmatch("[a-z_][a-z_0-9-]{0,31}", user), "Expected a non-root Linux username")
+        command = [*command, "--user", user]
     client, server = socket.socketpair()
     with client, server, tempfile.TemporaryFile() as errors, handles as (fds, env), launch(
             command, stdin=server, stdout=server, stderr=errors, pass_fds=fds, env=env) as process:
         server.close()
         client.settimeout(45)
-        files = Files(client)
+        files = Files(client, user=user)
         try:
             yield files
         finally:

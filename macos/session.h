@@ -2,6 +2,8 @@
 
 #include "port.h"
 #include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -25,6 +27,104 @@ static inline int session_name(const char *name) {
     return *name && strchr(letters, *name) && strlen(name) <= SESSION_NAME &&
            strspn(name, "abcdefghijklmnopqrstuvwxyz_0123456789-") == strlen(name);
 }
+#ifdef LINXNU_ROOT
+struct session_account {
+    const char *name;
+    char home[SESSION_HOME];
+    char nodename[65];
+    long uid, gid;
+};
+
+static inline int session_account_name(struct session_account *account, const char *name) {
+    if (!session_name(name) || !strcmp(name, "root")) return -1;
+    account->name = name;
+    memcpy(account->home, "/home/", 6);
+    memcpy(account->home + 6, name, strlen(name) + 1);
+    return 0;
+}
+
+static inline long session_account_id(const char *s) {
+    if (!*s || (s[0] == '0' && s[1]) || strlen(s) > 10 || s[strspn(s, "0123456789")]) return -1;
+    long id = strtol(s, NULL, 10);
+    return id >= UINT32_MAX ? -1 : id;
+}
+
+static inline int session_login_shell(const char *path) {
+    if (!strncmp(path, "/usr/", 5)) path += 4;
+    return !strcmp(path, "/bin/bash") || !strcmp(path, "/bin/fish") || !strcmp(path, "/bin/zsh") ||
+           !strcmp(path, "/bin/sh") || !strcmp(path, "/bin/dash");
+}
+
+static inline int session_account_records(struct session_account *account, char *data) {
+    enum { FIRST = 1000, LAST = 60000 };
+    unsigned char seen[(LAST + 8) / 8] = {0};
+    while (*data) {
+        char *line = strsep(&data, "\n");
+        if (!data || !*line) return -1;
+        char *fields[7];
+        for (unsigned i = 0; i < 7; ++i) {
+            fields[i] = strsep(&line, ":");
+            if (!fields[i]) return -1;
+        }
+        if (line || !*fields[0]) return -1;
+        long uid = session_account_id(fields[2]), gid = session_account_id(fields[3]);
+        if (uid < 0 || gid < 0) return -1;
+        int selected = !strcmp(fields[0], account->name);
+        if (uid >= FIRST && uid <= LAST) {
+            unsigned bit = 1u << (uid % 8);
+            if ((seen[uid / 8] & bit) && (selected || uid == account->uid)) return -1;
+            seen[uid / 8] |= bit;
+        }
+        if (!selected) continue;
+        if (account->uid || uid < FIRST || uid > LAST || !gid || gid > LAST ||
+            strcmp(fields[5], account->home) || !session_login_shell(fields[6])) return -1;
+        account->uid = uid;
+        account->gid = gid;
+    }
+    return account->uid ? 0 : -1;
+}
+
+static inline int session_read_account(syscall_fn invoke, long root, struct session_account *account) {
+    enum { NONBLOCK = 04000, NO_XDEV = 1, NO_SYMLINKS = 4, IN_ROOT = 16, OPENAT2 = 437, FSTAT = 80,
+           PREAD = 67, CLOSE = 57 };
+    long how[3] = {NONBLOCK, 0, IN_ROOT | NO_XDEV | NO_SYMLINKS};
+    long args[6] = {root, (long)"etc/passwd", (long)how, sizeof how};
+    long fd = invoke(OPENAT2, args);
+    if (fd < 0) return -1;
+    slot info[16] = {0};
+    long stat_args[6] = {fd, (long)info}, close_args[6] = {fd};
+    long size = invoke(FSTAT, stat_args) || (info[2] & 0170000) != 0100000 ? -1 : (long)info[6];
+    char *data = size > 0 && size <= (1 << 20) ? malloc(size + 1) : NULL;
+    long read_args[6] = {fd, (long)data, size};
+    int status = -1;
+    if (data && invoke(PREAD, read_args) == size && !memchr(data, 0, size)) {
+        data[size] = 0;
+        status = session_account_records(account, data);
+    }
+    free(data);
+    return invoke(CLOSE, close_args) || status;
+}
+
+static inline int session_identity(syscall_fn invoke, long uid, long gid) {
+    enum { GETGROUPS = 158, GETUID = 174, GETEUID = 175, GETGID = 176, GETEGID = 177 };
+    long args[6] = {0};
+    return invoke(GETGROUPS, args) || invoke(GETUID, args) != uid || invoke(GETEUID, args) != uid ||
+           invoke(GETGID, args) != gid || invoke(GETEGID, args) != gid;
+}
+
+static inline int session_as_user(syscall_fn invoke, const struct session_account *account) {
+    enum { SETGROUPS = 159, SETRESUID = 147, SETRESGID = 149 };
+    long groups[6] = {0}, gid[6] = {account->gid, account->gid}, uid[6] = {account->uid, account->uid};
+    return invoke(SETGROUPS, groups) || invoke(SETRESGID, gid) || invoke(SETRESUID, uid) ||
+           session_identity(invoke, account->uid, account->gid);
+}
+
+static inline int session_as_root(syscall_fn invoke) {
+    enum { SETRESUID = 147, SETRESGID = 149 };
+    long args[6] = {0};
+    return invoke(SETRESUID, args) || invoke(SETRESGID, args) || session_identity(invoke, 0, 0);
+}
+#endif
 #if defined(LINXNU_NIRI_ROOT) && !defined(LINXNU_ATTACHED_TEST) && !defined(LINXNU_DIRECT_TEST) && \
     (defined(LINXNU_SESSION_CONFIG) || (!defined(LINXNU_MEDIA_READER) && \
      (defined(LINXNU_DESKTOP_COMMANDS) || defined(LINXNU_PERSISTENCE))))

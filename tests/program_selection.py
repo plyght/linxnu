@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 import compose
 from compose import PYCONFIG, PYDOC, TRACKER_PARSER, python_files, utilities
 from elf import ELFS, PYTHON_EXTENSIONS, ROOT, load, require
-from installed import Files, MAX_REQUESTS, MissingPythonPackage, ReaderError
+from installed import Files, LauncherError, MAX_REQUESTS, MissingPythonPackage, ReaderError
 
 
 class Inventory:
@@ -167,6 +167,33 @@ def zsh_commands(source, cat):
              "unsupported Zsh module dependencies")
 
 
+def personal_commands(source, cat, commands):
+    def entry(stem, name, terminal=False):
+        data = f"[Desktop Entry]\nType=Application\nName=Launch\nExec={name}\nTerminal={str(terminal).lower()}\n"
+        return struct.pack("<BH", len(stem), len(data)) + stem.encode() + data.encode()
+
+    system = "/usr/share/applications"
+    personal = "~/.local/share/applications"
+    resources = {**source, "/usr/bin/fish": cat, "/usr/bin/foot": cat, "/usr/bin/a": cat,
+                 "/usr/bin/uname": commands["usr/bin/uname"], "/usr/bin/mkdir": commands["usr/bin/mkdir"],
+                 system: entry("a", "a"), personal: entry("org.example.Console", "/usr/bin/fish", True)}
+    direct = Inventory(resources)
+    require(Files(direct).launchers() == {"a": False} and direct.requests == ["/usr/bin", system],
+            "Inspected personal launchers without a selected account")
+    user = Inventory(resources)
+    selected = Files(user, user="linxnu").select_desktop(5, discover=True)
+    require(selected.launchers == {"a": False, "fish": True} and
+            set(selected.names) == {"bash", "foot", "fish", "uname", "mkdir"} and
+            user.requests[:3] == ["/usr/bin", system, personal],
+            "The account's terminal app lost its terminal or startup tools to a system launcher")
+    explicit = Files(Inventory(resources), user="linxnu").select_desktop(4, ("cat",), discover=True)
+    require(set(explicit.names) == {"bash", "cat", "foot", "fish"}, "Personal launcher displaced a required command")
+    limited = Files(Inventory(resources | {personal: -13}), user="linxnu")
+    rejected(limited.launchers, "--no-installed-apps", LauncherError)
+    malformed = Files(Inventory(resources | {personal: b"bad"}), user="linxnu")
+    rejected(malformed.launchers, "Invalid desktop record", ReaderError)
+
+
 def shared_failures(source, cat):
     cases = (("libz.so.9", "missing approved dependency libz.so.9"),
              ("libx.so.0", "reader status -8"), ("libq.so.5", "ET_DYN"))
@@ -200,6 +227,7 @@ def exercise():
     cat = load(ROOT / app, ELFS[app])
     rejected(lambda: Files(Inventory({})).tracker_parser([]), "missing installed TinySPARQL parser")
     zsh_commands(source, cat.data)
+    personal_commands(source, cat.data, commands)
     shells = Files(Inventory({**source, "/usr/bin/fish": cat.data, "/usr/bin/uname": commands["usr/bin/uname"],
                               "/usr/bin/env": commands["usr/bin/env"], "/usr/bin/mkdir": commands["usr/bin/mkdir"]}))
     require(set(shells.select_desktop(4, ("fish",)).names) == {"bash", "fish", "uname", "mkdir"},

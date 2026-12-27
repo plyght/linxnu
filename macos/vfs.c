@@ -44,12 +44,7 @@ struct peer {
 static struct peer peers[SESSION_PEERS];
 static syscall_fn kernel;
 #ifdef LINXNU_SESSION_USER
-static struct {
-    const char *name;
-    char home[SESSION_HOME];
-    char nodename[65];
-    long uid, gid;
-} account;
+static struct session_account account;
 
 #ifdef LINXNU_SESSION_RW
 static struct {
@@ -90,10 +85,7 @@ int session_mount_signals(void) {
 #endif
 
 int session_user(const char *name) {
-    if (!session_name(name) || !strcmp(name, "root")) return -1;
-    account.name = name;
-    int n = snprintf(account.home, sizeof account.home, "/home/%s", name);
-    return n < 0 || n >= (int)sizeof account.home;
+    return session_account_name(&account, name);
 }
 #endif
 extern const unsigned char elf[] __asm__("_session_elf");
@@ -1458,63 +1450,7 @@ static int session_cursor(struct runtime *fs) {
 #endif
 
 #ifdef LINXNU_SESSION_USER
-enum { SETRESUID = 147, SETRESGID = 149, SETGROUPS = 159, FCHOWNAT = 54, NO_XDEV = 1 };
-
-static long account_id(const char *s) {
-    if (!*s || (s[0] == '0' && s[1]) || strlen(s) > 10 || s[strspn(s, "0123456789")]) return -1;
-    long id = strtol(s, NULL, 10);
-    return id >= UINT32_MAX ? -1 : id;
-}
-
-static int login_shell(const char *path) {
-    if (!strncmp(path, "/usr/", 5)) path += 4;
-    return !strcmp(path, "/bin/bash") || !strcmp(path, "/bin/fish") || !strcmp(path, "/bin/zsh") ||
-           !strcmp(path, "/bin/sh") || !strcmp(path, "/bin/dash");
-}
-
-static int account_records(char *data) {
-    enum { FIRST = 1000, LAST = 60000 };
-    unsigned char seen[(LAST + 8) / 8] = {0};
-    while (*data) {
-        char *line = strsep(&data, "\n");
-        if (!data || !*line) return -1;
-        char *fields[7];
-        for (unsigned i = 0; i < 7; ++i) {
-            fields[i] = strsep(&line, ":");
-            if (!fields[i]) return -1;
-        }
-        if (line || !*fields[0]) return -1;
-        long uid = account_id(fields[2]), gid = account_id(fields[3]);
-        if (uid < 0 || gid < 0) return -1;
-        int selected = !strcmp(fields[0], account.name);
-        if (uid >= FIRST && uid <= LAST) {
-            unsigned bit = 1u << (uid % 8);
-            if ((seen[uid / 8] & bit) && (selected || uid == account.uid)) return -1;
-            seen[uid / 8] |= bit;
-        }
-        if (!selected) continue;
-        if (account.uid || uid < FIRST || uid > LAST || !gid || gid > LAST ||
-            strcmp(fields[5], account.home) || !login_shell(fields[6])) return -1;
-        account.uid = uid;
-        account.gid = gid;
-    }
-    return account.uid ? 0 : -1;
-}
-
-static int read_account(void) {
-    slot how[] = {04000, 0, NO_XDEV | NO_SYMLINKS};
-    long fd = call(OPENAT2, CWD, (long)"/etc/passwd", (long)how, sizeof how, 0);
-    if (fd < 0) return -1;
-    long size = file_length((int)fd, 0);
-    char *data = size > 0 && size <= (1 << 20) ? malloc(size + 1) : NULL;
-    int status = -1;
-    if (data && call(67, fd, (long)data, size, 0, 0) == size && !memchr(data, 0, size)) {
-        data[size] = 0;
-        status = account_records(data);
-    }
-    free(data);
-    return close_linux(fd) || status;
-}
+enum { FCHOWNAT = 54, NO_XDEV = 1 };
 
 static int valid_nodename(const char *name, size_t length) {
     size_t label = 0;
@@ -1634,10 +1570,7 @@ static int check_account_mounts(long home) {
 static int enter_account(void) {
     long uid = account.uid, gid = account.gid;
     if (call(FCHOWNAT, CWD, (long)"/tmp/fontconfig", uid, gid, 0) ||
-        single(SETGROUPS, 0) || call(SETRESGID, gid, gid, 0, 0, 0) ||
-        call(SETRESUID, uid, uid, 0, 0, 0) || single(158, 0) ||
-        single(174, 0) != uid || single(175, 0) != uid ||
-        single(176, 0) != gid || single(177, 0) != gid) return -1;
+        session_as_user(kernel, &account)) return -1;
 #ifdef LINXNU_TEST_HOME
     long home = open_home(0, NULL);
 #else
@@ -1668,7 +1601,7 @@ static int runtime_setup(struct runtime *fs) {
     long uid = single(GETEUID, 0);
 #ifdef LINXNU_SESSION_USER
     if (account.name) {
-        if (uid || read_account()) return -1;
+        if (uid || session_read_account(kernel, CWD, &account)) return -1;
         uid = account.uid;
     }
 #endif
@@ -1753,7 +1686,7 @@ static int runtime_session(int (*child)(int), const int *channels) {
     if (checked.uid && close(checked.owner)) result = -1;
 #endif
 #ifdef LINXNU_SESSION_USER
-    if (enter && (single(SETRESUID, 0) || single(SETRESGID, 0))) result = -1;
+    if (enter && session_as_root(kernel)) result = -1;
 #endif
 #ifdef LINXNU_SESSION_CONFIG
     if (pond_config >= 0 && close_linux(pond_config)) result = -1;

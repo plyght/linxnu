@@ -230,7 +230,7 @@ def desktop_launch(name, data):
     return command[1] if command and command[0] == name else None
 
 
-def desktop_matches(records, programs, *, personal=None):
+def desktop_inventory(records, programs, *, personal=None):
     personal = personal or {}
     for group in (records, personal):
         if len(group) > MAX_LAUNCHERS or any(not APP_NAME.fullmatch(stem) for stem in group):
@@ -251,11 +251,16 @@ def desktop_matches(records, programs, *, personal=None):
         if stem in personal:
             preferred.add(name)
     order = sorted(matches, key=lambda name: (name not in preferred, name))
-    return {name: matches[name] for name in order if matches[name] is not None}
+    eligible = {name: matches[name] for name in order if matches[name] is not None}
+    return eligible, preferred.intersection(eligible)
 
 
-def desktop_candidates(records, programs):
-    return {name: entry[0] for name, entry in desktop_matches(records, programs).items()}
+def desktop_matches(records, programs, *, personal=None):
+    return desktop_inventory(records, programs, personal=personal)[0]
+
+
+def desktop_candidates(records, programs, *, personal=None):
+    return {name: entry[0] for name, entry in desktop_matches(records, programs, personal=personal).items()}
 
 
 def desktop_names(channel, parent):

@@ -137,9 +137,10 @@ def inspection_status(code, log):
 
 
 @contextlib.contextmanager
-def inspection(uid, *, authorize=False):
+def inspection(uid, *, authorize=False, user=None):
     with selected(uid, authorize=authorize) as (fd, selection), reader(
-            [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED, report=inspection_status) as files:
+            [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED, report=inspection_status,
+            user=user) as files:
         yield files
 
 
@@ -289,7 +290,7 @@ def installation(source, limit, required, *, linux=False, discover=False, gtk_gl
 
 def setup_installation(uid, args):
     def inspect_commands():
-        source = inspection(uid, authorize=args.authorize_read)
+        source = inspection(uid, authorize=args.authorize_read, user=args.user if args.installed_apps else None)
         return installation(source, args.setup, args.require, discover=args.installed_apps, gtk_gl=args.gtk_gl)
 
     try:

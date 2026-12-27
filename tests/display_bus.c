@@ -3,6 +3,7 @@
 #include "../macos/session.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 

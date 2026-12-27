@@ -674,15 +674,16 @@ only to require that particular graphics demo. The `--pond` shortcut selects
 Pond searches the prepared applications by their labels and command names.
 It also indexes words from the installed name, generic name, comment and
 keywords. For example, the Arch entry for nnn includes “Explorer”.
-At launch, Pond checks up to 512 entries under the Linux account’s
-`~/.local/share/applications` as well as the system directory. It reads
+During automatic setup and again at launch, Pond checks up to 512
+entries under the Linux account’s `~/.local/share/applications` as
+well as the system directory. It reads
 regular files through directories owned by that account or, for system
 entries, by root. It skips symlinks and files writable by other users.
 A personal entry replaces a system entry with the same desktop ID.
 A hidden replacement suppresses that entry. A short personal name can
 appear beside the verified command, such as `Aurora Console (fish)`.
-The executable still needs to be in the prepared set. Use `--require`
-at setup for a command that only has a personal launcher.
+The executable still needs to be in the prepared set. If a new launcher
+refers to an unprepared program, repeat setup to include it.
 
 Both `--setup` and `--pond` discover installed apps automatically. To
 skip discovery, add `--no-installed-apps` at both steps. Explicit
@@ -691,9 +692,13 @@ up to 512 system launchers under `/usr/share/applications`. It reads
 up to 16 KiB per file. Six larger GNOME entries have a 32 KiB limit.
 These are Calculator, File Roller, Nautilus, Text Editor, Disk Usage
 Analyzer and Clocks.
-Bash and any `--require` choices come first,
-followed by eligible graphical commands, Foot and terminal apps when
-available. Remaining slots go to the usual utilities. Discovery does
+The inspector reads personal entries as the selected Linux user, then
+checks that it restored its original Linux credentials before replying.
+It refuses invalid accounts and ambiguous user IDs. Bash and any
+`--require` choices come first, followed by eligible personal launchers
+and then system launchers. Each group prioritizes graphical commands,
+then Foot and terminal apps when available. Remaining slots go to the
+usual utilities. Discovery does
 not change the program limits or the explicit selection of Vulkan clients.
 
 On the disposable Aurora installation from build 52066624318, setup
@@ -762,6 +767,15 @@ processes cannot use the full Linux fork and job control path. On a
 read-only mount it starts in private mode with a temporary cache.
 On a writable mount it uses the installed home for its history.
 Shell startup files and plugins may need more commands or services.
+
+On the same disposable Btrfs volume, setup selected Fish and Foot
+from a personal launcher without either being required explicitly.
+A second process read the new document and Fish history while the
+terminal was open. After unmount, Aurora’s own kernel booted in QEMU.
+Its Bash read the document and its Fish found the exact prior command.
+The test synchronized the guest clock before querying time-stamped
+history. The read-only boot left the filesystem digest unchanged.
+An offline check of the filesystem and data checksums passed.
 
 Both launch options are repeatable. Pond lists up to 32 apps in total.
 Each name must identify a prepared executable under `/usr/bin`. The

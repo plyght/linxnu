@@ -30,7 +30,7 @@ from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
 from desktop_packages import (AURORA, BASE_CACHE, BASE_INPUTS, BASE_PROFILES, PROFILE, WAYLAND_SERVER, matching_profile,
                               regular)
-from installed import Files, ReaderError, launcher_records, mounted, reader
+from installed import Files, LauncherError, ReaderError, launcher_records, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, MountCancelled, check_commands, check_desktop, check_desktop_programs,
                    choose_partition, probe_report,
                    desktop_root, inspection_report, inspection_status, installation, library_target, prepare_libraries,
@@ -222,13 +222,15 @@ def check_python_setup():
     selected = object()
     missing = MissingPythonPackage("Missing signed Python package")
 
-    def attempt(outcomes, expected, *, released=True, required=("myscript",), failure=None):
+    def attempt(outcomes, expected, *, released=True, required=("myscript",), failure=None, discover=True):
         events = []
-        args = SimpleNamespace(authorize_read=True, setup=64, require=required, installed_apps=True, gtk_gl=None)
+        args = SimpleNamespace(authorize_read=True, setup=64, require=required, installed_apps=discover,
+                               gtk_gl=None, user="linxnu")
 
         @contextlib.contextmanager
-        def inspect(chosen, *, authorize):
+        def inspect(chosen, *, authorize, user=None):
             require(chosen == uid and authorize, "Changed partition selection or read authorization")
+            require(user == ("linxnu" if discover else None), "Changed account during setup discovery")
             files = Files(None)
             files.names = ("bash", "niri", "quickshell", *required)
             events.append("open")
@@ -255,7 +257,7 @@ def check_python_setup():
             else:
                 require(not failure and result == ("arch", None, selected, None), "Unexpected Python setup result")
             require(events == expected and pond.call_count == int(not failure), f"Wrong setup sequence {events}")
-            options = dict(profile="arch", linux=False, discover=True, gtk_gl=None)
+            options = dict(profile="arch", linux=False, discover=discover, gtk_gl=None)
             for call in select.call_args_list:
                 require(call.args == (64, required) and call.kwargs == options, "Changed desktop selection during setup")
 
@@ -265,6 +267,7 @@ def check_python_setup():
         retry = [*once, "prepare", *once]
         attempt([selected], once)
         attempt([missing, selected], retry)
+        attempt([missing, selected], retry, discover=False)
         attempt([missing, missing], retry, failure=str(missing))
         attempt([missing], ["open", "close"], released=False, failure="Incomplete partition release")
         attempt([ValueError("unrelated")], ["open", "close"], failure="Could not prepare")
@@ -546,6 +549,66 @@ def install_shell(folder, edits):
     return sources
 
 
+def edit_fixture(path, *edits):
+    subprocess.run(["debugfs", "-w", "-f", "-", path.name], input=("\n".join(edits) + "\n").encode(),
+                   cwd=path.parent, capture_output=True, check=True, timeout=30)
+    return digest(path)
+
+
+def personal_launchers(command, path, system):
+    home = "/home/linxnu"
+    passwd = path.parent / "passwd"
+    accounts = "root:x:0:0::/root:/usr/bin/bash\nlinxnu:!:1100:1101::/home/linxnu:/usr/bin/bash\n"
+    passwd.write_text(accounts)
+    replace = ("rm /etc/passwd", "write passwd /etc/passwd", "set_inode_field /etc/passwd uid 0",
+               "set_inode_field /etc/passwd gid 0", "set_inode_field /etc/passwd mode 0100644")
+    edits = [*replace, "mkdir /home", f"mkdir {home}",
+             f"set_inode_field {home} uid 1100", f"set_inode_field {home} gid 1101",
+             f"set_inode_field {home} mode 040700"]
+    for directory in ("/", "/etc", "/home"):
+        edits.extend((f"set_inode_field {directory} uid 0", f"set_inode_field {directory} mode 040755"))
+    before = edit_fixture(path, *edits)
+    with root_image(path) as image, mounted(command, image, user="linxnu") as files:
+        require(files.launchers() == system, "Missing personal directory changed system launchers")
+    require(files.released and digest(path) == before, "Checking an empty home changed the mounted root")
+
+    desktop = f"{home}/.local/share/applications"
+    edits = []
+    for directory in (f"{home}/.local", f"{home}/.local/share", desktop):
+        edits.extend((f"mkdir {directory}", f"set_inode_field {directory} uid 1100",
+                      f"set_inode_field {directory} gid 1101", f"set_inode_field {directory} mode 040700"))
+    for name, entry, owner in (("org.weston.Client.desktop", "weston-simple-shm\nHidden=true", 1100),
+                               ("mg.desktop", "mg\nTerminal=true", 1102),
+                               ("org.local.Preview.desktop", "/usr/bin/head\nTerminal=true", 1100),
+                               ("identity", "id", 1100)):
+        (path.parent / name).write_text(f"[Desktop Entry]\nType=Application\nName=Local\nExec={entry}\n")
+        dest = f"{desktop}/{name}"
+        edits.extend((f"write {name} {dest}", f"set_inode_field {dest} uid {owner}",
+                      f"set_inode_field {dest} mode 0100644"))
+    edits.append(f"symlink {desktop}/id.desktop identity")
+    before = edit_fixture(path, *edits)
+    with root_image(path) as image, mounted(command, image) as files:
+        require(files.launchers() == system, "Read personal launchers without a selected account")
+    require(files.released, "System launcher inspection did not release the image")
+    with root_image(path) as image, mounted(command, image, user="linxnu") as files:
+        prepared = files.select_desktop(4, ("cat",), linux=True, profile=PROFILE, discover=True)
+        require(prepared.launchers == {"head": True} and set(prepared.names) == {"bash", "cat", "foot", "head"},
+                "Personal alias, hidden ID, foreign owner or symlink changed launcher selection")
+    require(files.released and digest(path) == before, "Personal launcher selection changed the mounted root")
+
+    passwd.write_text(accounts + "other:!:1100:1101::/home/other:/usr/bin/bash\n")
+    before = edit_fixture(path, *replace)
+    with root_image(path) as image, mounted(command, image, user="linxnu") as files:
+        try:
+            files.launchers()
+        except LauncherError:
+            pass
+        else:
+            raise AssertionError("Read personal launchers with a duplicate account UID")
+    require(files.released and digest(path) == before, "Rejected account inspection changed the mounted root")
+    print("PASS read-only personal launcher discovery, account ownership, hidden IDs and duplicate UID refusal")
+
+
 def installed_launchers(command):
     from desktop_inputs import read_pond
     from pond import seed_shell
@@ -567,9 +630,7 @@ def installed_launchers(command):
             owner = 1100 if stem == "env" else 0
             edits.extend((f"write {stem} {dest}", f"set_inode_field {dest} uid {owner}",
                           f"set_inode_field {dest} mode 0100644"))
-        subprocess.run(["debugfs", "-w", "-f", "-", path.name], input=("\n".join(edits) + "\n").encode(),
-                       cwd=folder, capture_output=True, check=True, timeout=30)
-        before = digest(path)
+        before = edit_fixture(path, *edits)
         with root_image(path) as image, mounted(command, image) as files:
             components = read_pond(files)
             require(components == expected, "Installed Pond shell differs from the pinned sources")
@@ -577,6 +638,7 @@ def installed_launchers(command):
             require(prepared.launchers == {"weston-simple-shm": False, "mg": True} and set(prepared.names) ==
                     {"bash", "cat", "weston-simple-shm", "foot", "mg"}, "Unexpected automatic command selection")
         require(files.released and digest(path) == before, "Launcher discovery changed the mounted root")
+        personal_launchers(command, path, prepared.launchers)
         if expected:
             cache = Path(folder).resolve() / "build/pond"
             seed_shell(cache, components)
@@ -593,17 +655,12 @@ def check_graphics_aliases(command, path):
     target = library_member(library)
     resource = "/usr/lib/qt6/qml/QtQuick/Shapes/qmldir"
 
-    def update(*edits):
-        subprocess.run(["debugfs", "-w", "-f", "-", path.name], input=("\n".join(edits) + "\n").encode(),
-                       cwd=path.parent, capture_output=True, check=True, timeout=30)
-        return digest(path)
-
-    before = update(f"link {library} {target}", f"unlink {library}", f"symlink {library} {target.name}")
+    before = edit_fixture(path, f"link {library} {target}", f"unlink {library}", f"symlink {library} {target.name}")
     with root_image(path) as image, mounted(command, image) as files:
         require(check_desktop_programs(files) == PROFILE, "Setup rejected the signed Qt library alias")
     require(files.released and digest(path) == before, "Graphics check changed the mounted root")
-    before = update(f"link {target} {target}.other", f"unlink {library}", f"symlink {library} {target.name}.other",
-                    f"unlink {resource}")
+    before = edit_fixture(path, f"link {target} {target}.other", f"unlink {library}",
+                          f"symlink {library} {target.name}.other", f"unlink {resource}")
     with root_image(path) as image:
         try:
             installation(mounted(command, image), 1, ())

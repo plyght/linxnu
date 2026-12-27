@@ -5,6 +5,8 @@
 #include <string.h>
 #include <time.h>
 
+static struct session_account account;
+
 static const char *const large_launchers[] = {
     "org.gnome.Calculator.desktop", "org.gnome.FileRoller.desktop", "org.gnome.Nautilus.desktop",
     "org.gnome.TextEditor.desktop", "org.gnome.baobab.desktop", "org.gnome.clocks.desktop"
@@ -165,7 +167,12 @@ static int graphics(syscall_fn invoke, long root, uint64_t *available) {
     return fflush(stdout);
 }
 
-static int desktop_stat(syscall_fn invoke, long fd, uint64_t *inode) {
+struct desktop_owner {
+    uint32_t uid;
+    uint64_t device;
+};
+
+static int desktop_stat(syscall_fn invoke, long fd, uint64_t *inode, struct desktop_owner *owner) {
     uint8_t info[256] = {0};
     long query[6] = {fd, (long)"", EMPTY_PATH, BASIC, (long)info};
     if (invoke(STATX, query)) return -1;
@@ -176,7 +183,13 @@ static int desktop_stat(syscall_fn invoke, long fd, uint64_t *inode) {
     memcpy(&links, info + 16, sizeof links);
     memcpy(&uid, info + 20, sizeof uid);
     memcpy(&mode, info + 28, sizeof mode);
-    if ((mask & 0x30f) != 0x30f || uid || (mode & 06022)) return -13;
+    if ((mask & 0x30f) != 0x30f || uid != (owner ? owner->uid : 0) || (mode & 06022)) return -13;
+    if (owner) {
+        uint64_t device;
+        memcpy(&device, info + 136, sizeof device);
+        if (!device || (owner->device && device != owner->device)) return -13;
+        owner->device = device;
+    }
     if (!inode) return (mode & 0170000) == 0040000 ? 0 : -13;
     memcpy(inode, info + 32, sizeof *inode);
     memcpy(&size, info + 40, sizeof size);
@@ -198,7 +211,7 @@ static long desktop_directory(syscall_fn invoke, long root, const char *path, si
         long close_parent[6] = {parent}, close_fd[6] = {fd};
         int status = parent != root && invoke(CLOSE, close_parent) ? -1 : 0;
         if (fd < 0) return status ? status : fd;
-        if (!status) status = desktop_stat(invoke, fd, NULL);
+        if (!status) status = desktop_stat(invoke, fd, NULL, NULL);
         if (status) return invoke(CLOSE, close_fd) ? -1 : status;
         parent = fd;
         name = next;
@@ -206,12 +219,13 @@ static long desktop_directory(syscall_fn invoke, long root, const char *path, si
     return parent;
 }
 
-static int desktop_read(syscall_fn invoke, long dir, const char *name, int limit, uint8_t *out, uint64_t *available) {
+static int desktop_read(syscall_fn invoke, long dir, const char *name, int limit, uint8_t *out,
+                        uint64_t *available, struct desktop_owner *owner) {
     long fd = child(invoke, dir, name, PATH_ONLY);
     if (fd == -2) return -2;
     if (fd < 0) return fd == -13 ? 0 : -1;
     uint64_t inode, opened;
-    int size = desktop_stat(invoke, fd, &inode);
+    int size = desktop_stat(invoke, fd, &inode, owner);
     long close_args[6] = {fd};
     if (invoke(CLOSE, close_args) || size == -1) return -1;
     if (size <= 0 || size > limit) return 0;
@@ -220,7 +234,7 @@ static int desktop_read(syscall_fn invoke, long dir, const char *name, int limit
     if (fd < 0) return fd == -13 ? 0 : -1;
     close_args[0] = fd;
     long args[6] = {fd, (long)out, size};
-    if (desktop_stat(invoke, fd, &opened) != size || opened != inode || invoke(PREAD, args) != size) size = -1;
+    if (desktop_stat(invoke, fd, &opened, owner) != size || opened != inode || invoke(PREAD, args) != size) size = -1;
     if (invoke(CLOSE, close_args) || size < 0) return -1;
     *available -= (uint64_t)size;
     return size;
@@ -236,7 +250,7 @@ static int pond_files(syscall_fn invoke, long shell, uint8_t *data, uint64_t *av
         long dir = slash ? desktop_directory(invoke, shell, path, (size_t)(slash - path)) : shell;
         if (dir < 0) return dir == -2 ? 0 : dir == -13 ? -13 : -1;
         *available -= 2;
-        int bytes = desktop_read(invoke, dir, slash ? slash + 1 : path, limit, data + used + 2, available);
+        int bytes = desktop_read(invoke, dir, slash ? slash + 1 : path, limit, data + used + 2, available, NULL);
         long close_args[6] = {dir};
         if (dir != shell && invoke(CLOSE, close_args)) return -1;
         if (bytes <= 0) return bytes == -2 ? 0 : bytes == -1 ? -1 : -13;
@@ -250,7 +264,7 @@ static int pond_files(syscall_fn invoke, long shell, uint8_t *data, uint64_t *av
 static int pond(syscall_fn invoke, long root, uint64_t *available) {
     static uint8_t data[MAX_POND];
     static const char path[] = "usr/share/pond-interface/shell";
-    long shell = desktop_stat(invoke, root, NULL);
+    long shell = desktop_stat(invoke, root, NULL, NULL);
     if (!shell) shell = desktop_directory(invoke, root, path, sizeof path - 1);
     if (shell < 0 && shell != -2 && shell != -13) return -1;
     int64_t size = shell < 0 ? (shell == -2 ? 0 : -13) : pond_files(invoke, shell, data, available);
@@ -261,7 +275,8 @@ static int pond(syscall_fn invoke, long root, uint64_t *available) {
     return fflush(stdout);
 }
 
-static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *desktop_budget) {
+static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *desktop_budget,
+                    struct desktop_owner *owner) {
     static unsigned char entries[16384];
     int64_t used = 0;
     unsigned count = 0, records = 0;
@@ -294,7 +309,7 @@ static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *deskt
                 for (int i = 0; i < LARGE_LAUNCHERS; ++i)
                     if (!strcmp(name, large_launchers[i])) limit = MAX_DESKTOP;
                 if ((size_t)used + 3 + len + (size_t)limit > MAX_INVENTORY) return -13;
-                int bytes = desktop_read(invoke, dir, name, limit, names + used + 3 + len, desktop_budget);
+                int bytes = desktop_read(invoke, dir, name, limit, names + used + 3 + len, desktop_budget, owner);
                 if (bytes < 0) return bytes == -2 ? -1 : bytes;
                 names[used++] = (uint8_t)len;
                 names[used++] = (uint8_t)bytes;
@@ -320,10 +335,44 @@ static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *deskt
     return used;
 }
 
-static int inventory(syscall_fn invoke, long dir, uint64_t *desktop_budget) {
+static long personal_directory(syscall_fn invoke, long root, struct desktop_owner *owner) {
+    long how[3] = {NONBLOCK | DIRECTORY, 0, IN_ROOT | NO_MAGICLINKS | NO_SYMLINKS};
+    long args[6] = {root, (long)"home", (long)how, sizeof how};
+    long parent = invoke(OPENAT2, args);
+    if (parent < 0) return -13;
+    const char *parts[] = {account.name, ".local", "share", "applications"};
+    for (size_t i = 0; i < sizeof parts / sizeof *parts; ++i) {
+        long fd = child(invoke, parent, parts[i], NONBLOCK | DIRECTORY);
+        long close_parent[6] = {parent}, close_fd[6] = {fd};
+        int status = invoke(CLOSE, close_parent) ? -1 : 0;
+        if (fd < 0) return status ? status : i && fd == -2 ? -2 : -13;
+        if (!status) status = desktop_stat(invoke, fd, NULL, owner);
+        if (status) return invoke(CLOSE, close_fd) ? -1 : status;
+        parent = fd;
+    }
+    return parent;
+}
+
+static int64_t personal_inventory(syscall_fn invoke, long root, uint8_t *names, uint64_t *available) {
+    if (session_identity(invoke, 0, 0)) return -1;
+    if (session_read_account(invoke, root, &account)) return -13;
+    int64_t used = -13;
+    if (!session_as_user(invoke, &account)) {
+        struct desktop_owner owner = {(uint32_t)account.uid, 0};
+        long fd = personal_directory(invoke, root, &owner);
+        used = fd < 0 ? (fd == -2 ? 0 : fd) : scan(invoke, fd, names, available, &owner);
+        long close_args[6] = {fd};
+        if (fd >= 0 && invoke(CLOSE, close_args)) used = -1;
+    }
+    return session_as_root(invoke) ? -1 : used;
+}
+
+static int inventory(syscall_fn invoke, long dir, uint64_t *desktop_budget, int personal) {
     static uint8_t names[MAX_INVENTORY];
     if (dir < 0 && (!desktop_budget || (dir != -2 && dir != -13))) return -1;
-    int64_t used = dir < 0 ? (dir == -2 ? 0 : -13) : scan(invoke, dir, names, desktop_budget);
+    int64_t used;
+    if (personal) used = personal_inventory(invoke, dir, names, desktop_budget);
+    else used = dir < 0 ? (dir == -2 ? 0 : -13) : scan(invoke, dir, names, desktop_budget, NULL);
     if (used == -1 || fwrite(&used, 1, sizeof used, stdout) != sizeof used ||
         (used > 0 && fwrite(names, 1, (size_t)used, stdout) != (size_t)used)) return -1;
     return fflush(stdout);
@@ -336,7 +385,7 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
     long root = invoke(OPENAT, dir);
     if (root < 0) return -1;
     int result = -1;
-    int scanned = 0, listed = 0, checked = 0, shell = 0;
+    int scanned = 0, listed = 0, personal = 0, checked = 0, shell = 0;
     uint64_t available = MAX_TOTAL;
     for (size_t i = 0; i < 4096; ++i) {
         char path[256];
@@ -359,12 +408,17 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
             checked = 1;
             continue;
         }
+        if (!strcmp(path, "~/.local/share/applications")) {
+            if (!account.name || personal || inventory(invoke, root, &available, 1)) break;
+            personal = 1;
+            continue;
+        }
         if (!strcmp(path, "/usr/share/applications")) {
             if (listed) break;
             listed = 1;
             static const char directory[] = "usr/share/applications";
             long fd = desktop_directory(invoke, root, directory, sizeof directory - 1);
-            int failed = inventory(invoke, fd, &available);
+            int failed = inventory(invoke, fd, &available, 0);
             long close_args[6] = {fd};
             if ((fd >= 0 && invoke(CLOSE, close_args)) || failed) break;
             continue;
@@ -375,7 +429,7 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
         long how[3] = {NONBLOCK | (list ? DIRECTORY : 0), 0, IN_ROOT | NO_XDEV | NO_MAGICLINKS};
         long open_args[6] = {root, (long)path, (long)how, sizeof how};
         long fd = invoke(OPENAT2, open_args);
-        int failed = list ? inventory(invoke, fd, NULL) :
+        int failed = list ? inventory(invoke, fd, NULL, 0) :
                      reply(invoke, fd, &available, !strncmp(path, "/usr/bin/", 9) || !strcmp(path, "/bin/sh"));
         long close_args[6] = {fd};
         if (fd >= 0 && invoke(CLOSE, close_args)) break;
@@ -385,7 +439,9 @@ static int inspect_root(linux_uname_fn identity, service_fn dispatch, syscall_fn
     return invoke(CLOSE, close_root) ? -1 : result;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc != 1 && (argc != 3 || strcmp(argv[1], "--user") || session_account_name(&account, argv[2])))
+        return 64;
     size_t size = 96ul << 20;
     void *arena = calloc(1, size);
     if (!arena) return 125;
