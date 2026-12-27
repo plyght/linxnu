@@ -1,6 +1,10 @@
 import os
+import select
+import socket
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -8,7 +12,8 @@ from desktop_commands import WIDTH, require, send_input, type_line
 from desktop_session import SIZE
 from applications import Application, discovered_menu, fork_connection, menu, menu_commands
 from editor_session import INITIAL, control, document, run
-from session import filesystem_request
+from file_export import export_channel, exports
+from session import filesystem_request, session_owner
 from shared_root import CWD, call
 from gtk_editor import UPDATED
 from x11_apps import running
@@ -33,6 +38,64 @@ def label(frames):
     rows = os.pread(frames.fileno(), WIDTH * 18 * 4, offset)
     text = b"".join(rows[(y * WIDTH + 179) * 4:(y * WIDTH + 266) * 4] for y in range(18))
     return text.count(b"\xff" * 4) > 940 and text.count(b"\0\0\0\xff") > 16
+
+
+def enter_target(session):
+    for x, y in ((236, 151), (278, 148), (390, 100), (560, 95), (800, 70), (955, 36), (969, 36)):
+        send_input(session.seat, ((3, x, y),))
+        time.sleep(0.35)
+
+
+def drop_request(mac, session):
+    number = struct.pack("<I", 1)
+    mac.settimeout(12)
+    mac.sendall(b"A" + number)
+    enter_target(session)
+    require(mac.recv(512) == b"R" + number + b"notes.txt", "Missing the selected Linux file")
+    source, sink = socket.socketpair()
+    with source, sink:
+        source.settimeout(12)
+        require(socket.send_fds(mac, [b"P" + number], [sink.fileno()]) == 5, "File promise was lost")
+        sink.close()
+        require(not select.select([source], [], [], 0.2)[0], "File contents released before drop")
+        send_input(session.seat, ((1, 272, 0),))
+        with source.makefile("rb") as stream:
+            require(stream.read(512) == struct.pack("<Q", len(INITIAL)) + INITIAL + b"D",
+                    "Finder stream did not match the original file")
+    print("PASS PCManFM offered one name and sent the exact bytes only after the Wayland drop", flush=True)
+
+
+def drop_promise(mac, session):
+    fd = mac.fileno()
+    with tempfile.TemporaryDirectory() as folder, subprocess.Popen(
+            [Path("build/test-file-promise").resolve(), str(fd)], cwd=folder, pass_fds=[fd],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as app:
+        try:
+            require(select.select([app.stdout], [], [], 10)[0] and app.stdout.read(1) == b"A", "Drag not armed")
+            enter_target(session)
+            require(select.select([app.stdout], [], [], 12)[0] and app.stdout.read(1) == b"R", "No Mac file promise")
+            require(not os.listdir(folder), "Unexpected Mac file before the drop")
+            send_input(session.seat, ((1, 272, 0),))
+            app.communicate(input=b"D", timeout=24)
+            require(app.returncode == 0 and os.listdir(folder) == ["notes.txt"], "File promise failed")
+            result = Path(folder) / "notes.txt"
+            require(result.read_bytes() == INITIAL and result.stat().st_mode & 0o777 == 0o600,
+                    "Wrong contents or permissions for the promised file")
+        finally:
+            if app.poll() is None:
+                app.kill()
+    print("PASS PCManFM through the mounted home to an AppKit file promise with exact bytes and mode 0600", flush=True)
+
+
+def drag_file(root, session, peer):
+    identity = session_owner(root, "linxnu")
+    with export_channel(True) as (listener, mac), exports(session, root.shell, identity, listener):
+        send_input(session.seat, ((3, 218, 151),))
+        time.sleep(0.25)
+        send_input(session.seat, ((1, 272, 1),))
+        time.sleep(0.25)
+        (drop_promise if sys.platform == "darwin" else drop_request)(mac, session)
+        require(document(peer) == INITIAL, "Copy operation changed the Linux file")
 
 
 def manage(root, session, bus, cwd, errors, frames, bash, report):
@@ -61,6 +124,7 @@ def manage(root, session, bus, cwd, errors, frames, bash, report):
         deadline = time.monotonic() + 20
         while not label(frames):
             require(time.monotonic() < deadline and running(app), "File manager did not list notes.txt")
+        drag_file(root, session, peer)
         send_input(session.seat, ((3, 218, 152), (1, 272, 1), (1, 272, 0), (1, 60, 1), (1, 60, 0)))
         focused("Rename File", 2)
         control(session.seat, "a")

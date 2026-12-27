@@ -216,6 +216,25 @@ In the panel you can select text within one row. Its paste shortcut skips
 control characters, multiline text and lines over 4,095 UTF-16 units.
 Neither Mac shortcut sends Return. Only transfer text you want to share.
 
+The separate `--drag-out` flag allows one file at a time from Linux to a Mac
+app that accepts file promises. Try PCManFM with Pond in a window. Hold the
+mouse button while dragging the file onto the arrow in the upper right.
+Check the name on the Mac drag label, then drop into a Finder folder.
+Escape cancels the Mac drag. Keep Pond open until the transfer finishes.
+The original remains on Linux. Editing in Linux never needs this option.
+
+The drag source supplies the name and path. Use it only with trusted
+Linux apps. The file must be a regular file under the selected account's
+home, owned by that account, with one link and at most 64 MiB. The bridge
+refuses hidden paths, symbolic links, directories writable by other users
+and files whose identity or modification times change during transfer.
+It reads the open Linux file after a Wayland drop and an AppKit request.
+The Mac writes a private temporary file, checks the transfer and publishes
+the copy with mode 0600 without replacing an existing name. It copies
+the contents only. A crash can leave a partial hidden file on the Mac.
+The checks exercise the Wayland gesture and file promise delegate.
+Dragging between real windows in Finder still needs a Mac test.
+
 Setup gets the verified build inputs and builds a reader before asking
 for the partition. Before compiling the desktop, the reader checks 184
 installed graphics files against all three profiles. These include Niri,

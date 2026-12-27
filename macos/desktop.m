@@ -3,6 +3,7 @@
 #import "keyboard.h"
 #import "winit.h"
 #import "channel.h"
+#import "file_promise.m"
 #import "../wayland/server.h"
 #import "../gpu/bridge.h"
 #include <errno.h>
@@ -23,10 +24,14 @@ enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
     unsigned _read, _count, _buttons;
     int _fd;
     BOOL _retry, _hidden;
+    LXFileRequests *_exports;
+    NSEvent *_press;
+    BOOL _armed;
 }
 @property (nonatomic) CGSize viewport;
 @property (nonatomic) int clipboardNotice;
 - (void)connect:(int)socket;
+- (BOOL)exportFiles:(int)socket;
 - (void)disconnect;
 - (int)send:(uint16_t)kind code:(uint16_t)code value:(int32_t)value;
 - (void)focus;
@@ -87,6 +92,9 @@ static int checkClipboardShortcuts(void) {
 }
 - (void)disconnect {
     [self cursor:NO];
+    [_exports cancel];
+    _exports = nil;
+    _press = nil;
     if (_fd >= 0) close(_fd);
     _fd = -1;
     _clipboardNotice = -1;
@@ -186,6 +194,8 @@ static int checkClipboardShortcuts(void) {
     [self position:self.window.mouseLocationOutsideOfEventStream];
 }
 - (void)blur {
+    [_exports cancel];
+    _press = nil;
     [self cursor:NO];
     lx_keyboard_release(&_keyboard);
     for (unsigned i=0; i<3; ++i)
@@ -203,14 +213,55 @@ static int checkClipboardShortcuts(void) {
     }
     if (!down) [self position:event.locationInWindow];
 }
-- (void)mouseDown:(NSEvent *)event { [self button:event pressed:YES]; }
+- (void)offerFile:(LXFilePromise *)promise {
+    NSEvent *press = _press;
+    _press = nil;
+    if (!_armed || !press || press.window != self.window || !self.window.isKeyWindow ||
+        !(_buttons & 1) || !(NSEvent.pressedMouseButtons & 1)) { [promise cancel]; return; }
+    NSDraggingItem *item = [promise itemAt:[self convertPoint:press.locationInWindow fromView:nil]];
+    [self position:self.window.mouseLocationOutsideOfEventStream];
+    [self cursor:NO];
+    if (!item || !(NSEvent.pressedMouseButtons & 1) ||
+        ![self send:LX_KEY code:LX_BTN_LEFT value:0]) { [promise cancel]; return; }
+    _buttons &= ~1u;
+    if (![self beginDraggingSessionWithItems:@[item] event:press source:promise]) [promise cancel];
+}
+- (BOOL)exportFiles:(int)socket {
+    __weak LXSeat *seat = self;
+    _exports = [[LXFileRequests alloc] initWithSocket:socket ready:^(LXFilePromise *promise) {
+        LXSeat *owner = seat;
+        if (owner) [owner offerFile:promise];
+        else [promise cancel];
+    }];
+    return _exports != nil;
+}
+- (void)mouseDown:(NSEvent *)event {
+    [_exports cancel];
+    _armed = NO;
+    [self button:event pressed:YES];
+    _press = _exports && (_buttons & 1) && event.type == NSEventTypeLeftMouseDown ? event : nil;
+}
 - (void)rightMouseDown:(NSEvent *)event { [self button:event pressed:YES]; }
 - (void)otherMouseDown:(NSEvent *)event { [self button:event pressed:YES]; }
-- (void)mouseUp:(NSEvent *)event { [self button:event pressed:NO]; }
+- (void)mouseUp:(NSEvent *)event {
+    [_exports cancel];
+    _press = nil;
+    if (!_exports || (_buttons & 1)) [self button:event pressed:NO];
+}
 - (void)rightMouseUp:(NSEvent *)event { [self button:event pressed:NO]; }
 - (void)otherMouseUp:(NSEvent *)event { [self button:event pressed:NO]; }
 - (void)mouseMoved:(NSEvent *)event { [self position:event.locationInWindow]; }
-- (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)mouseDragged:(NSEvent *)event {
+    if (_press && !_armed && event.type == NSEventTypeLeftMouseDragged &&
+        (_buttons & 1) && (NSEvent.pressedMouseButtons & 1) && self.window.isKeyWindow) {
+        NSPoint from = _press.locationInWindow, to = event.locationInWindow;
+        if (hypot(to.x-from.x,to.y-from.y)*self.window.backingScaleFactor > 4) {
+            _armed = YES;
+            [_exports arm];
+        }
+    }
+    [self mouseMoved:event];
+}
 - (void)rightMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
@@ -305,7 +356,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     BOOL _suspended, _deferred, _asleep, _didHide;
     double _handoff;
     char _reportedScale;
-    int _reply, _argc, _notice, _reportedMillihertz;
+    int _reply, _argc, _notice, _reportedMillihertz, _exportSocket;
     char **_argv;
 }
 @property (nonatomic, readonly) int status;
@@ -341,6 +392,12 @@ static int present(void *context, const struct lx_frame *frame) {
     if (_clipboard) { --argc; ++argv; }
     _timing = argc >= 3 && !strcmp(argv[2],"--timing");
     if (_timing) { _pacing = YES; --argc; ++argv; }
+    _exportSocket = -1;
+    if (argc >= 3 && !strcmp(argv[2],"--export-fd")) {
+        if (_check || argc < 4 || (_exportSocket = desktop_socket(argv[3],SOCK_DGRAM)) < 0) return nil;
+        argc -= 2;
+        argv += 2;
+    }
     _argc = argc-1;
     _argv = argv+1;
     _notice = -1;
@@ -352,7 +409,7 @@ static int present(void *context, const struct lx_frame *frame) {
         _argc -= 2;
         _argv += 2;
     }
-    if ((_verifyDrawable || _clipboard) && _notice < 0) return nil;
+    if ((_verifyDrawable || _clipboard || _exportSocket >= 0) && _notice < 0) return nil;
     _released = dispatch_semaphore_create(0);
     _metrics = [LXMetrics new];
     return self;
@@ -366,6 +423,7 @@ static int present(void *context, const struct lx_frame *frame) {
     fprintf(stderr,"Metal hidden frames %llu, cancelled before submission %llu, suspended link waits %llu\n",
             _delivery.hidden,_delivery.cancelled,_delivery.bypassed);
     [_view disconnect];
+    if (_exportSocket >= 0) { close(_exportSocket); _exportSocket = -1; }
     if (_notice >= 0) { close(_notice); _notice = -1; }
     _status = status;
     _running = NO;
@@ -702,6 +760,11 @@ static int present(void *context, const struct lx_frame *frame) {
     int socket = desktop_winit_view(&_output);
     if (socket < 0) { [self finish:1]; return; }
     [_view connect:socket];
+    if (_exportSocket >= 0) {
+        int fd = _exportSocket;
+        _exportSocket = -1;
+        if (![_view exportFiles:fd]) { [self finish:1]; return; }
+    }
     if (_clipboard) _view.clipboardNotice = _notice;
     _running = YES;
     fprintf(stderr,"Window starts at %ux%u, display link requests %.6g Hz\n",_output.width,_output.height,hz);

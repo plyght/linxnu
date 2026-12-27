@@ -12,6 +12,8 @@ Add `--terminal` to the Pond launch for interactive Bash in the panel. It works 
 
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
 
+To copy one document to Finder, launch Pond with `--drag-out --window`. Drag a file in PCManFM onto the arrow in the upper right. Hold the button until the Mac shows the filename, then drop it into Finder. The [file transfer](docs/storage-preflight.md#clipboard) is optional and leaves the original on Linux.
+
 Pond starts with networking off. Adding `--network` to `--pond` lets Linux programs connect to TCP services reachable from the Mac, including local services. This also applies in a read-only session. The [desktop test](tests/wayland_menu.py) runs installed Bash and curl against a private HTTPS server with certificate verification.
 
 For experimental sound output, add `--require aplay` to setup and `--audio` to the Pond launch. The [ALSA adapter](loader/alsa.py) supports one verified ARM64 build and blocking 48 kHz stereo S16_LE playback. It sends PCM to the Mac’s default output. Sound is off by default. Recording, PulseAudio and PipeWire are unsupported.

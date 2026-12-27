@@ -243,7 +243,12 @@ build/playback: macos/playback.m macos/channel.h wayland/server.h | build
 .PHONY: mac-playback-check
 mac-playback-check: build/playback
 	python3 -ISB -Werror tests/playback.py build/playback
-mac-check: mac-playback-check
+.PHONY: mac-file-promise-check
+build/test-file-promise: tests/file_promise.m macos/file_promise.m macos/channel.h wayland/server.h | build
+	$(MAC_CC) -fobjc-arc -fblocks tests/file_promise.m -framework Cocoa -o build/test-file-promise
+mac-file-promise-check: build/test-file-promise
+	./build/test-file-promise
+mac-check: mac-playback-check mac-file-promise-check
 mac-partition: mac-media-inspect build/pasteboard build/playback
 	test -s build/kernel.s && test -s build/persistence.s && test -s build/keymap.xkb
 	python3 -B loader/pond.py --fetch
@@ -816,6 +821,7 @@ mac-x11-check: mac-selected-desktop check-display-bus
 	$(MAC_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/selected-desktop.s build/persistence.s -o build/x11-rw
 	python3 -B tests/x11_editor.py $(INSTALLED_IMAGE) build/root-winit build/root-qs build/selected-desktop build/x11-rw build/dbus-daemon
 .PHONY: arm-gtk-check mac-gtk-check arm-file-manager-check mac-file-manager-check
+mac-file-manager-check: build/test-file-promise
 arm-file-manager-check mac-file-manager-check: SELECTED_COMMANDS = --installed-apps pcmanfm l3afpad
 arm-file-manager-check mac-file-manager-check: GTK_TEST = tests/file_manager.py
 arm-gtk-check mac-gtk-check: GTK_TEST = tests/gtk_editor.py

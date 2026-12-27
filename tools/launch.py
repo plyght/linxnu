@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from applications import FOOT, available, discovered_menu, menu
+from file_export import export_channel, exports
 from pond_settings import preferences
 from pcm_output import Playback
 from private_bus import session_bus
@@ -218,7 +219,7 @@ def timing_output(active):
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
                         foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
                         verified=None, writable=False, clipboard=False, extra=(), network=False, discover=False,
-                        timing=False, x11=(), audio=False):
+                        timing=False, x11=(), audio=False, drag_out=False):
     keywords = None
     if discover and show_apps:
         names, extra, keywords, x11 = discovered_menu(root.shell, [BUILD / runner], verified, extra=extra, x11=x11)
@@ -242,10 +243,13 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
             raise FileNotFoundError("Build the audio helper with make build/playback first.")
     sound = contextlib.closing(Playback([BUILD / "playback"])) if audio else contextlib.nullcontext()
     parent, window = socket.socketpair()
-    with parent, window, timing_output(timing) as output, sound as playback, session_bus(
+    with parent, window, timing_output(timing) as output, sound as playback, export_channel(drag_out) as (
+            listener, sender), session_bus(
             [BUILD / "dbus-daemon"], cwd, errors, identity=identity, network=network, playback=playback) as bus, desktop(
-                command, cwd, None, output, errors, notify=window, root=root) as (session, niri):
+                command, cwd, None, output, errors, notify=window, root=root, export=sender) as (session, niri):
         window.close()
+        if sender is not None:
+            sender.close()
         parent.settimeout(10)
         output_scale(session, parent.recv(1))
         parent.settimeout(None)
@@ -253,7 +257,8 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         panel_command = [BUILD / ("root-qs-egl" if egl or sidebar else "root-qs")]
         if sidebar:
             panel_command.append("--pond-sidebar")
-        with (text_selection(session) if clipboard else contextlib.nullcontext()) as session.clipboard, desktop_clients(
+        with exports(session, root.shell, identity, listener), \
+                (text_selection(session) if clipboard else contextlib.nullcontext()) as session.clipboard, desktop_clients(
                 session, root, bus, cwd, errors, [BUILD / runner], panel_command, terminal=terminal, foot=foot,
                 applications=names, writable=writable, extra=extra, keywords=keywords, x11=x11) as (panel, shell):
             yield session, parent, niri, panel, shell

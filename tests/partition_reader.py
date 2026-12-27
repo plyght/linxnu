@@ -268,6 +268,10 @@ def offline():
                                 capture_output=True, timeout=10)
         require(result.returncode == 2 and b"--audio requires --pond" in result.stderr,
                 "Audio playback accepted outside a Pond launch")
+        result = subprocess.run([*command[:-1], *options, "--drag-out"], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        require(result.returncode == 2 and b"--drag-out requires --pond" in result.stderr,
+                "File sharing accepted outside a Pond launch")
     require(command_mode(has_desktop=False) == command_mode(has_desktop=False, network=True) == "--bus-requests" and
             command_mode(has_desktop=True) == command_mode(has_desktop=True, network=False) == "--desktop-requests" and
             command_mode(has_desktop=True, network=True) == "--network-requests", "Unexpected command network access")
