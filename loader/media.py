@@ -359,7 +359,7 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
 
 @contextlib.contextmanager
 def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=False, service=None,
-                  compositor=None, panel=None):
+                  compositor=None, panel=None, on_mounted=None):
     def verify(probe):
         commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot)
         report.update(commands)
@@ -374,7 +374,7 @@ def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=
         compositor = [BUILD / "root-winit"]
     if panel is None:
         panel = [BUILD / ("root-qs-egl" if egl else "root-qs")]
-    with root_service(service, source, cwd, errors, user=user, preflight=verify) as root:
+    with root_service(service, source, cwd, errors, user=user, preflight=verify, on_mounted=on_mounted) as root:
         yield root
 
 

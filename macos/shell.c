@@ -704,9 +704,7 @@ static int execute(linux_uname_fn identity, service_fn service, syscall_fn linux
 #ifdef LINXNU_SESSION_RW
     int control = preflight[DESKTOP_PEERS];
     if (control >= 0) {
-        char byte;
-        int accepted = !session_server(linux_call, run_processes, preflight) &&
-                       session_receive(control, &byte, 1, NULL, 0) == 1 && byte == 'W';
+        int accepted = !session_server(linux_call, run_processes, preflight);
         preflight[DESKTOP_PEERS] = -1;
         if (!accepted || session_approve_mount(control)) {
             close(control);
@@ -1151,6 +1149,9 @@ int main(int argc, char **argv) {
     }
 #if defined(LINXNU_PERSISTENCE) || defined(LINXNU_DIRECT_TEST) || defined(LINXNU_MEDIA_READER)
     if (!service_channels) return 64;
+#endif
+#ifdef LINXNU_SESSION_RW
+    if (session_mount_signals()) return 125;
 #endif
 #ifdef LINXNU_NIRI_ROOT
     if (session_mode == SESSION_TERMINAL && !private_terminal()) return 64;

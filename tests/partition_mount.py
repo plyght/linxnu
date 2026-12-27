@@ -288,8 +288,11 @@ def prepare_clock(root):
 
 
 @contextlib.contextmanager
-def open_document(mount, errors):
+def open_document(source, work, errors, report, record, *, terminate=False, **options):
     with contextlib.ExitStack() as stack:
+        mounted = []
+        mount = writable_root(source, work, errors, USER, report, record,
+                              on_mounted=mounted.append if terminate else None, **options)
         root = stack.enter_context(mount)
         with fork_connection(root.shell) as peer:
             peer.settimeout(10)
@@ -305,6 +308,14 @@ def open_document(mount, errors):
             expected = FILES[b"original"]
             require(call(peer, 67, 0, 256, expected=len(expected)) == expected,
                     "The open file did not reflect Bash edits")
+            if terminate:
+                process, = mounted
+                require("--mount-session" in process.args and process.poll() is None and
+                        os.getsid(process.pid) == process.pid, "Expected the live private mount service")
+                process.terminate()
+                require(peer.recv(1) == b"", "SIGTERM did not disconnect the open document before launcher cleanup")
+                require(process.wait(timeout=30) == 0, "SIGTERM interrupted filesystem shutdown")
+                print("PASS filesystem service handled SIGTERM with the launcher and file client still open", flush=True)
             guard = threading.Timer(20, peer.close)
             guard.daemon = True
             guard.start()
@@ -335,9 +346,9 @@ def linux(kind, prefix, source):
         require(digest(image.fileno()) == before, "Rejected mount changed a Linux block")
         report = {}
         try:
-            mount = writable_root(root_handles(image), work, errors, USER, report, record, foot=True, service=command,
-                                  compositor=binary("root-winit"), panel=binary("root-qs"))
-            with open_document(mount, errors) as root:
+            with open_document(root_handles(image), work, errors, report, record, terminate=kind == "btrfs-split",
+                               foot=True, service=command, compositor=binary("root-winit"),
+                               panel=binary("root-qs")) as root:
                 before_clients(root, report)
                 file_sync(root)
                 prepare_clock(root)
@@ -512,9 +523,8 @@ def device(kind, *, selected=False):
             selection = target(uid, length, sector, *nodes)
             report = {}
             try:
-                mount = writable_root(device_handles(selection), work, errors, USER, report, record, egl=selected,
-                                      service=writer)
-                with open_document(mount, errors) as root:
+                with open_document(device_handles(selection), work, errors, report, record,
+                                   terminate=kind == "btrfs-split" and not selected, egl=selected, service=writer) as root:
                     before_clients(root, report)
                     file_sync(root)
                     if selected:

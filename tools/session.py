@@ -262,7 +262,7 @@ def root_channels(clients, services):
 
 
 @contextlib.contextmanager
-def root_service(command, source, cwd, errors, *, user=None, preflight=None):
+def root_service(command, source, cwd, errors, *, user=None, preflight=None, on_mounted=None):
     with contextlib.ExitStack() as clients, contextlib.ExitStack() as services, contextlib.ExitStack() as checks:
         root, fds = root_channels(clients, services)
         args = list(command)
@@ -297,6 +297,8 @@ def root_service(command, source, cwd, errors, *, user=None, preflight=None):
                     control.sendall(b"W")
                     if session_owner(root, user) != identity:
                         raise ValueError("The Linux account changed while mounting")
+                    if on_mounted is not None:
+                        on_mounted(process)
                 yield root
             finally:
                 checks.close()

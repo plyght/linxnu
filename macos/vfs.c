@@ -2,8 +2,10 @@
 #include "../threads/runtime.h"
 #include "../wayland/server.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +53,35 @@ static struct {
     int owner, dirty, reported;
     long volume, deadline;
 } checked;
+static int stop_input;
+static atomic_int stop_output, stopping;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "mount signal notification");
+
+static void request_stop(int number) {
+    int saved = errno;
+    if (!atomic_exchange(&stopping, 1)) {
+        unsigned char byte = (unsigned char)number;
+        int fd = atomic_load(&stop_output);
+        while (write(fd, &byte, 1) < 0 && errno == EINTR) {}
+    }
+    errno = saved;
+}
+
+int session_mount_signals(void) {
+    int ends[2];
+    if (pipe(ends) || fcntl(ends[0], F_SETFD, FD_CLOEXEC) || fcntl(ends[1], F_SETFD, FD_CLOEXEC) ||
+        fcntl(ends[1], F_SETFL, O_NONBLOCK)) return -1;
+    stop_input = ends[0];
+    atomic_store(&stop_output, ends[1]);
+    struct sigaction action = {0};
+    action.sa_handler = request_stop;
+    action.sa_flags = SA_RESTART;
+    if (sigemptyset(&action.sa_mask) || sigaddset(&action.sa_mask, SIGINT) ||
+        sigaddset(&action.sa_mask, SIGTERM) || sigaddset(&action.sa_mask, SIGHUP) ||
+        sigaction(SIGINT, &action, NULL) || sigaction(SIGTERM, &action, NULL) ||
+        sigaction(SIGHUP, &action, NULL)) return -1;
+    return sigprocmask(SIG_UNBLOCK, &action.sa_mask, NULL);
+}
 #endif
 
 int session_user(const char *name) {
@@ -164,14 +195,16 @@ static int signal_watches(int reading) {
     return 0;
 }
 
-static void discard(struct peer *s) {
+static int discard(struct peer *s) {
+    int result = 0;
     if (s->channel >= 0) close(s->channel);
     if (s->received) close(s->received - 1);
     free(s->packet);
-    if (s->cwd >= 0) close_linux(s->cwd);
+    if (s->cwd >= 0 && close_linux(s->cwd)) result = -1;
     for (int i = 0; i < SESSION_MAX; ++i)
-        if (s->handles[i]) close_handle(s, i);
+        if (s->handles[i] && close_handle(s, i)) result = -1;
     *s = (struct peer){.channel = -1, .cwd = -1};
+    return result;
 }
 
 static long replicate(struct peer *src, int fd) {
@@ -962,12 +995,13 @@ static int serve(struct peer *s) {
 }
 
 static int end_peers(int status) {
-    for (int i = 0; i < SESSION_PEERS; ++i) discard(&peers[i]);
+    for (int i = 0; i < SESSION_PEERS; ++i)
+        if (discard(&peers[i])) status = -1;
     return status;
 }
 
 static int poll_peers(void) {
-    struct pollfd watches[SESSION_PEERS + 1];
+    struct pollfd watches[SESSION_PEERS + 2];
     for (;;) {
         int count = 0;
         for (int i = 0; i < SESSION_PEERS; ++i) {
@@ -977,6 +1011,8 @@ static int poll_peers(void) {
         if (!count) return 0;
         int timeout = -1, size = SESSION_PEERS;
 #ifdef LINXNU_SESSION_RW
+        if (atomic_load(&stopping)) return end_peers(checked.uid ? 0 : -1);
+        watches[size++] = (struct pollfd){stop_input, POLLIN, 0};
         if (checked.uid) {
             if (writeback_wait(&timeout)) return end_peers(-1);
             watches[size++] = (struct pollfd){checked.owner, POLLIN, 0};
@@ -987,17 +1023,22 @@ static int poll_peers(void) {
         if (rc < 0) return end_peers(-1);
         if (!rc) continue;
 #ifdef LINXNU_SESSION_RW
-        if (checked.uid && watches[SESSION_PEERS].revents) {
+        if (atomic_load(&stopping)) return end_peers(checked.uid ? 0 : -1);
+        if (watches[SESSION_PEERS].revents) return end_peers(-1);
+        if (checked.uid && watches[SESSION_PEERS + 1].revents) {
             char byte;
             ssize_t n = session_receive(checked.owner, &byte, 1, NULL, MSG_DONTWAIT);
             return end_peers(n == 0 ? 0 : -1);
         }
 #endif
-        for (int i = 0; i < SESSION_PEERS; ++i)
+        for (int i = 0; i < SESSION_PEERS; ++i) {
+#ifdef LINXNU_SESSION_RW
+            if (atomic_load(&stopping)) break;
+#endif
             if (watches[i].revents && peers[i].channel == watches[i].fd && serve(&peers[i]) < 0) {
-                discard(&peers[i]);
-                if (signal_watches(0)) return end_peers(-1);
+                if (discard(&peers[i]) || signal_watches(0)) return end_peers(-1);
             }
+        }
     }
 }
 
@@ -1252,9 +1293,14 @@ static int prepare_test_home(struct runtime *fs) {
 }
 #elif defined(LINXNU_SESSION_RW)
 int session_approve_mount(int owner) {
-    struct pollfd live = {owner, POLLIN, 0};
+    struct pollfd live[] = {{owner, POLLIN, 0}, {stop_input, POLLIN, 0}};
     if (!account.uid || !account.gid || checked.uid || !checked.type || watches ||
-        single(GETEUID, 0) || single(177, 0) || owner < 3 || poll(&live, 1, 0)) return -1;
+        single(GETEUID, 0) || single(177, 0) || owner < 3 || atomic_load(&stopping)) return -1;
+    int rc;
+    do rc = poll(live, 2, -1); while (rc < 0 && errno == EINTR && !atomic_load(&stopping));
+    char byte;
+    if (rc != 1 || live[0].revents != POLLIN || session_receive(owner, &byte, 1, NULL, MSG_DONTWAIT) != 1 ||
+        byte != 'W' || poll(live, 2, 0) || atomic_load(&stopping)) return -1;
     checked.owner = owner;
     checked.uid = account.uid;
     checked.gid = account.gid;

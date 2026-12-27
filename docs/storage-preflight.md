@@ -500,6 +500,17 @@ checksum check passed. The marker still blocked a new writer. This covers
 loss of the launcher while the service survives. It does not cover
 termination of the filesystem service itself or power loss.
 
+The writable service also handles SIGTERM, SIGINT and SIGHUP directly.
+While checking the desktop or waiting for write approval, an interruption
+rejects the mount. Once approved, the service stops taking requests,
+closes open Linux files and follows the normal sync and unmount sequence.
+This can only flush data an application has sent to Linux. On the expanded
+Aurora test filesystem, SIGTERM arrived while the new file was still open
+and the launcher was connected. The service disconnected the clients and
+exited successfully. A fresh read-only mount and Aurora's kernel both read
+the new file, and the offline data checksum check passed. SIGKILL and
+power loss can bypass this cleanup.
+
 The claim worker listens for [macOS power events](https://developer.apple.com/library/archive/qa/qa1340/_index.html).
 Before acknowledging sleep it waits for any current read, write or flush
 and pauses new requests. After wake it rechecks the device identity,
