@@ -8,6 +8,8 @@ The [partition launcher](docs/storage-preflight.md) mounts one selected Linux pa
 
 For the [Mac partition build](docs/storage-preflight.md), `python3 -B loader/media.py --setup --user NAME --authorize-read` detects the package profile, prepares the installed commands and checks the account with read-only access. It needs no Linux disk image. The build caches adapted executable code on the Mac. Once prepared, `python3 -B loader/media.py --pond --user NAME --authorize-read` opens the fullscreen Metal desktop read-only.
 
+If you do not have the Linux Root PARTUUID handy, add `--choose` to read-only setup or launch. It shows numbered partitions and sizes in the Mac terminal. Boot and Root can both appear as Linux data. Nothing is selected automatically. With `--setup --choose --show-partuuid`, the terminal displays the selected ID after successful verification. Keep that ID private.
+
 Add `--terminal` to the Pond launch for interactive Bash in the panel. It works even when the Linux installation lacks Foot. If your source bundle includes `linux-inputs.zip`, add `--kit linux-inputs.zip` to setup. The launcher verifies the six Linux build inputs locally before asking for the partition. This removes the GitHub Actions login and seven-day download limit. Setup still needs Internet access for other dependencies.
 
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.

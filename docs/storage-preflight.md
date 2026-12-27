@@ -27,7 +27,8 @@ does not establish the format of an installed system. If the Mac reader
 sees a LUKS signature on the selected partition, it stops before mounting.
 It never asks for a Linux password. Leave encryption in place.
 
-Aurora can use the Linux data partition type for both Boot and Root. Use the
+[Aurora](https://github.com/aurora-silicon/aurora-installer/blob/f3b9df5745025ddc7dcfc0087171cd0c9f19f9f0/macOS/Sources/AuroraAppleInstaller/NativeOSPartitions.swift#L321-L338)
+can use the Linux data partition type for both Boot and Root. Use the
 GPT partition ID of the filesystem mounted at `/` in Linux. The smaller Boot
 partition, the filesystem UUID inside Btrfs and the GPT partition ID are
 separate. The optional macOS preflight only compares metadata. Supply one known Linux GPT
@@ -43,8 +44,20 @@ Exit status 0 means two metadata scans found the same single candidate.
 validated names from that list. The tool never mounts, unmounts, claims or
 opens a device. It never launches a shell or asks for elevated access.
 
+If you are already on macOS, the partition launcher also accepts `--choose`
+for read-only operations. It compares two scans of disk metadata before
+listing eligible unmounted partitions by size and offset in the foreground
+terminal. It checks again after your selection. The list does not reveal
+device names or UUIDs. Size and order alone cannot establish identity.
+Press Return to cancel if you are unsure. To see the selected partition's
+ID after the desktop and account pass setup, explicitly request it with
+`python3 -B loader/media.py --setup --choose --show-partuuid --user NAME --authorize-read`.
+Keep the terminal output private. The ID is withheld on a failed check.
+Writable launches require the full PARTUUID and reject `--choose`.
+
 - Check the whole disk is internal, physical and GPT. Compare names, content,
-  sizes and parent links. Reject duplicate GPT partition IDs and malformed,
+  sizes and parent links. Require matching partition IDs from both
+  `diskutil list` and `diskutil info`. Reject duplicate GPT partition IDs and malformed,
   overlapping or unaligned reported byte ranges. Keep space for the GPT layout
   supported by [the fixture parser](../core/partition.c).
 - Some [Apple Fabric SSDs](https://github.com/AsahiLinux/asahi-installer/issues/97)
@@ -75,8 +88,9 @@ uses `DiskUUID`, `PartitionMapPartitionOffset`, `Size`, `WholeDisk`,
 also shows `ParentWholeDisk`, `PartitionMapPartition`, `DeviceBlockSize` and
 an empty `MountPoint` on a physical slice. These observations do not establish
 a stable diskutil schema or confirm how the current OS reports Linux slices.
-The tests use only synthetic XML and binary plists. Missing required keys
-block discovery.
+The automated tests use synthetic XML and binary plists. Replaying
+[Aurora's M1 Pro inventory](https://github.com/aurora-silicon/aurora-installer/tree/f3b9df5745025ddc7dcfc0087171cd0c9f19f9f0/macOS/Tests/AuroraAppleInstallerTrustCoreTests/Fixtures/m1-pro-2026-09-28/converged-before)
+returned two Linux data candidates. Missing required keys block discovery.
 
 The [partition launcher](../loader/media.py) defaults to read-only access. For a trusted,
 cleanly shut down Linux installation, `python3 -B loader/media.py --inspect`

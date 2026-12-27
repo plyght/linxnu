@@ -222,6 +222,9 @@ class PreflightTests(unittest.TestCase):
         self.assertFalse(any(c[-1] == "-plist" for c in self.calls))
 
     def test_missing_and_invalid_fields(self):
+        with patch.dict(self.row):
+            del self.row["DiskUUID"]
+            self.assertEqual(self.invoke(), self.failure)
         for key in ("MountPoint", "DiskUUID", "DeviceBlockSize", "PartitionMapPartitionOffset", "ParentWholeDisk"):
             with patch.dict(self.info):
                 del self.info[key]
@@ -234,6 +237,27 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(self.invoke(change=lambda: self.info.update(PartitionMapPartitionOffset=4 << 20)), self.failure)
         self.row["DiskUUID"] = self.info["DiskUUID"] = self.items["disk7s1"]["DiskUUID"]
         self.assertEqual(self.invoke(self.row["DiskUUID"]), self.failure)
+
+    def test_list_uuid_disappears(self):
+        self.assertEqual(self.invoke(change=lambda: self.row.pop("DiskUUID")), self.failure)
+
+    def test_candidates(self):
+        disk = self.items["physical"]["AllDisksAndPartitions"][0]
+        first = disk["Partitions"][0]
+        first["Content"] = self.items["disk7s1"]["Content"] = "Linux Filesystem"
+        del self.items["disk7s1"]["APFSContainerReference"]
+        self.items["disk7s1"]["PartitionMapPartitionOffset"] = 24 << 10
+        self.info["PartitionMapPartitionOffset"] = disk["Size"] - self.info["Size"] - (20 << 10)
+        disk["Partitions"].reverse()
+        with patch.object(storage, "metadata", side_effect=lambda *args: self.items[args[-1]]):
+            choices = storage.candidates()
+            self.assertEqual([c[2] for c in choices], ["disk7s1", "disk7s2"])
+            self.assertEqual(choices[1], storage.snapshot(storage.partition_id(self.target)))
+            for value in (dict(Encrypted=True), dict(Mounted=True), dict(FilesystemType="lvm")):
+                with patch.dict(self.info, value):
+                    self.assertEqual(storage.candidates(), choices[:1])
+            with patch.dict(self.info, PartitionMapPartitionOffset=1 << 20), self.assertRaises(ValueError):
+                storage.candidates()
 
     def test_non_mac_preflight(self):
         with patch.object(sys, "platform", "linux"), redirect_stderr(io.StringIO()):

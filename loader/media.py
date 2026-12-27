@@ -20,7 +20,7 @@ from access import interactive, open_partition, unprivileged
 from applications import X11_SUPPORT, available, extra_commands, visible_entries
 from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
-from storage import partition_id, snapshot
+from storage import candidates, partition_id, snapshot
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 RELEASED = b"PASS selected child read-only, claim released\n"
@@ -278,6 +278,44 @@ def setup_desktop(uid, args):
 
 class DesktopMismatch(ValueError):
     pass
+
+
+def choose_partition():
+    def scan():
+        matches = []
+        for item in candidates():
+            try:
+                selection_bytes(item)
+            except ValueError:
+                continue
+            matches.append(item)
+        return matches
+
+    choices = scan()
+    if not choices:
+        raise DesktopMismatch("No eligible unmounted internal Linux partitions found.")
+    if choices != scan():
+        raise DesktopMismatch("The Linux partition list changed. No partition opened.")
+    print("Unmounted Linux partitions in disk order. Filesystems have not been opened.", file=sys.stderr)
+    print("Boot and Root can both appear as Linux data. Choose only a Root you recognize.", file=sys.stderr)
+    disks = {}
+    for index, (_, disk, _, _, _, offset, length, kind) in enumerate(choices, 1):
+        group = disks.setdefault(disk, len(disks) + 1)
+        label = "Linux data" if kind == "data" else "Linux ARM64 root"
+        print(f"  {index}) Internal disk {group}, {label}, {length / (1 << 30):,.2f} GiB, "
+              f"offset {offset // 1024:,} KiB", file=sys.stderr)
+    print("Enter the Root number for read-only access or press Return to cancel.", file=sys.stderr, flush=True)
+    if not interactive():
+        raise DesktopMismatch("Partition selection requires a foreground macOS terminal.")
+    answer = sys.stdin.readline(8)
+    if answer in ("", "\n"):
+        raise MountCancelled("Partition selection canceled.")
+    if not re.fullmatch(r"[1-9][0-9]{0,5}\n", answer) or int(answer) > len(choices):
+        raise DesktopMismatch("Invalid Linux partition number. No partition opened.")
+    choice = choices[int(answer) - 1]
+    if choices != scan() or snapshot(choice[0]) != choice:
+        raise DesktopMismatch("The Linux partition list changed. No partition opened.")
+    return choice
 
 
 class MountError(RuntimeError):
@@ -652,6 +690,10 @@ def main():
                         help="Ask macOS for read-only access to the selected Linux partition")
     access.add_argument("--read-write", action="store_true",
                         help="Mount the partition read/write for this desktop. Requests macOS access if needed.")
+    parser.add_argument("--choose", action="store_true",
+                        help="Choose a Linux partition by number in the terminal for read-only access")
+    parser.add_argument("--show-partuuid", action="store_true",
+                        help="Show the verified Root PARTUUID locally after --setup --choose succeeds")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--timing", action="store_true",
                         help="With --pond, measure frame timing locally and print the results on close")
@@ -684,6 +726,10 @@ def main():
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     parser.add_argument("--user", help="Check or use the specified regular Linux account and home")
     args = parser.parse_args()
+    if args.choose and args.read_write:
+        parser.error("--choose is read-only. Writable launches require the exact Linux Root PARTUUID.")
+    if args.show_partuuid and not (args.choose and args.setup is not None):
+        parser.error("--show-partuuid requires --setup --choose")
     if args.network and not args.pond:
         parser.error("--network requires --pond")
     if args.audio and not args.pond:
@@ -750,7 +796,7 @@ def main():
             parser.error("Metal preflight requires an unprivileged process.")
         args.qt_egl = args.app_egl = True
     try:
-        if (args.authorize_read or args.read_write) and not interactive():
+        if (args.authorize_read or args.read_write or args.choose) and not interactive():
             parser.error("Partition authorization requires a foreground macOS terminal and a regular user account.")
         with metal_buffers(args.metal_buffers, selected=args.selected, partition=True):
             if (limit or args.aurora_libs) and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
@@ -760,7 +806,10 @@ def main():
                 setup_reader(args)
             else:
                 check_tools(args)
-            if args.read_write:
+            if args.choose:
+                choice = choose_partition()
+                uid = choice[0]
+            elif args.read_write:
                 print("Experimental read/write mount. macOS may ask for access. Use only a backed-up partition "
                       "after a full Linux shutdown, with no hibernation or other disk tools running. "
                       "Enter the PARTUUID of Linux Root to continue or press Ctrl+C to stop.", file=sys.stderr)
@@ -771,9 +820,14 @@ def main():
                 print("Enter the PARTUUID of Linux Root. macOS may request read-only access.", file=sys.stderr)
             elif args.setup or args.pond:
                 print("Enter the PARTUUID of Linux Root for read-only access.", file=sys.stderr)
-            uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
+            if not args.choose:
+                uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
             if args.setup:
                 result = setup_desktop(uid, args)
+                if args.show_partuuid:
+                    if snapshot(uid) != choice or not interactive():
+                        raise DesktopMismatch("Could not recheck the selected partition. PARTUUID withheld.")
+                    print(f"Verified Linux Root PARTUUID (keep private) {uid}", file=sys.stderr)
             elif args.aurora_libs:
                 result = prepare_libraries(inspection(uid, authorize=args.authorize_read))
             elif args.prepare_commands:

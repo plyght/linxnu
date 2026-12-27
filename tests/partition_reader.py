@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from attached import attached, diagnostic, require
@@ -28,7 +29,8 @@ from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
 from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile
 from installed import Files, ReaderError, launcher_records, mounted, reader
-from media import (BUILD, RELEASED, DesktopMismatch, check_commands, check_desktop, check_desktop_programs,
+from media import (BUILD, RELEASED, DesktopMismatch, MountCancelled, check_commands, check_desktop, check_desktop_programs,
+                   choose_partition,
                    desktop_root, inspection_report, inspection_status, installation, library_target, prepare_libraries,
                    report_lines, unprivileged)
 
@@ -171,7 +173,35 @@ def check_graphics_profiles():
     print("PASS identified all three pinned desktop profiles from their graphics fingerprints")
 
 
+def check_picker():
+    boot = (uuid4(), "disk0", "disk0s2", 2 << 40, 4096, 2 << 20, 1 << 30, "data")
+    root = (uuid4(), "disk0", "disk0s3", 2 << 40, 4096, (1 << 30) + (2 << 20), 512 << 30, "data")
+    pair = (boot, root)
+
+    def pick(answer, scans):
+        prompt = io.StringIO()
+        with patch("media.candidates", side_effect=scans), patch("media.interactive", return_value=True), \
+                patch("media.snapshot", return_value=root), patch.object(sys, "stdin", io.StringIO(answer)), \
+                contextlib.redirect_stderr(prompt):
+            result = choose_partition()
+        lines = prompt.getvalue()
+        require("1.00 GiB" in lines and "512.00 GiB" in lines and "disk0" not in lines and
+                all(str(item[0]) not in lines for item in pair), "Picker disclosed an identifier or omitted sizes")
+        return result
+
+    require(pick("2\n", [pair] * 3) == root, "Picker did not preserve Linux Root selection")
+    for answer, scans in (("1\n", [()]), ("1\n", [pair, pair[::-1]]), ("2\n", [pair, pair, (boot,)]),
+                          *((text, [pair] * 3) for text in ("", "\n", "0\n", "02\n", "3\n", "2", "2x\n", "1\x00\n"))):
+        try:
+            pick(answer, scans)
+        except (DesktopMismatch, MountCancelled):
+            continue
+        raise AssertionError("Accepted an ambiguous partition selection")
+    print("PASS numbered read-only Root selection, hidden identifiers and refusal of changed layouts")
+
+
 def offline():
+    check_picker()
     check_graphics_profiles()
     check_handoff()
     check_library_cache()
@@ -231,11 +261,17 @@ def offline():
     require({"LINXNU_MEDIA_FD", "LINXNU_MEDIA_SELECTION"}.isdisjoint(client_env()), "Inherited storage handles")
     print("PASS bounded partition selection and invalid device rejection")
     command = [sys.executable, "-B", BUILD.parent / "loader/media.py", "--metal-buffers"]
-    for flag in ("--n", "--net", "--read-w", "--authorize-r", "--clip", "--installed"):
+    for flag in ("--n", "--net", "--read-w", "--authorize-r", "--clip", "--installed", "--cho", "--show-part"):
         result = subprocess.run([*command[:-1], "--pond", "--user", "linxnu", flag], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
         require(result.returncode == 2 and b"unrecognized arguments" in result.stderr,
                 f"Accepted an abbreviated permission flag {flag}")
+    for options, why in ((("--choose", "--read-write"), b"--choose is read-only"),
+                         (("--show-partuuid",), b"--show-partuuid requires --setup --choose"),
+                         (("--choose",), b"foreground macOS terminal")):
+        result = subprocess.run([*command[:-1], "--pond", "--user", "linxnu", *options],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        require(result.returncode == 2 and why in result.stderr, "Unexpected numbered selection access")
     result = subprocess.run([*command[:-1], "--desktop", "--installed-apps"], stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=10)
     require(result.returncode == 2 and b"--installed-apps requires --pond" in result.stderr,

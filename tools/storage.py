@@ -135,10 +135,10 @@ def check_target(row, info):
     return kind
 
 
-def snapshot(selected):
+def scan_partitions():
     disks = records(metadata("list", "-plist", "internal", "physical"), "AllDisksAndPartitions")
     names, ids = set(), set()
-    candidate = None
+    discovered = []
     for disk in disks:
         if content(disk) != "guid partition scheme":
             continue
@@ -156,7 +156,7 @@ def snapshot(selected):
             require(info["ParentWholeDisk"] == name and info["PartitionMapPartition"] is True)
             require(positive(info["DeviceBlockSize"]) == block)
             uid = partition_id(info["DiskUUID"])
-            require(uid not in ids and partition_id(part.get("DiskUUID", str(uid))) == uid)
+            require(uid not in ids and partition_id(part["DiskUUID"]) == uid)
             ids.add(uid)
             start = positive(info["PartitionMapPartitionOffset"])
             length = info["Size"]
@@ -165,14 +165,31 @@ def snapshot(selected):
             if "PartitionMapPartitionOffset" in part:
                 require(positive(part["PartitionMapPartitionOffset"]) == start)
             ranges.append((start, start + length))
-            if uid == selected:
-                kind = check_target(part, info)
-                candidate = (uid, name, info["DeviceIdentifier"], size, block, start, length, kind)
+            discovered.append(((uid, name, info["DeviceIdentifier"], size, block, start, length), part, info))
         check_transport(parent, media)
         ranges.sort()
         require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])))
-    require(candidate is not None)
-    return candidate
+    return discovered
+
+
+def snapshot(selected):
+    for geometry, row, info in scan_partitions():
+        if geometry[0] == selected:
+            return (*geometry, check_target(row, info))
+    raise ValueError
+
+
+def candidates():
+    matches = []
+    for geometry, row, info in scan_partitions():
+        if TYPES.get(content(info)) not in ("data", "ARM64 root"):
+            continue
+        try:
+            kind = check_target(row, info)
+        except (ValueError, AttributeError, KeyError):
+            continue
+        matches.append((*geometry, kind))
+    return tuple(sorted(matches, key=lambda item: (item[1], item[5])))
 
 
 def preflight():
