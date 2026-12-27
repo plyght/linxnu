@@ -1,8 +1,10 @@
 import errno
+import fcntl
 import os
 import re
 import select
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -95,13 +97,17 @@ def editor(terminal, shell, *, persistent=False):
     output = exchange(terminal, b"TERM=xterm-256color mg -n " + path + b"\r", b"(New file)")
     require(b"\x1b[?1049h" in output and b"Mg:" in output and os.tcgetpgrp(fd) != shell.pid,
             "Mg did not open the alternate screen in the foreground")
-    exchange(terminal, b"aurora\rdesktop\x01linux \x05\r\x18\x13", b"Wrote " + path)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 31, 91, 0, 0))
+    resized = exchange(terminal, b"", b"\x1b[30;1H")
+    resized += exchange(terminal, b"aurora\rdesktop\x01linux \x05\r\x18\x13", b"Wrote " + path)
+    require(re.search(rb"\x1b\[30;1H\x1b\[7m[^\x1b]{91}\x1b\[27m", resized),
+            "Mg did not redraw its 91-column status line on row 30 after SIGWINCH")
     output = exchange(terminal, b"\x18\x03")
     require(b"\x1b[?1049l" in output and os.tcgetpgrp(fd) == shell.pid,
             "Mg did not restore Bash and the original screen")
     output = exchange(terminal, b"echo editor=$?; cat " + path + b"\r")
     require(b"\neditor=0\r\naurora\r\nlinux desktop\r\n" in output, "Saved document did not match the edit")
-    print(f"PASS installed Mg opened the alternate screen, edited two lines, saved {path.decode()} and restored Bash")
+    print(f"PASS installed Mg resized to 31 rows and 91 columns, edited two lines, saved {path.decode()} and restored Bash")
 
 
 def follow_file(terminal, shell, peer):

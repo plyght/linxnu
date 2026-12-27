@@ -315,11 +315,11 @@ def library_member(path):
 def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/PondDesktop.qml"] = regular(Path(__file__).with_name("PondDesktop.qml"),
-                                                         7257, "62a6f8d3129524f8b36689aea32df004e8ca3cc4beb1b501c28af31f61742f42")
+                                                         8124, "5e05f5ab051150a180aa7ca18f60128906e6f17bab24a6a4837f136ec5fef2b5")
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
-                                                     6731, "b5c06620473a94403c8684195406b283e195ec11419cc994c8ce54ca226c9445")
+                                                     6778, "5c74ccba0679c5be4c4c6c0e8613cdd4a499d4f6d5bfc4e569a16e32cdd8f185")
     files["etc/xdg/quickshell/AppSearch.qml"] = regular(Path(__file__).with_name("AppSearch.qml"),
                                                        1684, "a53c94b54e0427910e1cedbb739afe0a981a920ef0695f028ff3ec59692bc468")
     files["etc/xdg/quickshell/WorkspaceMap.qml"] = regular(Path(__file__).with_name("WorkspaceMap.qml"),

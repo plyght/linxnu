@@ -148,7 +148,9 @@ python3 -B loader/media.py --pond --user NAME --authorize-read
 The first command prepares and verifies the desktop. The second opens it
 fullscreen with Metal. Each command asks once for the Linux GPT partition
 UUID. Keep that value local. Neither command requests write access or
-creates a Linux disk image. For a terminal in a separate Foot window,
+creates a Linux disk image. On the expanded Pond sidebar, **Home · Read-only**
+or **Home · Read/write** shows the Linux mount flags for the account's
+home directory. For a terminal in a separate Foot window,
 add `--foot` to both commands. Add `--window` to the launch for a window
 that can be resized.
 
@@ -297,6 +299,17 @@ ownership and permissions, and left the full filesystem digest unchanged.
 This exercises filesystem compatibility across kernels. The test init
 starts Bash directly. It does not start systemd or macOS.
 
+In a separate check, Aurora's kernel grew the disposable filesystem to
+512 GiB on a sparse device. Linxnu saw the larger capacity and the same
+documents and clock. A second process read a new document while the
+desktop mount was open. From Files, the installed Nano editor also opened
+and changed an existing document. Another process read the new contents
+before Nano closed. The device, inode, ownership and permissions stayed
+the same. After unmount, Aurora's kernel read both files and confirmed
+their contents and ownership. The three Btrfs superblocks at 64 KiB,
+64 MiB and 256 GiB agreed, and the offline filesystem and data checksum
+check passed.
+
 On Linux, build the test init with `make build/aurora-boot-init` and
 use `python3 -B tests/aurora_boot.py --fd N` with an inherited read-only
 descriptor from the disposable installer test. It accepts only the
@@ -412,9 +425,12 @@ under the selected Linux account's normal access checks. Changes can
 reach the partition while programs run. There is no extra save step or
 rollback on exit. The session still uses memory for `/tmp`, `/run`,
 `/dev`, `/proc` and the graphical settings described above.
-In this mode, the editor in the Apps menu opens `$HOME/linxnu-note`.
-Mg creates the file only when you write it. Opening it again reads the
-existing Linux file. The read-only demo keeps its scratch note in `/tmp`.
+In this mode, the Apps menu opens `$HOME/linxnu-note` with the installed
+Mg or Nano editor in Foot. Each editor creates the file only when you
+write it. Opening it again reads the existing Linux file. Read-only
+sessions use `/tmp/note` for scratch work. To include Nano and its
+terminal during setup, use `--require nano --require foot`. Add
+`--require nnn` to browse existing documents in **Files (nnn)**.
 
 With `--pond-sidebar`, the sidebar reads the signed-in user's
 [theme](https://github.com/bflycomputer/pond-interface/blob/7438954f7788082409d0ceb2b57d25d84a77cb7c/shell/Theme.qml)

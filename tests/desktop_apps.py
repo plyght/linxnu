@@ -25,6 +25,23 @@ def check_requests():
     require(readonly["mg"] == TERMINAL + b"/usr/bin/mg -n /tmp/note", "Read-only editor lost its temporary note")
     require(writable == readonly | {"mg": b"umask 077; " + TERMINAL + b'/usr/bin/mg -n "$HOME/linxnu-note"'},
             "Writable editor must use the Linux home without changing other launch commands")
+    both = linked | {"/usr/bin/nano"}
+    nano = supported(both, {"foot": True, "mg": False, "nano": True, "nnn": True})
+    require(nano == ("foot", "nano", "nnn"), "Files lost the installed Nano editor")
+    require(supported(both - {"/usr/bin/foot"}) == ("weston-simple-shm",), "Editor offered without Foot")
+    require(menu_commands(nano)["nano"] == TERMINAL + b"/usr/bin/nano -I /tmp/note",
+            "Read-only Nano tried to open the installed note")
+    note = menu_commands(nano, writable=True)
+    require(note["nano"] == b"umask 077; " + TERMINAL + b'/usr/bin/nano -I "$HOME/linxnu-note"' and
+            b"EDITOR='/usr/bin/nano -I' NNN_OPENER='/usr/bin/nano -I'" in note["nnn"],
+            "Nano did not target the mounted home or Files used an unavailable editor")
+    require(b"EDITOR='/usr/bin/mg -n'" in menu_commands(supported(both))["nnn"], "Files changed its preferred editor")
+    for incomplete in (("nnn",), ("foot", "nnn"), ("nano", "nnn"), ("nano",)):
+        try:
+            menu_commands(incomplete, writable=True)
+        except ValueError:
+            continue
+        raise ValueError("Accepted missing terminal or editor dependency")
     for program in ("foot", "mg", "nnn"):
         reduced = supported(linked - {"/usr/bin/" + program})
         verified = {name: name != program for name in names}

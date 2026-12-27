@@ -26,7 +26,8 @@ class Preferences:
     def __init__(self, channel, uid, writable):
         self.channel = channel
         self.uid = uid
-        self.writable = writable
+        self.home_mode = None
+        self.writable = False
         self.theme = "daylight"
         self.clock = "12"
         self.original = None
@@ -37,6 +38,8 @@ class Preferences:
             if (status or not re.fullmatch(rb"[a-z_][a-z_0-9-]{0,31}\0", user) or
                     size != len(path) or path != b"/home/" + user):
                 return
+            self.home_mode = self.mount_mode()
+            self.writable = writable and self.home_mode == "rw"
             with self.folder(False) as folder:
                 if folder is not None:
                     with contextlib.suppress(Unavailable, ValueError, RecursionError):
@@ -62,6 +65,18 @@ class Preferences:
         if status < 0 or (limit and len(data) != limit):
             raise Unavailable
         return data if limit else status
+
+    def mount_mode(self):
+        fd = self.request(56, AT_FDCWD, DIRECTORY | NOFOLLOW | NONBLOCK, body=b".\0")
+        try:
+            info = self.request(44, fd, limit=120)
+        finally:
+            self.request(57, fd)
+        kind, = struct.unpack_from("<Q", info)
+        flags, = struct.unpack_from("<Q", info, 80)
+        if kind not in (0xEF53, 0x9123683E):
+            raise Unavailable
+        return "ro" if flags & 1 else "rw"
 
     @contextlib.contextmanager
     def folder(self, create):
@@ -147,7 +162,7 @@ class Preferences:
             self.clock = value.decode("ascii")
 
     def send(self, peer, error=False):
-        state = dict(theme=self.theme, timeFormat=self.clock, writable=self.writable, error=error)
+        state = dict(theme=self.theme, timeFormat=self.clock, writable=self.writable, homeMode=self.home_mode, error=error)
         peer.sendall(json.dumps(state, separators=(",", ":")).encode("ascii") + b"\n")
 
     def serve(self, peer):

@@ -13,6 +13,7 @@ ShellRoot {
         id: preferences
         property bool ready: false
         property bool canWrite: false
+        property string homeMode: ""
         property bool pending: false
         property bool writeFailed: false
         property bool confirmed: false
@@ -27,6 +28,7 @@ ShellRoot {
                 pending = false
                 ready = false
                 canWrite = false
+                homeMode = ""
             }
         }
         parser: SplitParser {
@@ -44,6 +46,8 @@ ShellRoot {
             if ((ready && !pending) || !next || !Object.keys(Theme.schemes).includes(next.theme)
                     || (next.timeFormat !== undefined && !["12", "24"].includes(next.timeFormat))
                     || typeof next.writable !== "boolean"
+                    || ![null, "ro", "rw"].includes(next.homeMode)
+                    || (next.writable && next.homeMode !== "rw")
                     || (next.error !== undefined && typeof next.error !== "boolean")) {
                 connected = false
                 return
@@ -53,6 +57,7 @@ ShellRoot {
             writeFailed = next.error === true || (pending && format.checked !== confirmed)
             format.checked = confirmed
             canWrite = next.writable
+            homeMode = next.homeMode || ""
             ready = true
             pending = false
         }
@@ -147,7 +152,8 @@ ShellRoot {
                 maximumHeight: Math.max(48, sidebar.height - stack.y * 2 -
                     (clock.visible ? clock.height + stack.spacing : 0) -
                     (actions.visible ? actions.height + stack.spacing : 0) -
-                    (options.visible ? options.height + stack.spacing : 0))
+                    (options.visible ? options.height + stack.spacing : 0) -
+                    (access.visible ? access.height + stack.spacing : 0))
                 onFocusRequested: id => NiriMsg.focusWorkspace(id)
                 onWindowRequested: id => {
                     if (!dragSession.active && NiriMsg.windowExists(id))
@@ -192,6 +198,20 @@ ShellRoot {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.sidebarRowHorizontalPadding
                     anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Card {
+                id: access
+                width: sidebar.cardWidth
+                height: 36
+                visible: !sidebar.compact && preferences.ready && preferences.homeMode !== ""
+                Text {
+                    anchors.centerIn: parent
+                    color: Theme.sidebarForeground
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 12
+                    text: preferences.homeMode === "rw" ? "Home · Read/write" : "Home · Read-only"
                 }
             }
         }

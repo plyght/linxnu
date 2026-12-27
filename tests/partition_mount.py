@@ -164,6 +164,9 @@ def documents(channel):
 def contents(root):
     owner(root)
     statfs(root, False)
+    with fork_connection(root.shell) as peer:
+        state = Preferences(peer, 1100, True)
+        require(state.home_mode == "ro" and not state.writable, "Read-only home was advertised as writable")
     documents(root.shell)
     call(root.shell, 56, CWD, 1, body=DOCUMENT, expected=-30)
     call(root.shell, 56, CWD, 0, body=b"/tmp/volatile\0", expected=-2)
@@ -252,6 +255,7 @@ def clock_value(channel, expected):
 def prepare_clock(root):
     with fork_connection(root.shell) as peer:
         state = Preferences(peer, 1100, True)
+        require(state.home_mode == "rw" and state.writable, "Pond missed the writable Linux home")
         require(state.readable and state.original is None and state.clock == "12", "Unexpected initial Pond setting")
         state.update(b"12")
         require(clock_value(root.shell, b"12"), "Missing clock setting")

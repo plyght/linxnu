@@ -47,14 +47,16 @@ static struct handle files[SESSION_MAX];
 static struct action { slot fn, flags, restorer, mask; } child_action;
 static slot signal_mask;
 #ifdef LINXNU_DESKTOP_COMMANDS
-static struct action terminal_actions[16];
+static struct action terminal_actions[SIGWINCH + 1];
 static int terminal_client;
 static atomic_uint terminal_pending;
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "terminal notification");
-_Static_assert(SIGHUP == 1 && SIGINT == 2 && SIGQUIT == 3 && SIGTERM == 15, "terminal signal numbers");
+_Static_assert(SIGHUP == 1 && SIGINT == 2 && SIGQUIT == 3 && SIGTERM == 15 && SIGWINCH == 28,
+               "terminal signal numbers");
 
 static int terminal_native(slot number) {
-    return terminal_client && (number == 1 || number == 2 || number == 3 || number == 15);
+    return terminal_client && (number == SIGHUP || number == SIGINT || number == SIGQUIT ||
+                               number == SIGTERM || number == SIGWINCH);
 }
 
 static void terminal_signal(int number) {
@@ -420,7 +422,7 @@ static long execute(const slot *r) {
         if (allocated(i) && files[i].cloexec) release(i);
     if (child_action.fn != 1) child_action = (struct action){0};
 #ifdef LINXNU_DESKTOP_COMMANDS
-    for (int i = 1; i < 16; ++i) {
+    for (int i = 1; i <= SIGWINCH; ++i) {
         if (terminal_native(i) && terminal_actions[i].fn == 1) continue;
         if (terminal_native(i) && terminal_actions[i].fn > 1 && !terminal_disposition(i, 0)) _exit(125);
         terminal_actions[i] = (struct action){0};
@@ -513,7 +515,7 @@ static long wait_for_child(const slot *r) {
 #ifdef LINXNU_DESKTOP_COMMANDS
 slot session_terminal_handler(int number) {
     if (number == 17) return child_action.fn;
-    if (number < 1 || number >= 16) return 0;
+    if (number < 1 || number > SIGWINCH) return 0;
     return terminal_actions[number].fn;
 }
 #endif

@@ -37,6 +37,7 @@ int terminal_start(int fd) {
     sigemptyset(&unblocked);
     sigaddset(&unblocked, SIGINT);
     sigaddset(&unblocked, SIGHUP);
+    sigaddset(&unblocked, SIGWINCH);
     return !cfsetispeed(&mode, B38400) && !cfsetospeed(&mode, B38400) &&
            !tcsetattr(fd, TCSANOW, &mode) && signal(SIGINT, SIG_IGN) != SIG_ERR &&
            signal(SIGTTOU, SIG_IGN) != SIG_ERR && signal(SIGHUP, SIG_DFL) != SIG_ERR &&

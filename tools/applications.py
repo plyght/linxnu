@@ -14,22 +14,27 @@ FOOT_OPTIONS = (b" --config=/dev/null --override=workers=0 --override=tweak.max-
 INTERACTIVE = b"/usr/bin/bash --noprofile --norc -i"
 FOOT = FOOT_ENV + b"foot" + FOOT_OPTIONS + INTERACTIVE
 TERMINAL = FOOT_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
+EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
 COMMANDS = {
     "foot": TERMINAL + INTERACTIVE,
-    "mg": TERMINAL + b"/usr/bin/mg -n /tmp/note",
-    "nnn": (b"XDG_CONFIG_HOME=$XDG_RUNTIME_DIR EDITOR='/usr/bin/mg -n' NNN_OPENER='/usr/bin/mg -n' "
-            + TERMINAL + b"/usr/bin/nnn -Aco"),
+    **{name: TERMINAL + editor + b" /tmp/note" for name, editor in EDITORS.items()},
+    "nnn": TERMINAL + b"/usr/bin/nnn -Aco",
     "weston-simple-shm": b"exec /usr/bin/weston-simple-shm",
     "weston-simple-egl": b"exec /usr/bin/weston-simple-egl",
 }
-REQUIRES = {"mg": ("foot",), "nnn": ("foot", "mg")}
+
+
+def can_open(name, names):
+    if name == "nnn":
+        return "foot" in names and any(editor in names for editor in EDITORS)
+    return name not in EDITORS or "foot" in names
 
 
 def supported(files, verified=None):
     if verified is not None:
         files = set(files) & {"/usr/bin/" + command for command, matches in verified.items() if matches}
-    return tuple(name for name in COMMANDS if "/usr/bin/" + name in files and
-                 all("/usr/bin/" + dependency in files for dependency in REQUIRES.get(name, ())))
+    names = tuple(name for name in COMMANDS if "/usr/bin/" + name in files)
+    return tuple(name for name in names if can_open(name, names))
 
 
 def available(command, verified=None):
@@ -42,8 +47,16 @@ def menu_commands(names, *, writable=False):
     if len(set(names)) != len(names) or any(name not in COMMANDS for name in names):
         raise ValueError("Invalid application list")
     entries = {name: COMMANDS[name] for name in names}
-    if writable and "mg" in entries:
-        entries["mg"] = b"umask 077; " + TERMINAL + b'/usr/bin/mg -n "$HOME/linxnu-note"'
+    if any(not can_open(name, entries) for name in names):
+        raise ValueError("Missing terminal or editor")
+    editors = {name: command for name, command in EDITORS.items() if name in entries}
+    if "nnn" in entries:
+        editor = next(iter(editors.values()))
+        entries["nnn"] = (b"XDG_CONFIG_HOME=$XDG_RUNTIME_DIR EDITOR='%s' NNN_OPENER='%s' " % (editor, editor)
+                          + entries["nnn"])
+    if writable:
+        for name, command in editors.items():
+            entries[name] = b"umask 077; " + TERMINAL + command + b' "$HOME/linxnu-note"'
     return entries
 
 
