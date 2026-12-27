@@ -277,6 +277,17 @@ mac-partition: mac-media-inspect build/pasteboard build/playback
 mac-media-fixture-inspect:
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
 .PHONY: mac-aurora-read mac-aurora-commands
+.PHONY: mac-aurora-edit mac-aurora-editor
+mac-aurora-edit: mac-media-fixture-inspect
+	$(MAC_CC) -Wformat=2 -Wstrict-prototypes -DLINXNU_ROOT -DLINXNU_PERSISTENCE -DLINXNU_SESSION_CONFIG tests/aurora_account.c $(MAC_VOLUME) build/persistence.s -o build/aurora-account
+	python3 -B tests/aurora_edit.py
+AURORA_COMMANDS = $(AURORA_WORK).s $(call selected_adapters,$(AURORA_WORK)/edit)
+AURORA_SERVICE = $(subst build/session-config.s,$(AURORA_WORK)/config.s,$(SESSION_ROOT)) $(AURORA_COMMANDS)
+mac-aurora-editor:
+	test -n "$(AURORA_WORK)" && test -s "$(AURORA_WORK).s" && grep -qx 'Selected Vim timeout' "$(AURORA_WORK)/edit.log"
+	$(MAC_CC) $(AURORA_SERVICE) $(MEDIA_SUPPORT) -DLINXNU_MEDIA_FIXTURE -DLINXNU_AURORA_FIXTURE -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS) -o $(AURORA_WORK)/writer
+	$(MAC_CC) $(AURORA_SERVICE) $(MEDIA_SUPPORT) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o $(AURORA_WORK)/observer
+	$(MAC_CC) $(SELECTED_FLAGS) $(AURORA_COMMANDS) build/root.s -o $(AURORA_WORK)/terminal
 mac-aurora-read: mac-media-fixture-inspect
 	python3 -B tests/aurora_partition.py
 mac-aurora-commands:

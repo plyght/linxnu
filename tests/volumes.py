@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -38,7 +39,12 @@ def digest(path):
 
 def table(source, target, sector, invalid="", selected=ID, *, direct=False, data_partition=False):
     start = (2 << 20) // sector
-    length = source.stat().st_size // sector
+    source_file = hasattr(source, "fileno")
+    info = os.fstat(source.fileno()) if source_file else source.stat()
+    if source_file and (not stat.S_ISREG(info.st_mode) or info.st_nlink or info.st_uid != os.geteuid() or
+                        stat.S_IMODE(info.st_mode) != 0o600 or info.st_size % sector):
+        raise ValueError("Expected a private anonymous filesystem image with whole sectors")
+    length = info.st_size // sector
     last = start + length + (1 << 20) // sector - 1
     entries = bytearray(16384)
     backup = last - len(entries) // sector
@@ -63,7 +69,9 @@ def table(source, target, sector, invalid="", selected=ID, *, direct=False, data
         struct.pack_into("<I", raw, 16, binascii.crc32(raw[:92]))
         return raw
 
-    with target.open("wb") as disk, source.open("rb") as f:
+    original = os.fdopen(os.dup(source.fileno()), "rb") if source_file else source.open("rb")
+    with original as f, target.open("xb" if source_file else "wb") as disk:
+        f.seek(0)
         disk.write(mbr)
         disk.write(header(1, last, 2))
         disk.write(entries)

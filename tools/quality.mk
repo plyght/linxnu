@@ -25,7 +25,7 @@ check-usr-files:
 check-inline-programs:
 	python3 -B tests/inline_programs.py
 check-desktop-imports:
-	PYTHONPATH=tests python3 -B -c 'import aurora_partition, aurora_payload'
+	PYTHONPATH=tests python3 -B -c 'import aurora_partition, aurora_payload, aurora_edit'
 	PYTHONPATH=tests python3 -B -c 'import file_manager, gnome_session, gtk_editor, x11_editor, gtk_icons, gtk_egl, fm_launch, pcm_session, alsa'
 	PYTHONPATH=tests python3 -B -c 'import desktop_terminal; desktop_terminal.check_screen()'
 	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config, desktop_scale'

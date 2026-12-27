@@ -77,6 +77,10 @@ static _Noreturn void shell(const char *mode) {
     char *const env[] = {"PATH=/usr/bin:/bin", "HOME=/home/linxnu", "USER=linxnu", "LC_ALL=C", NULL};
     execle("/usr/bin/bash", "bash", "--noprofile", "--norc", "-eu", "-c",
            "test \"$UID\" = 1100; test \"$PWD\" = /home/linxnu\n"
+           "if [ \"$1\" = vim-read ]; then\n"
+           "  test \"$(cat installed-note)\" = 'edited in Aurora Vim'\n"
+           "  exit 0\n"
+           "fi\n"
            "test \"$(cat installed-note)\" = 'existing home document'\n"
            "if [ \"$1\" = gnome-write ]; then\n"
            "  umask 022\n"
@@ -104,7 +108,8 @@ int main(int argc, char **argv) {
     struct utsname kernel;
     if (getpid() != 1 || argc != 2) return 1;
     int gnome = !strncmp(argv[1], "gnome-", 6);
-    const char *mode = argv[1] + (gnome ? 6 : 0);
+    int vim = !strcmp(argv[1], "vim-read");
+    const char *mode = argv[1] + (gnome ? 6 : vim ? 4 : 0);
     if ((strcmp(mode, "read") && strcmp(mode, "write")) ||
         uname(&kernel) || (strcmp(kernel.release, "7.3.0-1-100-ARCH") && strcmp(kernel.release, "7.4.0-aurora22")) ||
         sysconf(_SC_PAGESIZE) != 16384) return 1;
@@ -123,6 +128,11 @@ int main(int argc, char **argv) {
     if (!pid) shell(argv[1]);
     int status;
     need(waitpid(pid, &status, 0) == pid && status == 0, "installed Bash");
+    if (vim) {
+        document("/root/home/linxnu/installed-note", "edited in Aurora Vim\n", 0600);
+        puts("PASS Aurora Bash read the Vim edit");
+        finish(1);
+    }
     if (gnome) {
         document(editor, writable ? "Afternoon notes\n" : "notes from pond\n", 0644);
         puts(writable ? "PASS Aurora Bash created the GNOME document" : "PASS Aurora Bash read the GNOME edit");

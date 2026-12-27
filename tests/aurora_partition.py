@@ -50,7 +50,7 @@ def exercise(service, client, source, work, errors):
     print(f"PASS installed Bash 5.3.20 and cat checked /home and read system files on Aurora {BUILD}", flush=True)
 
 
-def run():
+def run(after_read=None):
     require(sys.platform == "darwin" and platform.machine() == "arm64" and os.getuid() == os.geteuid() != 0 and
             len(sys.argv) == 1, "Use an unprivileged Apple silicon test runner without arguments")
     with root_image() as image, tempfile.TemporaryDirectory(dir="build", prefix="aurora-read-") as directory:
@@ -78,6 +78,9 @@ def run():
                         "Missing Btrfs shutdown or claim release")
         require(not os.listdir(work) and digest(path) == before, "Test GPT or work directory changed")
         print("PASS both read-only claims released and the full 4096-byte-sector GPT unchanged after detach")
+        if after_read:
+            path.unlink()
+            after_read(image, path, work)
 
 
 if __name__ == "__main__":

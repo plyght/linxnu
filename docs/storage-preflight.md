@@ -495,8 +495,20 @@ their SHA-256 hashes, the complete archive and the extracted root. It wraps
 the temporary image in a GPT with 4096-byte sectors and attaches it read-only.
 The check compares installed inputs, builds Bash and cat from that filesystem,
 executes them through a second read-only claim and compares every byte of the
-GPT disk after detach. It accepts no device arguments. Only pushes marked
-`[aurora]` run this job because each download costs 3.4 GB of bandwidth.
+GPT disk after detach. [The Apple silicon run](https://github.com/plyght/linxnu/actions/runs/52114665428/job/161146999430)
+matched 99 desktop inputs, ran Bash 5.3.20 and cat, and released both claims.
+
+With the `desktop-index` artifact in `build` too, `LINXNU_DESKTOP_PACKAGES=aurora make mac-aurora-edit`
+runs that check and prepares an independent disposable installation.
+The initializer checks the whole image hash and accepts only an anonymous
+file owned by the test user. It adds a locked account, group, home and one
+document. An isolated test build can write to the second partition of the
+temporary 4096-byte-sector disk image. Vim edits the document. A second
+process reads it before Vim quits. After flush, unmount and reattachment,
+Bash and cat check the same document. The check compares permissions,
+the inode and all bytes outside the partition. Neither target accepts
+device arguments. Only pushes marked `[aurora]` run this job because the
+installer download is 3.4 GB.
 
 A disposable installation from that build kept the original files and
 added missing desktop packages and a test account. Its minimal settings
@@ -530,6 +542,14 @@ the line from `Afternoon notes` to `notes from pond`, the read-only boot
 checks the exact bytes, owner, group, link count and mode 0644. The
 Linux test boot uses QEMU with a test init. Mac sessions run without
 QEMU.
+
+For the Vim check, use `--vim --kernel 7.4.0-aurora22` on the read-only
+boot. The Linux reference changed `installed-note` from `existing home document`
+to `edited in Aurora Vim` in the installed editor. A second process saw
+the edit while Vim was open. The same inode, owner and mode 0600 survived
+remount. Aurora's Bash then read the edit under its own kernel. The
+read-only boot preserved the complete image digest and the offline
+Btrfs data and metadata checks passed.
 
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262` from an existing
 installation, prepare `build/root.s` on macOS, run `make mac-media-inspect`,

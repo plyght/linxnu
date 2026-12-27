@@ -240,11 +240,13 @@ jobs:
             build/root-index.json
             build/roots/*.json
           retention-days: 7
-  aurora-read:
+  aurora-edit:
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[aurora]')
-    needs: linux-root
+    needs: [linux-root, desktop-index]
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 30
+    env:
+      LINXNU_DESKTOP_PACKAGES: aurora
     steps:
       - uses: actions/checkout@v6
         with:
@@ -253,8 +255,12 @@ jobs:
         with:
           name: root-data
           path: build
-      - name: Read the signed Aurora installer on a disposable 4 KiB GPT partition
-        run: make mac-aurora-read
+      - uses: actions/download-artifact@v7
+        with:
+          name: desktop-index
+          path: build
+      - name: Check the signed installer then edit a disposable Aurora home in Vim and reattach it
+        run: make mac-aurora-edit
   root:
     needs: [linux-root, programs]
     strategy:

@@ -88,7 +88,8 @@ def initramfs(directory, init, kernel=MODULES.name):
     return archive
 
 
-def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False):
+def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False, vim=False):
+    require(not vim or not (gnome or writable), "The Vim document check needs an independent read-only boot")
     info = init.lstat()
     require(stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= 4 << 20, "Build the ARM64 test init first")
     executable = init.read_bytes()
@@ -98,7 +99,7 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False):
         restore(disk, directory, kernel)
         image = directory / "initrd"
         image.write_bytes(initramfs(directory, executable, kernel))
-        mode = ("gnome-" if gnome else "") + ("write" if writable else "read")
+        mode = ("gnome-" if gnome else "vim-" if vim else "") + ("write" if writable else "read")
         drive = f"if=none,id=one,file=/proc/self/fd/{disk},format=raw,readonly=" + ("off" if writable else "on")
         command = [
             "qemu-system-aarch64", "-nodefaults", "-machine", "virt,gic-version=3", "-cpu", "max",
@@ -111,7 +112,9 @@ def boot(fd, init, writable=False, *, kernel=MODULES.name, gnome=False):
         result = subprocess.run(command, pass_fds=(disk,), stdin=subprocess.DEVNULL, timeout=150,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     lines = result.stdout.splitlines()
-    if gnome:
+    if vim:
+        marker = b"PASS Aurora Bash read the Vim edit"
+    elif gnome:
         marker = b"PASS Aurora Bash created the GNOME document" if writable else b"PASS Aurora Bash read the GNOME edit"
     else:
         marker = (b"PASS Aurora Bash edited the desktop document" if writable else
@@ -130,8 +133,9 @@ if __name__ == "__main__":
     parser.add_argument("--init", type=Path, default=Path("build/aurora-boot-init"))
     parser.add_argument("--write-fixture", action="store_true", help="First pass only, edit the test documents")
     parser.add_argument("--gnome", action="store_true", help="Check the GNOME Text Editor document")
+    parser.add_argument("--vim", action="store_true", help="Verify the installed note edited by Vim on a read-only boot")
     args = parser.parse_args()
     try:
-        boot(args.fd, args.init, args.write_fixture, kernel=args.kernel, gnome=args.gnome)
+        boot(args.fd, args.init, args.write_fixture, kernel=args.kernel, gnome=args.gnome, vim=args.vim)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
