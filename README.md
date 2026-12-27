@@ -38,9 +38,11 @@ For an installed X11 program, add `--x11-app NAME` to both `--setup` and `--pond
 
 The [Xedit test](tests/x11_editor.py) opens an existing document from a disposable Linux home. A second process reads the edited file while the editor is open. After a clean shutdown the test opens the filesystem read-only and checks the document, its backup, permissions and owner.
 
-Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available and starts Xwayland for detected X11 clients. Entries that point to wrappers or require arguments stay out of the list.
+Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available and starts Xwayland for detected X11 clients. The GNOME Text Editor and Nautilus launchers have explicit rules for starting each program without arguments. Linxnu skips wrappers and arbitrary launcher arguments.
 
 With Xterm installed, use `--x11-app xterm` at both steps to open Bash in an X11 window. It uses a private terminal and the mounted Linux account. The Linux reference run used Xterm 414.
+
+On a disposable ext4 home, [GNOME Text Editor and Nautilus](docs/storage-preflight.md) ran under GTK 4 on the ARM Linux test system. A second process saw an edit and an in-place rename before either program closed. Separate read-only remounts confirmed both results. GNOME services for indexing, tags and remote files remain unavailable.
 
 The Linux reference also ran the installed GTK 3 editor L3afpad directly on Wayland. Setup accepts `--require l3afpad`. From Bash, run `l3afpad /home/NAME/notes.txt` with your own account and file. The [GTK editor check](tests/gtk_editor.py) reads the change in a second Linux process before closing the window, then checks it again after remounting. The [icon adapter](loader/gtk_icons.py) covers one verified set of GTK 3.24.52 built-in icons. External images and other GTK applications may still need unsupported services.
 

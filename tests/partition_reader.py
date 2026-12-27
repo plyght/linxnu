@@ -6,6 +6,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -236,8 +237,12 @@ def offline():
     record = b"\x03\x01\x00appX"
     require(launcher_records(record) == {"app": b"X"} and launcher_records(b"") == {},
             "Lost an installed launcher record")
+    stem = b"org.gnome.Nautilus"
+    large = struct.pack("<BH", len(stem), 32768) + stem + bytes(32768)
+    require(launcher_records(large + record) == {stem.decode(): bytes(32768), "app": b"X"},
+            "Lost an extended desktop entry or the following record")
     for data in (record[:1], record[:4], record[:-1], record * 2, b"\0\0\0", b"\1\0\0\xff",
-                 b"\3\0\0a/b", b"\1\1\x40a" + bytes(16385)):
+                 b"\3\0\0a/b", b"\1\1\x40a" + bytes(16385), struct.pack("<BH", len(stem), 32769) + stem + bytes(32769)):
         try:
             launcher_records(data)
         except ReaderError:

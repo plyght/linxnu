@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 import compose
-from compose import PYCONFIG, PYDOC, python_files, utilities
+from compose import PYCONFIG, PYDOC, TRACKER_PARSER, python_files, utilities
 from elf import ELFS, PYTHON_EXTENSIONS, ROOT, load, require
 from installed import Files, MAX_REQUESTS, MissingPythonPackage, ReaderError
 
@@ -133,6 +133,9 @@ def exercise():
     python_commands(source, commands)
     app = Path("usr/bin/cat")
     cat = load(ROOT / app, ELFS[app])
+    rejected(lambda: Files(Inventory({})).tracker_parser([]), "missing installed TinySPARQL parser")
+    wrong_parser = Files(Inventory({"/" + str(TRACKER_PARSER): cat.data}))
+    rejected(lambda: wrong_parser.tracker_parser([]), "SHA-256 mismatch for " + TRACKER_PARSER.name)
     relocation = bytearray(cat.data)
     struct.pack_into("<I", relocation, cat.sections[".rela.dyn"][4] + 8, 1)
     source.update({

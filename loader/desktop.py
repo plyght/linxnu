@@ -22,6 +22,18 @@ INDEXES = {
 INDEX = INDEXES[PROFILE]
 INDEX_PATH = Path("build/desktop-index.json")
 AURORA_INDEX = Path("build/aurora-index.json")
+INLINE_DATA = {
+    ("libgnutls.so.30", "7b21c9d866e383357450cc7006f5872b4e0554da1bc6da2751269bdac058e8b0"): (
+        "568091da5cb4b2a71f05a0f83c200c1fa1bdb7c5453c51cc688eae1f66f74350",
+        ((0x181cc0, 0x181d44), (0x182bc0, 0x182d08), (0x184a80, 0x184d4c))),
+    ("libleancrypto.so.1.9", "a5688fbcf9437a67c17c8019450cefa893a61ecf563555a783faf3b485a90973"): (
+        "465191aa0eb2087c63c1ac05fa44d4cb3f1446bf2226f55a285a6815e4487cdb",
+        ((0xf0474, 0xf0478), (0xf047c, 0xf0484), (0xf0494, 0xf0498), (0xf04a8, 0xf04ac),
+         (0xf04c4, 0xf04dc), (0xf04f8, 0xf04fc), (0xf0500, 0xf0504), (0xf0524, 0xf052c),
+         (0xf0578, 0xf057c), (0xf0580, 0xf0588), (0xf0598, 0xf059c), (0xf05ac, 0xf05b0),
+         (0xf05cc, 0xf0600), (0xf1cbc, 0xf1ce8), (0xf1d00, 0xf1e40), (0xf3c40, 0xf3f04),
+         (0x101500, 0x10155c), (0x103280, 0x1032b0), (0x106100, 0x106200), (0x106d20, 0x106d6c))),
+}
 
 
 def graph(program):
@@ -88,6 +100,30 @@ class DesktopImage(ThreadImage):
         return super().emit(data, self.folder / (self.part + (".data" if data else ".text")))
 
 
+class LiteralImage(DesktopImage):
+    def __init__(self, elf, ordinal, linux, mapping):
+        expected, ranges = mapping
+        text = elf.sections[".text"]
+        previous = text[3]
+        self.literals = set()
+        for start, end in ranges:
+            require(previous <= start < end <= text[3] + text[5] and not (start | end) & 3,
+                    "invalid inline data range")
+            self.literals.update(range(start, end, 4))
+            previous = end
+        sites, calls, tls = plan.annotations(elf, embedded_data=True)
+        annotations = ([pc for pc in sites if pc not in self.literals], calls, tls)
+        encoded = json.dumps(annotations, separators=(",", ":")).encode()
+        plan.distro.digest(encoded, expected, elf.name + " operand index")
+        super().__init__(elf, ordinal, linux, annotations, None)
+        require(all(self.literals.isdisjoint(range(pc, pc + length, 4))
+                    for pc, (length, _) in self.refs.items()), "relocation overlaps inline data")
+
+    def instruction(self, pc, op, shadow):
+        if pc not in self.literals:
+            super().instruction(pc, op, shadow)
+
+
 class CommandImages:
     def __init__(self, profile=None):
         selected = PROFILE if profile is None else profile
@@ -108,7 +144,10 @@ class CommandImages:
                 self.verified[name.name, expected] = index[name.name]
 
     def prepare(self, elf, ordinal, linux):
-        position = self.verified.get((elf.name, hashlib.sha256(elf.data).hexdigest()))
+        key = (elf.name, hashlib.sha256(elf.data).hexdigest())
+        if key in INLINE_DATA:
+            return LiteralImage(elf, ordinal, linux, INLINE_DATA[key])
+        position = self.verified.get(key)
         if position is None:
             position = plan.annotations(elf)
         return DesktopImage(elf, ordinal, linux, position, None)

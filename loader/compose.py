@@ -28,6 +28,7 @@ UTILITIES = ("base32", "base64", "basename", "chgrp", "chmod", "chown", "comm", 
              "unlink", "wc", "whoami")
 PYDOC = Path("usr/bin/pydoc3.14")
 PYCONFIG = Path("usr/bin/python3.14-config")
+TRACKER_PARSER = Path("usr/lib/tinysparql-3.0/libtracker-parser-libicu.so")
 PYDOC_MODULES = (
     "__future__.py", "_colorize.py", "_opcode_metadata.py", "_py_warnings.py", "_pyrepl/__init__.py",
     "_pyrepl/pager.py", "_sysconfigdata__linux_aarch64-linux-gnu.py", "_weakrefset.py",
@@ -331,7 +332,7 @@ def generate(path, linux, profile="", installed=None):
     write_bundle(path, linux, objects, programs, files, modules, bool(profile), scripts)
 
 
-def program_record(graph, ids, *, vulkan_start=None):
+def program_record(graph, ids, *, module_start=None):
     layout = [ids[elf.name] for elf in graph]
     require(layout[1] == 1 and len(ids) <= MAX_IMAGES, "unexpected interpreter or image count")
     app = graph[0]
@@ -340,10 +341,12 @@ def program_record(graph, ids, *, vulkan_start=None):
     initial = len(graph) - len(extensions)
     require(not extensions or (app.name == "python3.14" and initial >= 2 and graph[initial:] == extensions),
             "unexpected extension layout")
-    if vulkan_start is not None:
-        require(app.name in egl_client.VULKAN_CLIENTS and 2 <= vulkan_start < len(graph) and
-                graph[vulkan_start].name == egl_client.VULKAN_LOADER, "unexpected Vulkan module layout")
-        initial = vulkan_start
+    if module_start is not None:
+        require(not extensions and 2 <= module_start < len(graph), "invalid dynamic module boundary")
+        module = graph[module_start].name
+        require((app.name in egl_client.VULKAN_CLIENTS and module == egl_client.VULKAN_LOADER) or
+                (app.name == "nautilus" and module == TRACKER_PARSER.name), "unexpected dynamic module layout")
+        initial = module_start
     code = app.sections[".text"]
     require(code[3] <= app.entry < code[3] + code[5], "entry outside .text")
     return [len(layout), app.entry, code[3], code[3] + code[5], *layout,

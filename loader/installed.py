@@ -11,15 +11,15 @@ import alsa
 import fm_launch
 import gtk_icons
 from catalog import ELFS
-from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, client_resources, generate,
-                     program_record, python_files, python_sources, write_bundle)
+from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, TRACKER_PARSER, ThreadImage, UTILITIES, client_resources,
+                     generate, program_record, python_files, python_sources, write_bundle)
 from egl_client import (LINKED_VULKAN, VULKAN_CLIENTS, VULKAN_LOADER, WAYLAND_CLIENT,
                         check_programs, linked_vulkan, needs_egl)
 from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, mapped_size, require, resolve
 from fetch import checked
 from plan import annotations
 from session import launch, root_handles, root_image
-from applications import MAX_DESKTOP, MAX_LAUNCHERS, X11_SUPPORT, desktop_candidates, x11_client
+from applications import MAX_INVENTORY, MAX_LAUNCHERS, X11_SUPPORT, desktop_candidates, desktop_limit, x11_client
 
 MAX_REQUESTS = 4095
 
@@ -46,10 +46,11 @@ def launcher_records(data):
         pos += 3
         name = data[pos:pos + length]
         pos += length
-        if (not name.isascii() or not NAME.fullmatch(name.decode("ascii")) or size > MAX_DESKTOP or
-                pos + size > len(data)):
+        if not name.isascii() or pos + size > len(data):
             raise ReaderError("Invalid desktop record")
         stem = name.decode("ascii")
+        if not NAME.fullmatch(stem) or size > desktop_limit(stem):
+            raise ReaderError("Invalid desktop record")
         if stem in records:
             raise ReaderError("Duplicate desktop identifier")
         records[stem] = data[pos:pos + size]
@@ -114,7 +115,7 @@ class Files:
         if size == -13:
             raise LauncherError("Cannot safely list installed launchers within the size limits. "
                                 "Retry without --installed-apps and select programs with --require.")
-        if not 0 <= size <= MAX_LAUNCHERS * (3 + 63 + MAX_DESKTOP):
+        if not 0 <= size <= MAX_INVENTORY:
             raise ReaderError("Invalid desktop inventory size")
         return desktop_candidates(launcher_records(receive(self.sock, size)), programs)
 
@@ -204,19 +205,27 @@ class Files:
             graph.append(module)
         require(sum(map(mapped_size, graph)) <= MAX_PLAN, "extension mapping limit reached")
 
-    def vulkan_libraries(self, graph):
+    def module_libraries(self, graph, libraries):
         included = {elf.name for elf in graph}
-        require(VULKAN_LOADER not in included, "expected a dynamically loaded Vulkan library")
-        for library in (VULKAN_LOADER, WAYLAND_CLIENT):
+        for library in libraries:
             if library in included:
                 continue
             path = Path("usr/lib", library)
             for elf in resolve(path, self, self.images.__getitem__, library=True):
                 if elf.name not in included:
                     require(not elf.interp and self.paths[elf.name].parent == path.parent,
-                            "unexpected Vulkan module path or interpreter")
+                            "unexpected module path or interpreter")
                     graph.append(elf)
                     included.add(elf.name)
+
+    def tracker_parser(self, graph):
+        require(TRACKER_PARSER in self, "missing installed TinySPARQL parser")
+        parser = self.images[TRACKER_PARSER]
+        checked(parser.data, "0a8f5073b81ec7c323ca912ec458a5d70264d62ce868e93623cf8cf0226b7666", parser.name)
+        require(not parser.interp and not parser.soname and not parser.runpath and
+                all(item.name != parser.name for item in graph), "unexpected TinySPARQL parser")
+        graph.append(parser)
+        self.module_libraries(graph, parser.needed)
 
     def command(self, name, names, first, scripts):
         path = Path("usr/bin", name)
@@ -278,16 +287,21 @@ class Files:
 
         def include(target, graph):
             require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
-            vulkan_start = None
+            module_start = None
             if graph[0].name in VULKAN_CLIENTS or linked_vulkan(graph[0]):
                 require(desktop and graph[0].name in required, "Vulkan requires explicit desktop selection")
                 if graph[0].name not in LINKED_VULKAN and not linked_vulkan(graph[0]):
-                    vulkan_start = len(graph)
-                    self.vulkan_libraries(graph)
+                    module_start = len(graph)
+                    require(all(elf.name != VULKAN_LOADER for elf in graph),
+                            "expected a dynamically loaded Vulkan library")
+                    self.module_libraries(graph, (VULKAN_LOADER, WAYLAND_CLIENT))
+            elif desktop and graph[0].name == "nautilus" and any(elf.name == "libtinysparql-3.0.so.0" for elf in graph):
+                module_start = len(graph)
+                self.tracker_parser(graph)
             size = sum(mapped_size(obj.elf) for obj in target.objects)
             size += sum(mapped_size(elf) for elf in graph if elf.name not in target.ids)
             require(size <= MAX_PLAN, "combined ELF mapping limit reached")
-            target.add(graph, self, vulkan_start=vulkan_start)
+            target.add(graph, self, module_start=module_start)
 
         for graph in graphs:
             include(bundle, graph)
@@ -456,7 +470,7 @@ class Bundle:
             from desktop import CommandImages
             self.desktop = CommandImages(profile)
 
-    def add(self, graph, files, *, vulkan_start=None):
+    def add(self, graph, files, *, module_start=None):
         ids = self.ids.copy()
         pending = []
         for elf in graph:
@@ -469,7 +483,7 @@ class Bundle:
                         pending.append(ThreadImage(elf, ids[elf.name], self.linux, annotations(elf)))
                 except ValueError as error:
                     raise ValueError(f"{elf.name} ({error})") from error
-        record = program_record(graph, ids, vulkan_start=vulkan_start)
+        record = program_record(graph, ids, module_start=module_start)
         modules = self.modules
         if graph[0].name == "python3.14" and (self.desktop or record[-1] < record[0]):
             modules = python_sources(len(self.programs), graph, files.extension_files or cached_python())

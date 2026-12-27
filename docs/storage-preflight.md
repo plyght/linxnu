@@ -556,7 +556,8 @@ commands.
 
 With `--setup --installed-apps`, the read-only inspector looks at
 up to 512 system launchers under `/usr/share/applications`. It reads
-at most 16 KiB per file. Bash and any `--require` choices come first,
+up to 16 KiB per file, or 32 KiB for each of the two GNOME entries below.
+Bash and any `--require` choices come first,
 followed by eligible graphical commands, Foot and terminal apps when
 available. Remaining slots go to the usual utilities. Discovery does
 not change the program limits or the explicit selection of Vulkan clients.
@@ -570,10 +571,17 @@ The `Exec` field must name the executable directly by basename or full
 `/usr/bin` path. A single optional file or URL field code is allowed
 and omitted when opening the program. Linxnu always constructs the
 command from the verified basename. It never runs the entry as shell
-text. Entries that need a particular desktop, a working directory,
-D-Bus activation or other arguments are skipped. `Terminal=true`
-requires the verified Foot terminal. Built-in apps and explicit
-selections take priority within the 32-entry limit.
+text. Entries that need a particular desktop or working directory are
+skipped. `Terminal=true` requires the verified Foot terminal. Built-in
+apps and explicit selections take priority within the 32-entry limit.
+
+Two known D-Bus launchers have a direct executable fallback. Linxnu
+recognizes `org.gnome.TextEditor.desktop` with `gnome-text-editor %U`
+and `org.gnome.Nautilus.desktop` with `nautilus --new-window %U`.
+It starts the verified executable alone, without any URL or flags.
+Other D-Bus launchers and arbitrary extra arguments are skipped.
+The private Wayland session supplies `XDG_SESSION_TYPE=wayland`.
+Terminal-only sessions without a display leave that variable unset.
 
 To add an installed program outside the built-in list, use `--require NAME`
 at setup. At launch, add `--app NAME` to `--pond` for a standalone program
@@ -600,6 +608,27 @@ selects the X11 path. The first such app needs room for two additional
 commands, Xwayland and xkbcomp, unless they were already selected. Pond
 checks both helpers again before offering the app. Programs that load a
 display library only at runtime may need explicit selection.
+
+The ARM Linux reference ran GNOME Text Editor 51.0 and Nautilus 51.2
+using GTK 4.24.2, the private session bus and the installed GSettings
+schemas. To request both on a matching test installation, include
+`--installed-apps --require gnome-text-editor --require nautilus` at
+setup and `--installed-apps` at launch. Text Editor opened and edited
+a local file. Nautilus renamed a local file while a second process
+confirmed its device and inode stayed the same. Both checks verified
+the file owner, permissions and contents after an ext4 remount.
+Nautilus reported missing services for indexing and network locations,
+and its tag database failed to initialize. Read-only homes can also
+trigger a misleading home directory warning.
+
+Setup checks the installed TinySPARQL 3.12.0 parser used by Nautilus
+and includes its dependencies in the same verified program. Linux
+loads the parser when the application requests it. Two other dependencies
+contain data interleaved with executable code. The adapter uses the
+assembler's data boundaries from [GnuTLS 3.8.14](https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz)
+and [leancrypto 1.9.1](https://github.com/smuellerDD/leancrypto/tree/65eb4e7e84e3a5499460a66b1623ccf6c59628b1).
+It requires matching file and instruction index hashes before using
+those offsets. Other builds go through the normal instruction checks.
 
 The ARM Linux reference test opened L3afpad 0.8.18.1.11 from its installed
 desktop entry over GTK 3 and Wayland. It edited an existing document as

@@ -23,8 +23,14 @@ TERMINAL = TERMINAL_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
 XTERM = (TERMINAL_ENV + b"SHELL=/usr/bin/bash exec /usr/bin/xterm -ut -xrm '*ptyHandshake: false' "
          b"-tm 'quit ^- susp ^-' -tn xterm-256color -fn fixed -geometry 80x40+0+0 -e " + INTERACTIVE)
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
-MAX_DESKTOP = 16384
+GNOME_LAUNCHERS = {
+    "org.gnome.Nautilus": ("nautilus", "--new-window", "%U"),
+    "org.gnome.TextEditor": ("gnome-text-editor", "%U"),
+}
+DEFAULT_DESKTOP = 16384
+MAX_DESKTOP = 32768
 MAX_LAUNCHERS = 512
+MAX_INVENTORY = MAX_LAUNCHERS * (3 + 63 + DEFAULT_DESKTOP) + len(GNOME_LAUNCHERS) * (MAX_DESKTOP - DEFAULT_DESKTOP)
 MAX_APPS = 32
 X11_SUPPORT = ("Xwayland", "xkbcomp")
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
@@ -164,10 +170,15 @@ def desktop_terms(data):
     return " ".join(terms)[:320].rstrip()
 
 
-def desktop_command(data):
+def desktop_limit(stem):
+    return MAX_DESKTOP if stem in GNOME_LAUNCHERS else DEFAULT_DESKTOP
+
+
+def desktop_command(data, *, stem=None):
+    if len(data) > desktop_limit(stem):
+        return None
     fields = desktop_fields(data)
-    if (fields is None or fields.get("DBusActivatable", "false") != "false"
-            or any(key in fields for key in ("OnlyShowIn", "NotShowIn", "Path"))):
+    if fields is None or any(key in fields for key in ("OnlyShowIn", "NotShowIn", "Path")):
         return None
     parts = fields.get("Exec", "").split()
     if not parts:
@@ -175,8 +186,13 @@ def desktop_command(data):
     name = parts[0].removeprefix("/usr/bin/")
     terminal = fields.get("Terminal", "false")
     if (not APP_NAME.fullmatch(name) or fields.get("TryExec", name) not in (name, "/usr/bin/" + name) or
-            terminal not in ("true", "false") or (len(parts) > 1 and
-            (len(parts) != 2 or parts[1] not in ("%f", "%F", "%u", "%U")))):
+            terminal not in ("true", "false")):
+        return None
+    activation = fields.get("DBusActivatable", "false")
+    if activation != "false":
+        if activation != "true" or terminal != "false" or tuple(parts) != GNOME_LAUNCHERS.get(stem):
+            return None
+    elif len(parts) > 1 and (len(parts) != 2 or parts[1] not in ("%f", "%F", "%u", "%U")):
         return None
     return name, terminal == "true"
 
@@ -192,7 +208,7 @@ def desktop_matches(records, programs):
     programs = set(programs)
     matches = {}
     for stem, data in records.items():
-        command = desktop_command(data)
+        command = desktop_command(data, stem=stem)
         if command is None:
             continue
         name, terminal = command
@@ -281,7 +297,7 @@ def read_desktop_files(channel, entries, *, discover=False):
                 continue
             try:
                 mode, size = inspect(fd)
-                if not stat.S_ISREG(mode) or not 0 < size <= MAX_DESKTOP:
+                if not stat.S_ISREG(mode) or not 0 < size <= desktop_limit(name):
                     continue
                 count, data = filesystem_request(channel, 67, fd, size, limit=size)
                 if count == len(data) == size:

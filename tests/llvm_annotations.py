@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 import fetch
 import plan
 from catalog import ELFS, PACKAGES, ROOT
+from desktop import LiteralImage
 from elf import Elf, load, require
 
 COREUTILS = "core/coreutils-9.12-3-aarch64.pkg.tar.xz"
@@ -56,6 +57,24 @@ def extra_commands():
     fetch.checked(encoded, EXPECTED, "GNU coreutils annotations")
 
 
+def check_literals(image):
+    start = image.sections[".text"][3]
+    for first, end in ((start - 4, start), (start, start), (start, start + 3),
+                       (start, start + image.sections[".text"][5] + 4)):
+        try:
+            LiteralImage(image, 0, True, ("", ((first, end),)))
+        except ValueError as error:
+            require("invalid inline data range" in str(error), "incorrect inline data rejection")
+        else:
+            raise ValueError("accepted invalid inline data range")
+    try:
+        LiteralImage(image, 0, True, ("0" * 64, ((start, start + 4),)))
+    except ValueError as error:
+        require("operand index" in str(error), "incorrect operand verification failure")
+    else:
+        raise ValueError("accepted unverified disassembly")
+
+
 def run():
     require(plan.llvm_objdump(), "Need llvm-objdump on PATH")
     index = json.loads(fetch.checked(plan.INDEX_PATH.read_bytes(), plan.INDEX, "Arch operand index"))
@@ -65,6 +84,7 @@ def run():
         require(list(plan.annotations(image)) == expected, "LLVM annotations differ for " + image.name)
         if image.name == "cat":
             check_stream(image, expected)
+            check_literals(image)
     extra_commands()
     print(f"PASS LLVM matched GNU for {len(ELFS)} Arch images and {len(COMMANDS)} extra coreutils")
 

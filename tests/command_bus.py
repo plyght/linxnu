@@ -13,6 +13,7 @@ from volumes import digest
 QUERY = (b"gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus "
          b"--method org.freedesktop.DBus.GetId")
 SCRIPT = b"""set -e
+test -z "${WAYLAND_DISPLAY+x}${XDG_SESSION_TYPE+x}"
 echo "$DBUS_SESSION_BUS_ADDRESS"
 for name in One Two; do
     dbus-send --session --sender=org.linxnu.$name --dest=org.freedesktop.DBus --print-reply \

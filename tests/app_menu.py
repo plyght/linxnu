@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
 from applications import (MAX_DESKTOP, desktop_candidates, desktop_entries, desktop_launch, desktop_names,
-                          desktop_terms, installed_apps, x11_client)
+                          desktop_terms, installed_apps, menu_commands, x11_client)
 
 
 MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
@@ -60,6 +60,7 @@ def check_inventory():
 
 def check_metadata():
     check_inventory()
+    check_gnome_launchers()
     entry = b"[Desktop Entry]\nType=Application\nName=nnn\n"
     data = (entry + b"Comment=Terminal file manager\nExec=nnn %f\nTerminal=true\n"
             b"Keywords=File;Manager;Management;Explorer;Launcher\n")
@@ -92,6 +93,34 @@ def check_metadata():
     else:
         raise ValueError("Unverified desktop file requested")
     print("PASS mounted application search terms, visibility and malformed desktop records")
+
+
+def check_gnome_launchers():
+    entry = b"[Desktop Entry]\nType=Application\nName=Files\nDBusActivatable=true\nExec="
+    files = entry + b"nautilus --new-window %U"
+    editor = entry.replace(b"Files", b"Text Editor") + b"gnome-text-editor %U"
+    launchers = {"org.gnome.Nautilus": files.ljust(17332), "org.gnome.TextEditor": editor}
+    programs = ("gnome-text-editor", "nautilus")
+    candidates = desktop_candidates(launchers, programs)
+    require(candidates == dict.fromkeys(programs, False) and
+            menu_commands(programs, extra=tuple(candidates.items())) ==
+            {name: b"exec /usr/bin/" + name.encode() for name in programs},
+            "GNOME launchers must use only the verified executable")
+    require(desktop_candidates(launchers, ("nautilus",)) == {"nautilus": False} and
+            not desktop_candidates(launchers | dict.fromkeys(programs, b""), programs),
+            "GNOME discovery ignored missing programs or same-name launchers")
+    for stem, data in (("org.gnome.Nautilus", editor), ("org.gnome.TextEditor", files),
+                       ("org.example.Files", files), ("org.example.Editor", editor)):
+        require(not desktop_candidates({stem: data}, programs), "Changed GNOME launcher identity was accepted")
+    for stem, data in (("org.gnome.Nautilus", files), ("org.gnome.TextEditor", editor)):
+        for changed in (data + b" --extra", data.replace(b"%U", b"%f"), data.replace(b"true", b"maybe"),
+                        data + b"\nPath=/tmp", data + b"\nTerminal=true", data + b"\nHidden=true",
+                        data + b"\nTryExec=other", data + b"\nOnlyShowIn=GNOME;", data.ljust(MAX_DESKTOP + 1)):
+            require(not desktop_candidates({stem: changed}, programs), "Altered GNOME command or role accepted")
+    direct = editor.replace(b"DBusActivatable=true\n", b"")
+    require(not desktop_candidates({"org.example.Editor": direct.ljust(16385)}, programs),
+            "Extended size allowance leaked to unrelated launchers")
+    print("PASS GNOME desktop IDs and argument-free commands")
 
 
 def click(session, x, y):

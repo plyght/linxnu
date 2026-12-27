@@ -51,8 +51,8 @@ def discover(channel):
     channel.settimeout(40)
     try:
         with channel.makefile("rb") as stream:
-            channel.sendall(b"echo $WAYLAND_DISPLAY; wayland-info; echo result=$?\n")
-            require(stream.readline(128) == b"linxnu-wayland\n", "Wrong Wayland display")
+            channel.sendall(b'echo "$WAYLAND_DISPLAY $XDG_SESSION_TYPE"; wayland-info; echo result=$?\n')
+            require(stream.readline(128) == b"linxnu-wayland wayland\n", "Wrong Wayland display or session type")
             required = {b"wl_compositor", b"wl_shm", b"xdg_wm_base"}
             for _ in range(4096):
                 line = stream.readline(4096)

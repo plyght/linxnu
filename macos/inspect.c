@@ -9,7 +9,9 @@ enum {
     OPENAT = 56, CLOSE = 57, DENTS = 61, PREAD = 67, READLINKAT = 78, FSTAT = 80, STATX = 291, OPENAT2 = 437, CWD = -100,
     DIRECTORY = 0200000, NONBLOCK = 04000, NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, IN_ROOT = 16,
     EMPTY_PATH = 0x1000, BASIC = 0x7ff, MAX_FILE = 32 << 20, MAX_TOTAL = 512 << 20,
-    PATH_ONLY = 010000000, NOFOLLOW = 0400000, MAX_DESKTOP = 16384, MAX_ENTRIES = 512, MAX_STEM = 63
+    PATH_ONLY = 010000000, NOFOLLOW = 0400000, DEFAULT_DESKTOP = 16384, MAX_DESKTOP = 32768,
+    MAX_ENTRIES = 512, MAX_STEM = 63,
+    MAX_INVENTORY = MAX_ENTRIES * (3 + MAX_STEM + DEFAULT_DESKTOP) + 2 * (MAX_DESKTOP - DEFAULT_DESKTOP)
 };
 
 static unsigned long long now(void) {
@@ -190,14 +192,14 @@ static long applications(syscall_fn invoke, long root) {
     return parent;
 }
 
-static int desktop_read(syscall_fn invoke, long dir, const char *name, uint8_t *out, uint64_t *available) {
+static int desktop_read(syscall_fn invoke, long dir, const char *name, int limit, uint8_t *out, uint64_t *available) {
     long fd = child(invoke, dir, name, PATH_ONLY);
     if (fd < 0) return fd == -13 ? 0 : -1;
     uint64_t inode, opened;
     int size = desktop_stat(invoke, fd, &inode);
     long close_args[6] = {fd};
     if (invoke(CLOSE, close_args) || size == -1) return -1;
-    if (size <= 0) return 0;
+    if (size <= 0 || size > limit) return 0;
     if ((uint64_t)size > *available) return -13;
     fd = child(invoke, dir, name, NONBLOCK);
     if (fd < 0) return fd == -13 ? 0 : -1;
@@ -238,7 +240,10 @@ static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *deskt
             if (len > MAX_STEM) continue;
             if (desktop_budget) {
                 if (++records > MAX_ENTRIES) return -13;
-                int bytes = desktop_read(invoke, dir, name, names + used + 3 + len, desktop_budget);
+                int limit = !strcmp(name, "org.gnome.Nautilus.desktop") || !strcmp(name, "org.gnome.TextEditor.desktop")
+                            ? MAX_DESKTOP : DEFAULT_DESKTOP;
+                if ((size_t)used + 3 + len + (size_t)limit > MAX_INVENTORY) return -13;
+                int bytes = desktop_read(invoke, dir, name, limit, names + used + 3 + len, desktop_budget);
                 if (bytes < 0) return bytes;
                 names[used++] = (uint8_t)len;
                 names[used++] = (uint8_t)bytes;
@@ -265,7 +270,7 @@ static int64_t scan(syscall_fn invoke, long dir, uint8_t *names, uint64_t *deskt
 }
 
 static int inventory(syscall_fn invoke, long dir, uint64_t *desktop_budget) {
-    static uint8_t names[MAX_ENTRIES * (3 + MAX_STEM + MAX_DESKTOP)];
+    static uint8_t names[MAX_INVENTORY];
     if (dir < 0 && (!desktop_budget || (dir != -2 && dir != -13))) return -1;
     int64_t used = dir < 0 ? (dir == -2 ? 0 : -13) : scan(invoke, dir, names, desktop_budget);
     if (used == -1 || fwrite(&used, 1, sizeof used, stdout) != sizeof used ||

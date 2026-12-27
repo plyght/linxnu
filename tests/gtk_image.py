@@ -108,11 +108,14 @@ def icon_theme(files):
                          ("mimetypes/unknown", "unknown")):
         data_file(files, ICONS / "48x48" / (name + ".png"),
                   files[Path("usr/share/libfm/images", source + ".png")][1])
-    directories = sorted({str(p.parent.relative_to(ICONS)) for p in files if p.is_relative_to(ICONS)})
+    installed = {str(p.parent.relative_to(ICONS)) for p in files if p.is_relative_to(ICONS)}
+    embedded = {"16x16/actions", "16x16/status", "24x24/status", "32x32/status", "48x48/status"}
+    directories = sorted(installed | embedded)
     theme = "[Icon Theme]\nName=Hicolor\nDirectories=" + ",".join(directories) + "\n"
     for directory in directories:
         dimension, group = directory.split("/")
-        context = {"apps": "Applications", "places": "Places", "mimetypes": "MimeTypes"}[group]
+        context = {"apps": "Applications", "places": "Places", "mimetypes": "MimeTypes",
+                   "actions": "Actions", "status": "Status"}[group]
         theme += f"\n[{directory}]\nSize={int(dimension.split('x')[0])}\nContext={context}\nType=Fixed\n"
     data_file(files, ICONS / "index.theme", theme.encode("ascii"))
 
