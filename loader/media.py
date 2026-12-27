@@ -11,10 +11,10 @@ import tempfile
 from pathlib import Path
 
 from desktop_packages import matching_profile
-from elf import require
+from elf import MAX_IMAGES, NAME, require
 from installed import reader
 from access import interactive, open_partition, unprivileged
-from launch import MetalUnavailable, metal_buffers, mounted_workstation, run_window
+from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
 from storage import partition_id, snapshot
 
@@ -105,6 +105,35 @@ def inspect(uid, *, authorize=False):
             [BUILD / "media-inspect"], media_handles(fd, selection), RELEASED) as files:
         result = inspection_report(files)
     return result
+
+
+def write_commands(commands, stem="media-selected"):
+    destination = Path("build", stem + ".s")
+    log = destination.with_suffix(".log")
+    if destination.parent.is_symlink() or log.is_symlink():
+        raise DesktopMismatch("Expected local desktop build outputs.")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as work:
+        path = Path(work, log.name)
+        with path.open("x") as output, contextlib.redirect_stdout(output):
+            commands.write(destination, verbose=False)
+        path.replace(log)
+    return [f"Prepared {len(commands.names)} commands for this installation. No installed programs were started.",
+            "Run make mac-media-selected, then use --check-desktop --selected before launch."]
+
+
+def read_commands(binary, fd, selection, limit, required):
+    with reader([binary], media_handles(fd, selection), RELEASED) as files:
+        try:
+            return files.select_desktop(limit, required)
+        except ValueError as error:
+            raise DesktopMismatch("Could not prepare the requested Linux commands. "
+                                  "Check the program names and dependencies.") from error
+
+
+def prepare_commands(uid, args):
+    with selected(uid, authorize=args.authorize_read) as (fd, selection):
+        commands = read_commands(BUILD / "media-inspect", fd, selection, args.prepare_commands, args.require)
+    return write_commands(commands)
 
 
 class DesktopMismatch(ValueError):
@@ -270,9 +299,15 @@ def preflight_failure(errors):
 
 def run_desktop(root, args, cwd, report):
     with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, foot=args.foot,
-                             egl=args.qt_egl, app_egl=args.app_egl, sidebar=args.pond_sidebar,
+                             egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write,
+                             runner=desktop_runner(args.app_egl, args.selected, True),
                              show_apps=True, verified=report, identity=session_owner(root, args.user)) as state:
         run_window(state)
+
+
+def service_name(args):
+    prefix = "media-selected" if args.selected else "media"
+    return prefix + ("-rw" if args.read_write else "-root")
 
 
 def writable_desktop(uid, args):
@@ -285,7 +320,8 @@ def writable_desktop(uid, args):
             selection, node = select_child(uid)
             handles = writable_handles(selection, node, authorize=True)
             with writable_root(handles, cwd, errors, args.user, report, record,
-                               egl=args.qt_egl or args.pond_sidebar, foot=args.foot) as root:
+                               service=[BUILD / service_name(args)], egl=args.qt_egl or args.pond_sidebar,
+                               foot=args.foot) as root:
                 try:
                     print("Linux mounted read/write. Changes go to the selected partition.", file=sys.stderr)
                     run_desktop(root, args, cwd, report)
@@ -331,7 +367,7 @@ def desktop(uid, args):
             tempfile.TemporaryFile() as errors:
         try:
             with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
-                              foot=args.foot, report=report, user=args.user) as root:
+                              service=BUILD / service_name(args), foot=args.foot, report=report, user=args.user) as root:
                 if args.desktop:
                     run_desktop(root, args, cwd, report)
         except DesktopMismatch:
@@ -362,11 +398,10 @@ def report_lines(report, *, account=False):
 
 
 def check_tools(args):
-    programs = ["media-inspect"] if args.inspect else [
-        "media-rw" if args.read_write else "media-root",
-        "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
+    programs = ["media-inspect"] if args.inspect or args.prepare_commands else [
+        service_name(args), "root-winit", "root-qs-egl" if args.qt_egl or args.pond_sidebar else "root-qs"]
     if args.desktop:
-        programs.extend(["dbus-daemon", "desktop-egl" if args.app_egl else "desktop-root"])
+        programs.extend(["dbus-daemon", desktop_runner(args.app_egl, args.selected, True)])
     for name in programs:
         path = BUILD / name
         if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
@@ -377,6 +412,8 @@ def main():
     parser = argparse.ArgumentParser(description="Read one unmounted internal Linux GPT PARTUUID from standard input")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect", action="store_true", help="Resolve dependencies without starting programs")
+    mode.add_argument("--prepare-commands", type=int, metavar="COUNT",
+                      help="Prepare up to COUNT commands from the unmounted, read-only partition")
     mode.add_argument("--check-desktop", action="store_true", help="Check desktop files against this build")
     mode.add_argument("--desktop", action="store_true", help="Start a matching trusted desktop, read-only by default")
     access = parser.add_mutually_exclusive_group()
@@ -386,15 +423,28 @@ def main():
                         help="Mount the partition read/write for this desktop. Requests macOS access if needed.")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--foot", action="store_true")
-    parser.add_argument("--app-egl", action="store_true")
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument("--app-egl", action="store_true")
+    commands.add_argument("--selected", action="store_true", help="Use the commands built by mac-media-selected")
+    parser.add_argument("--require", metavar="NAME", action="append", default=[],
+                        help="Include this program in --prepare-commands. Repeat for more programs.")
     parser.add_argument("--qt-egl", action="store_true")
     parser.add_argument("--metal-buffers", action="store_true",
                         help="Require Metal transfers for Quickshell and installed GLES apps before opening the partition")
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     parser.add_argument("--user", help="Check or use the specified regular Linux account and home")
     args = parser.parse_args()
+    if args.prepare_commands is not None:
+        if not 1 <= args.prepare_commands <= MAX_IMAGES:
+            parser.error(f"--prepare-commands accepts 1 to {MAX_IMAGES}")
+        if (len(args.require) != len(set(args.require)) or any(not NAME.fullmatch(n) for n in args.require) or
+                len(set(args.require) | {"bash"}) > args.prepare_commands):
+            parser.error("Use unique program basenames and leave room for Bash.")
+    elif args.require:
+        parser.error("--require needs --prepare-commands")
     if (not args.desktop and (args.window or args.app_egl or args.metal_buffers)) or (
-            args.inspect and (args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
+            (args.inspect or args.prepare_commands) and (
+                args.selected or args.qt_egl or args.foot or args.pond_sidebar or args.user is not None)):
         parser.error("Use --window, --app-egl and --metal-buffers with --desktop. "
                      "Use account, panel and terminal options to check or start a desktop.")
     if args.user is not None and (args.user == "root" or not re.fullmatch("[a-z_][a-z_0-9-]{0,31}", args.user)):
@@ -408,8 +458,10 @@ def main():
     try:
         if (args.authorize_read or args.read_write) and not interactive():
             parser.error("Partition authorization requires a foreground macOS terminal and a regular user account.")
-        with metal_buffers(args.metal_buffers):
+        with metal_buffers(args.metal_buffers, selected=args.selected, partition=True):
             check_tools(args)
+            if args.prepare_commands and (Path.cwd() != BUILD.parent or BUILD.is_symlink()):
+                raise DesktopMismatch("Run command preparation from the project directory with a local build folder.")
             if args.read_write:
                 print("Experimental read/write mount. macOS may ask for access. Use only a backed-up partition "
                       "after a full Linux shutdown, with no hibernation or other disk tools running. "
@@ -417,7 +469,10 @@ def main():
             elif args.authorize_read:
                 print("Enter the Linux partition UUID. macOS may request approval for read-only access.", file=sys.stderr)
             uid = partition_id(sys.stdin.readline(38).removesuffix("\n"))
-            result = inspect(uid, authorize=args.authorize_read) if args.inspect else desktop(uid, args)
+            if args.prepare_commands:
+                result = prepare_commands(uid, args)
+            else:
+                result = inspect(uid, authorize=args.authorize_read) if args.inspect else desktop(uid, args)
     except (DesktopMismatch, MetalUnavailable, MountError) as reason:
         print(reason, file=sys.stderr)
         return 130 if isinstance(reason, MountCancelled) else 1

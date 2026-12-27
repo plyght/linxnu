@@ -14,7 +14,7 @@ from desktop_commands import type_line
 from durability import check_filesystem, digest
 from launcher import check_log, wait_window
 from launch import mounted_workstation
-from shared_root import CWD, call, read
+from shared_root import CWD, HEADER, REPLY, call, read
 from session import (client_env, command_stream, media_handles, root_handles, root_service, selection_bytes,
                      session_owner, shared_root)
 from volumes import digest as disk_digest, table
@@ -22,7 +22,7 @@ from volumes import digest as disk_digest, table
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import open_partition, received
 from media import (MountError, MountRecord, PREPARED, RELEASED, WRITABLE_RELEASED, completed_mount,
-                   writable_root)
+                   read_commands, writable_root, write_commands)
 from storage import check_target, metadata, partition_id, records
 
 BUILD = Path("build").resolve()
@@ -80,7 +80,11 @@ def offline():
     options = ("--read-write", "--user", USER)
     for args in (("--inspect", *options), ("--check-desktop", *options), ("--desktop", "--read-write"),
                  ("--desktop", "--read-write", "--user", "root"), ("--desktop", "--authorize-read", *options),
-                 ("--desktop", *options)):
+                 ("--desktop", *options), ("--prepare-commands", "4", *options), ("--inspect", "--selected"),
+                 ("--prepare-commands", "0"), ("--prepare-commands", "257"), ("--prepare-commands", "4", "--selected"),
+                 ("--prepare-commands", "1", "--require", "cat"), ("--prepare-commands", "4", "--require", "../cat"),
+                 ("--prepare-commands", "4", "--require", "cat", "--require", "cat"),
+                 ("--check-desktop", "--require", "cat"), ("--desktop", "--selected", "--app-egl")):
         result = subprocess.run([sys.executable, "-B", BUILD.parent / "loader/media.py", *args],
                                 input=b"", capture_output=True, timeout=10)
         require(result.returncode == 2 and not result.stdout, "Invalid writable command was accepted")
@@ -190,6 +194,28 @@ def before_clients(root, report):
     call(root.shell, 57)
 
 
+def file_sync(root):
+    channel = root.shell
+    call(channel, 56, CWD, 0o4000, body=DOCUMENT)
+    channel.sendall(HEADER.pack(25, 0, 3, 0, 0, 0, 0))
+    flags, count = REPLY.unpack(read(channel, REPLY.size))
+    require(flags > 0 and flags & 0o4000 and count == 0, "Linux dropped the nonblocking flag on open")
+    call(channel, 23, 0, expected=1)
+    call(channel, 25, 1, 4, flags & ~0o4000)
+    call(channel, 25, 0, 3, expected=flags & ~0o4000)
+    call(channel, 25, 0, 4, 0o2000)
+    call(channel, 25, 1, 3, expected=(flags & ~0o4000) | 0o2000)
+    call(channel, 25, 1, 4, flags | 0o20000, expected=-22)
+    call(channel, 25, 1, 4, flags)
+    call(channel, 25, 0, 3, expected=flags)
+    call(channel, 64, 0, body=b"denied", expected=-9)
+    for operation in (82, 83, 267, 81):
+        call(channel, operation)
+    call(channel, 57, 1)
+    call(channel, 57)
+    call(channel, 267, expected=-9)
+
+
 def linux(kind, prefix, source):
     def binary(name, write=False):
         wrapper = ["/usr/bin/env", "LINXNU_DURABILITY=write"] if write else []
@@ -210,6 +236,7 @@ def linux(kind, prefix, source):
             with writable_root(root_handles(image), work, errors, USER, report, record, foot=True, service=command,
                                compositor=binary("root-winit"), panel=binary("root-qs")) as root:
                 before_clients(root, report)
+                file_sync(root)
                 with command_stream(binary("ref-desktop-root"), root, work, errors) as (terminal, shell):
                     terminal.settimeout(45)
                     terminal.sendall((COMMAND + " && cat original new-note && exit 0; exit 1\n").encode("ascii"))
@@ -292,11 +319,30 @@ def access(sector):
         print(f"PASS {sector}-byte sectors, verified writable child, claim, cache flush and release", flush=True)
 
 
-def device(kind):
+def prepare_device():
+    require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0, "Use a regular Mac runner")
+    source = BUILD / "desktop-roots/btrfs-split.img"
+    with tempfile.TemporaryDirectory() as folder:
+        image = Path(folder).resolve() / "test.img"
+        uid = uuid4()
+        table(source, image, 4096, selected=uid.bytes_le)
+        image.chmod(0o400)
+        before = disk_digest(image)
+        with attached(image, sector=4096) as (parent, partition, fd):
+            selection = target(uid, source.stat().st_size, 4096, parent, partition)
+            commands = read_commands(BUILD / "fixture-inspect", fd, selection, 4, ("cat", "foot", "mg"))
+        require(commands.names == ("bash", "cat", "foot", "mg") and disk_digest(image) == before,
+                "Incomplete selection or modified partition")
+    write_commands(commands, "fixture-selected")
+    print("PASS read Bash, cat, Foot and Mg from the claimed Btrfs partition and prepared them after release")
+
+
+def device(kind, *, selected=False):
     require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0, "Use a regular Mac runner")
     source = BUILD / "desktop-roots" / (kind + ".img")
     first = disk_digest(source)
-    writer = [BUILD / "fixture-rw"]
+    prefix = "fixture-selected" if selected else "fixture"
+    writer = [BUILD / (prefix + "-rw")]
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as errors:
         directory = Path(folder).resolve()
         work = directory / "work"
@@ -334,8 +380,12 @@ def device(kind):
             try:
                 with writable_root(device_handles(selection), work, errors, USER, report, record, service=writer) as root:
                     before_clients(root, report)
+                    file_sync(root)
+                    if selected:
+                        require(set(report) == {"bash", "cat", "foot", "mg"}, "Wrong command selection")
                     refused(writer, device_handles(selection), work, stage=b"claim")
                     with mounted_workstation(root, work, fullscreen, errors, verify_drawable=True,
+                                             runner="fixture-selected-desktop" if selected else "desktop-root", writable=True,
                                              show_apps=True, verified=report, identity=session_owner(root, USER)) as state:
                         wait_window(state, errors, fullscreen)
                         type_line(state[0].seat, COMMAND + " && exit 21; exit 22")
@@ -359,7 +409,7 @@ def device(kind):
         image.chmod(0o400)
         with attached(image, sector=sector) as (parent, partition, fd), tempfile.TemporaryFile() as log:
             selection = target(uid, length, sector, parent, partition)
-            with root_service([BUILD / "fixture-root"], media_handles(fd, selection), work, log, user=USER) as root:
+            with root_service([BUILD / (prefix + "-root")], media_handles(fd, selection), work, log, user=USER) as root:
                 contents(root)
             require(os.pread(log.fileno(), 65536, 0).count(RELEASED) == 1, "Failed to release fresh reader")
         require(after == disk_digest(image) and not os.listdir(work) and first == disk_digest(source),
@@ -374,11 +424,16 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["--linux"] and sys.platform == "linux":
         for kind in ("ext4", "btrfs-16", "btrfs-split"):
             linux(kind, sys.argv[2:], BUILD / "desktop-roots" / (kind + ".img"))
-    elif sys.argv[1:] in (["--access"], ["--devices"]):
+    elif sys.argv[1:] in (["--access"], ["--devices"], ["--prepare-device"], ["--selected-device"]):
         try:
             if sys.argv[1] == "--access":
                 for size in (512, 4096):
                     access(size)
+            elif sys.argv[1] == "--prepare-device":
+                prepare_device()
+            elif sys.argv[1] == "--selected-device":
+                device("btrfs-split", selected=True)
+                print("PASS fullscreen AppKit used the commands prepared from a Linux partition")
             else:
                 for kind in ("ext4", "btrfs-split"):
                     device(kind)
@@ -387,4 +442,4 @@ if __name__ == "__main__":
         except Exception as error:
             sys.exit("Writable attachment failed " + diagnostic(error))
     else:
-        raise SystemExit("Expected --offline, --linux [runner], --access or --devices")
+        raise SystemExit("Expected --offline, --linux [runner], --access, --devices, --prepare-device or --selected-device")

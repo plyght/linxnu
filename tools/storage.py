@@ -95,10 +95,31 @@ def inspect_media(row, whole, seen):
     for key in ("IOKitSize", "TotalSize"):
         if key in info:
             require(positive(info[key]) == info["Size"])
-    for record in (row, info):
-        require(record.get("VirtualOrPhysical", "Physical") == "Physical")
     require(row.get("Internal", True) is True and row.get("WholeDisk", is_whole) is is_whole)
     return info
+
+
+def check_transport(parent, media):
+    require("VirtualOrPhysical" in parent)
+    kinds = [item.get("VirtualOrPhysical", "Physical") for item in media]
+    require(all(kind in ("Physical", "Unknown") for kind in kinds))
+    if "Unknown" not in kinds:
+        return
+    path = parent["DeviceTreePath"]
+    require(isinstance(path, str) and re.fullmatch(
+        r"IODeviceTree:/arm-io/ans@[0-9a-fA-F]{1,16}/iop-ans-nub/AppleANS[0-9]+NVMeController", path))
+    require(parent["BusProtocol"] == "Apple Fabric" and parent["DeviceBlockSize"] == 4096)
+    require(parent["SolidState"] is True and parent["Removable"] is False and parent["Ejectable"] is False)
+    whole = parent["DeviceIdentifier"]
+    for item in media:
+        child = item["DeviceIdentifier"] != whole
+        node = "/dev/" + item["DeviceIdentifier"]
+        require(item.get("DeviceNode", node) == node and item.get("ParentWholeDisk", whole) == whole)
+        require(item.get("PartitionMapPartition", child) is child)
+        require(item.get("DeviceTreePath", path) == path and item.get("BusProtocol", "Apple Fabric") == "Apple Fabric")
+        require(positive(item.get("DeviceBlockSize", 4096)) == 4096 and item.get("SolidState", True) is True)
+        for key in ("Removable", "Ejectable", "RemovableMedia", "RemovableMediaOrExternalDevice", "SystemImage"):
+            require(item.get(key, False) is False)
 
 
 def check_target(row, info):
@@ -122,7 +143,7 @@ def snapshot(selected):
         if content(disk) != "guid partition scheme":
             continue
         parent = inspect_media(disk, None, names)
-        require(parent["VirtualOrPhysical"] == "Physical")
+        media = [disk, parent]
         name, size = parent["DeviceIdentifier"], parent["Size"]
         block = positive(parent["DeviceBlockSize"])
         require(block in (512, 4096) and size % block == 0)
@@ -131,6 +152,7 @@ def snapshot(selected):
         require(len(partitions) <= 128)
         for part in partitions:
             info = inspect_media(part, name, names)
+            media.extend((part, info))
             require(info["ParentWholeDisk"] == name and info["PartitionMapPartition"] is True)
             require(positive(info["DeviceBlockSize"]) == block)
             uid = partition_id(info["DiskUUID"])
@@ -146,6 +168,7 @@ def snapshot(selected):
             if uid == selected:
                 kind = check_target(part, info)
                 candidate = (uid, name, info["DeviceIdentifier"], size, block, start, length, kind)
+        check_transport(parent, media)
         ranges.sort()
         require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])))
     require(candidate is not None)

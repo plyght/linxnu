@@ -875,6 +875,7 @@ long session_call(const slot *r) {
     case 78: case 79: case 291: case 439: case 452:
         return path_call(r);
     case 36: case 37: case 38: case 276: return pair_call(r);
+    case 81: return rpc(nr, 0, 0, 0, 0);
     case 26: {
         if (x & ~(slot)(LINUX_NONBLOCK | CLOSE_EXEC)) return -22;
         int i = free_slot(0);
@@ -958,7 +959,7 @@ long session_call(const slot *r) {
     }
     case 23: case 24: case 25: case 29: case 44: case 46: case 50: case 52: case 55: case 57:
     case 61: case 62: case 63: case 64: case 65: case 66: case 67: case 68:
-    case 80: case 82: case 83: break;
+    case 80: case 82: case 83: case 267: break;
     default: return -38;
     }
     if (!allocated(x)) return -9;
@@ -977,7 +978,7 @@ long session_call(const slot *r) {
             if (flags < 0) return error_code();
             return (flags & 3) | (h.local == NONBLOCKING_PIPE ? LINUX_NONBLOCK : 0);
         }
-        if (y != 3 && !(y == 4 && h.monitor)) return -22;
+        if (y != 3 && !(y == 4 && !h.local)) return -22;
         break;
     case 29:
         if (h.monitor && y == 0x541b) {

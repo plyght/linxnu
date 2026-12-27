@@ -46,6 +46,7 @@ class Files:
         self.bytes = 0
         self.names = None
         self.requests = 0
+        self.released = False
 
     def request(self, name):
         require(self.requests < MAX_REQUESTS, "Linux image reader request limit reached")
@@ -245,6 +246,16 @@ class Files:
                 excluded[name] = str(error)
         return bundle, excluded
 
+    def select_desktop(self, limit, required=(), *, linux=False):
+        return DesktopSelection(self, *self.select(limit, required, linux, desktop=True))
+
+    def report(self, count, excluded=None):
+        if excluded is not None:
+            for name in self.names:
+                print(f"Excluded {name} ({excluded[name]})" if name in excluded else f"Selected {name}")
+        scripts = "1 script" if len(self.scripts) == 1 else f"{len(self.scripts)} scripts"
+        print(f"Resolved {count} commands, {scripts}, {len(self.paths)} distinct ELF objects and {self.bytes} bytes")
+
 
 @contextlib.contextmanager
 def mounted(command, image, selection=None, *, attached_fd=None, direct=False):
@@ -260,8 +271,9 @@ def reader(command, handles, evidence=None, *, report=None):
             command, stdin=server, stdout=server, stderr=errors, pass_fds=fds, env=env) as process:
         server.close()
         client.settimeout(45)
+        files = Files(client)
         try:
-            yield Files(client)
+            yield files
         finally:
             try:
                 client.sendall(b"\0\0")
@@ -277,6 +289,27 @@ def reader(command, handles, evidence=None, *, report=None):
         require(code == 0 and log.count(b" unmounted, ") == 1 and
                 (not evidence or log.count(evidence) == 1),
                 "Linux image inspection failed to unmount cleanly")
+    files.released = True
+
+
+class DesktopSelection:
+    def __init__(self, files, bundle, excluded):
+        self.files = files
+        self.bundle = bundle
+        self.excluded = excluded
+        self.names = tuple(name for name in files.names if name not in excluded)
+        self.egl = bundle.egl
+
+    def write(self, path, *, verbose=True):
+        require(self.files.released, "Desktop selection requires a clean reader release")
+        require(path.absolute().parent == Path.cwd() / "build" and path.suffix == ".s" and NAME.fullmatch(path.stem),
+                "Expected a desktop assembly file in build")
+        path = Path("build", path.name)
+        require(not any(p.is_symlink() for p in (path.parent, path, path.with_suffix(".parts"))),
+                "Redirected desktop output")
+        self.files.report(len(self.bundle.programs), self.excluded if verbose else None)
+        print("Selected graphics", "EGL" if self.egl else "Wayland")
+        self.bundle.write(self.files, path)
 
 
 class Bundle:
@@ -377,21 +410,19 @@ def main():
             for name in files.inventory():
                 print(name)
             return
-        if args.select is not None:
-            bundle, excluded = files.select(args.select, args.programs, args.linux, desktop=args.desktop)
+        if args.desktop and args.select is not None:
+            selection = files.select_desktop(args.select, args.programs, linux=args.linux)
+        elif args.select is not None:
+            bundle, excluded = files.select(args.select, args.programs, args.linux)
             count = len(bundle.programs)
         else:
             graphs = files.discovered() if args.discover else files.programs(args.programs)
             count = len(graphs)
-    if args.select is not None:
-        for name in files.names:
-            print(f"Excluded {name} ({excluded[name]})" if name in excluded else f"Selected {name}")
-    scripts = "1 script" if len(files.scripts) == 1 else f"{len(files.scripts)} scripts"
-    print(f"Resolved {count} commands, {scripts}, {len(files.paths)} distinct ELF objects and {files.bytes} bytes")
     if args.desktop and args.select is not None:
-        print("Selected graphics", "EGL" if bundle.egl else "Wayland")
-        bundle.write(files, Path("build/ref-selected-desktop.s" if args.linux else "build/selected-desktop.s"))
-    elif args.prepare:
+        selection.write(Path("build/ref-selected-desktop.s" if args.linux else "build/selected-desktop.s"))
+        return
+    files.report(count, excluded if args.select is not None else None)
+    if args.prepare:
         output = Path("build/ref-installed.s" if args.linux else "build/installed.s")
         if args.select is None:
             bundle = Bundle(args.linux)

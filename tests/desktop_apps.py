@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from app_menu import choose, click, closed, open_menu, search_rows
-from applications import available, requests, supported
+from applications import TERMINAL, available, menu_commands, requests, supported
 from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
 from desktop_files import terminal as file_view
 from foot import focused
@@ -20,11 +20,17 @@ def check_requests():
     names = supported(linked)
     require(names == ("foot", "mg", "nnn", "weston-simple-shm"), "Missing file manager")
     require(not supported(linked, {}), "Unverified launch options appeared in the menu")
+    writable = menu_commands(names, writable=True)
+    readonly = menu_commands(names)
+    require(readonly["mg"] == TERMINAL + b"/usr/bin/mg -n /tmp/note", "Read-only editor lost its temporary note")
+    require(writable == readonly | {"mg": b"umask 077; " + TERMINAL + b'/usr/bin/mg -n "$HOME/linxnu-note"'},
+            "Writable editor must use the Linux home without changing other launch commands")
     for program in ("foot", "mg", "nnn"):
         reduced = supported(linked - {"/usr/bin/" + program})
         verified = {name: name != program for name in names}
         require(supported(linked, verified) == reduced, "An unverified dependency appeared in the menu")
         require("nnn" not in reduced and "weston-simple-shm" in reduced, "Wrong dependencies for nnn")
+        require(tuple(menu_commands(reduced, writable=True)) == reduced, "Writable menu added an unavailable app")
         try:
             requests(b"", b"nnn\n", reduced)
         except ValueError:
@@ -36,11 +42,12 @@ def check_requests():
     require(tail == b"west" and result == ["foot", "mg", "nnn"], "Merged requests were lost")
     for invalid in (b"nnn /tmp\n", b"mg /tmp/a\n", b"mg;exit\n", b"\n", b"/usr/bin/foot\n", b"weston-simple-egl\n",
                     b"mg\0\n", b"\xff\n", b"x" * 64):
-        try:
-            requests(b"", invalid, names)
-        except ValueError:
-            continue
-        raise ValueError(f"Accepted unexpected request {invalid!r}")
+        for entries in (readonly, writable):
+            try:
+                requests(b"", invalid, entries)
+            except ValueError:
+                continue
+            raise ValueError(f"Accepted unexpected request {invalid!r}")
     print("PASS partial and combined app requests, refused arguments and unavailable programs")
 
 

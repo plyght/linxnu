@@ -33,6 +33,11 @@ opens a device. It never launches a shell or asks for elevated access.
   sizes and parent links. Reject duplicate GPT partition IDs and malformed,
   overlapping or unaligned reported byte ranges. Keep space for the GPT layout
   supported by [the fixture parser](../core/partition.c).
+- Some [Apple Fabric SSDs](https://github.com/AsahiLinux/asahi-installer/issues/97)
+  report `VirtualOrPhysical` as `Unknown`. That case requires a disk from
+  the same internal physical list, a matching Apple ANS NVMe controller path,
+  4,096-byte blocks, nonremovable solid-state media and consistent child
+  metadata. An explicit virtual device always fails the physical check.
 - Require a Linux data or ARM64 root type and an empty `MountPoint` in the
   selected slice's info. Reject contradictory mount or filesystem information,
   APFS, CoreStorage, LUKS, LVM and RAID indicators. The normal macOS APFS
@@ -127,6 +132,33 @@ builds. It suggests a profile only if all six match and lists any missing
 eligible Bash, Niri or Quickshell commands. Use `--check-desktop` with a
 matching build to check the remaining required files before launching.
 
+You can prepare additional commands from a trusted installation directly
+on the Mac. With `mac-media-inspect` ready, run the following from the
+project directory. Supply the partition UUID locally at each prompt.
+
+```sh
+python3 -B loader/media.py --prepare-commands 12 --require cat --require foot --require mg --authorize-read
+make mac-media-selected
+python3 -B loader/media.py --check-desktop --selected --foot --user NAME --authorize-read
+```
+
+Replace `NAME` with your Linux username. The first command reads the
+selected partition under a read-only claim. Bash counts toward the limit,
+as does each required command. The reader tries to fill spare slots with
+other compatible executables and scripts. After clean unmount and release,
+the build stores adapted executable code and verification data locally in
+`build/media-selected.*`. Keep these files private. No home directory,
+filesystem image or writable copy of the installation is created.
+
+The build requires the desktop inputs, `build/root.s`, `build/persistence.s`
+and `build/session-config.s` described below. Add `--selected` to the
+desktop launch to use this set in either mount mode. Its command runner
+chooses GLES automatically when needed. A successful build only establishes
+that the adapter can prepare those programs. They can still depend on
+unimplemented Linux behavior. Niri, Quickshell and their libraries still
+need to match the graphical build. After a Linux package update, repeat
+preparation and the read-only check if any files no longer match.
+
 The desktop CI jobs use `LINXNU_DESKTOP_PACKAGES=aurora`. This selects
 [Aurora's signed December 26 snapshot](https://github.com/aurora-silicon/alarm-aurora/releases/tag/testing-20261226.3)
 for libinput, libpipewire and Mesa's libgbm, plus Arch Linux ARM zlib 1.4
@@ -163,6 +195,13 @@ account’s home. After unmount, a fresh Linux mount and `btrfs restore`
 both read the changes from the existing home subvolume.
 `btrfs check --readonly --check-data-csum` passed. The test used software
 rendering and a prepared installer, with no access to a physical disk.
+
+The same filesystem listed 1,371 candidate commands and scripts. A separate
+build selected 14 of them. Pond launched Mg from the menu, and another
+process read its new private document before the desktop closed. A later
+session used `cp`, `mv`, `sed` and `grep` on that document. The installed
+`sync` command worked with a file, with `-d`, with `-f` and without arguments.
+A fresh mount and `btrfs restore` recovered all eight expected files.
 
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262`, start from the verified
 installer's regular `root.img` file. After preparing `build/root.s` on macOS,
@@ -254,6 +293,9 @@ under the selected Linux account's normal access checks. Changes can
 reach the partition while programs run. There is no extra save step or
 rollback on exit. The session still uses memory for `/tmp`, `/run`,
 `/dev`, `/proc` and the graphical settings described above.
+In this mode, the editor in the Apps menu opens `$HOME/linxnu-note`.
+Mg creates the file only when you write it. Opening it again reads the
+existing Linux file. The read-only demo keeps its scratch note in `/tmp`.
 
 The launcher opens only the selected partition with synchronous read/write
 access. If the user lacks permission, [authopen](https://keith.github.io/xcode-man-pages/authopen.1.html)
@@ -319,5 +361,7 @@ cancellation before writes, edits files in AppKit and reattaches the device
 read-only to verify contents and ownership. It compares every byte outside
 the target partition. `make arm-media-rw-check POND_SOURCE=build/pond`
 uses unlinked Linux filesystems so independent filesystem tools can inspect
-them after shutdown. Neither test needs an internal disk or an authorization
+them after shutdown. `make mac-media-selected-check POND_SOURCE=build/pond`
+prepares a small command set from a disposable Btrfs attachment and uses
+it for a fullscreen session. These tests use no internal disk or authorization
 dialog.

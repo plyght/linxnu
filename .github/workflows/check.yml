@@ -518,6 +518,9 @@ jobs:
       - name: Edit the mounted Linux partition in AppKit and verify after device reattachment
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root -o mac-quickshell-root -o mac-media-desktop -o mac-persistence-writer mac-media-rw-check POND_SOURCE=build/pond
+      - name: Prepare installed commands from the claimed partition and use them in fullscreen
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-media-rw-check mac-media-selected-check POND_SOURCE=build/pond
       - name: Read the GPT and filesystem only from the two verified test devices
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-direct POND_SOURCE=build/pond

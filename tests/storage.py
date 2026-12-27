@@ -136,6 +136,51 @@ class PreflightTests(unittest.TestCase):
             commands += [["/usr/sbin/diskutil", "info", "-plist", n] for n in ("disk7", "disk7s1", "disk7s2")]
             self.assertEqual(self.calls, commands * 2)
 
+    def apple_fabric(self):
+        disk, = self.items["physical"]["AllDisksAndPartitions"]
+        parent = self.items["disk7"]
+        parent.update(VirtualOrPhysical="Unknown", BusProtocol="Apple Fabric", SolidState=True,
+                      DeviceTreePath="IODeviceTree:/arm-io/ans@8F400000/iop-ans-nub/AppleANS3NVMeController",
+                      Removable=False, Ejectable=False, ParentWholeDisk="disk7")
+        for row in disk["Partitions"]:
+            info = self.items[row["DeviceIdentifier"]]
+            info.update(BusProtocol=parent["BusProtocol"], DeviceTreePath=parent["DeviceTreePath"],
+                        SolidState=True, Removable=False, Ejectable=False)
+        return disk, parent
+
+    def test_apple_fabric(self):
+        disk, parent = self.apple_fabric()
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            self.assertEqual(self.invoke(fmt=fmt)[0], 0)
+        self.info["VirtualOrPhysical"] = "Unknown"
+        parent["VirtualOrPhysical"] = "Physical"
+        self.assertEqual(self.invoke()[0], 0)
+        with patch.dict(self.info, DeviceTreePath=parent["DeviceTreePath"].replace("8F400000", "8F410000")):
+            self.assertEqual(self.invoke(), self.failure)
+        with patch.dict(self.row, PartitionMapPartition=False), patch.dict(parent, PartitionMapPartition=True):
+            self.assertEqual(self.invoke(), self.failure)
+        for row in (disk, parent, *disk["Partitions"], self.items["disk7s1"], self.info):
+            with patch.dict(row, VirtualOrPhysical="Virtual"):
+                self.assertEqual(self.invoke(), self.failure)
+        self.calls.clear()
+        self.assertEqual(self.invoke(change=lambda: self.info.update(BusProtocol="USB")), self.failure)
+
+    def test_apple_fabric_requires_parent_identity(self):
+        with patch.dict(self.info, VirtualOrPhysical="Unknown"):
+            self.assertEqual(self.invoke(), self.failure)
+        disk, parent = self.apple_fabric()
+        for key in ("VirtualOrPhysical", "BusProtocol", "DeviceTreePath", "SolidState", "Removable", "Ejectable"):
+            with self.subTest(key=key), patch.dict(parent):
+                del parent[key]
+                self.assertEqual(self.invoke(), self.failure)
+        for row in (disk, parent, self.row, self.info, self.items["disk7s1"]):
+            for key, value in (("VirtualOrPhysical", "Other"), ("DeviceBlockSize", 512), ("SolidState", False),
+                               ("Internal", False), ("Removable", True), ("Ejectable", True), ("SystemImage", True),
+                               ("BusProtocol", "USB"), ("DeviceTreePath", "IODeviceTree:/arm-io/ans@1234"),
+                               ("ParentWholeDisk", "disk3"), ("DeviceNode", "/dev/disk3")):
+                with self.subTest(record=row["DeviceIdentifier"], key=key), patch.dict(row, {key: value}):
+                    self.assertEqual(self.invoke(), self.failure)
+
     def test_explicit_selector(self):
         for value in ("", "disk7s2", "linux", self.target + "x", self.target.replace("-", ""),
                       "00000000-0000-0000-0000-000000000000"):

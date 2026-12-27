@@ -22,18 +22,26 @@ class MetalUnavailable(RuntimeError):
     pass
 
 
+def desktop_runner(egl, selected, partition):
+    if selected:
+        return "media-selected-desktop" if partition else "selected-desktop"
+    return "desktop-egl" if egl else "desktop-root"
+
+
 @contextlib.contextmanager
-def metal_buffers(enabled, *, selected=False):
+def metal_buffers(enabled, *, selected=False, partition=False):
     if not enabled:
         yield
         return
     if sys.platform != "darwin" or os.environ.get("LINXNU_METAL_SHM") == "cpu":
         raise MetalUnavailable("Metal buffers require macOS with GPU transfers available.")
-    runner = "selected-desktop" if selected else "desktop-egl"
+    runner = desktop_runner(True, selected, partition)
     programs = [BUILD / name for name in ("root-winit", "root-qs-egl", runner)]
     files = [*programs, *(BUILD / "angle" / name for name in ("libEGL.dylib", "libGLESv2.dylib"))]
     if any(not path.is_file() or not os.access(path, os.X_OK) for path in files):
         target = "mac-selected-desktop" if selected else "mac-egl-commands"
+        if selected and partition:
+            target = "mac-media-selected"
         raise MetalUnavailable(f"Build mac-workstation, mac-quickshell-egl-root and {target} first.")
     mode = "LINXNU_METAL_UPLOAD"
     env = client_env()
@@ -106,16 +114,18 @@ def workstation(filesystem, fullscreen, errors, *, verify_drawable=False, termin
     with root_image(path) as image, tempfile.TemporaryDirectory() as cwd, shared_root(
             [service], image, cwd, errors, user=user) as root, mounted_workstation(
                 root, cwd, fullscreen, errors, verify_drawable=verify_drawable, terminal=terminal, egl=egl, sidebar=sidebar,
-                foot=foot, app_egl=app_egl, selected=selected, show_apps=True, identity=session_owner(root, user)) as state:
+                foot=foot, runner=desktop_runner(app_egl, selected, False), show_apps=True,
+                identity=session_owner(root, user)) as state:
         yield state
 
 
 @contextlib.contextmanager
-def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=False, foot=False, applications=()):
+def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=False, foot=False, applications=(),
+                    writable=False):
     if terminal and foot:
         raise ValueError("Choose one terminal")
     connection = terminal_stream if terminal else command_stream
-    with menu(applications, bash, root, cwd, errors, bus, session) as apps, \
+    with menu(applications, bash, root, cwd, errors, bus, session, writable=writable) as apps, \
             connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \
             session.connection() as events:
         channels = {"niri": events}
@@ -150,9 +160,8 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
 
 @contextlib.contextmanager
 def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False, terminal=False, egl=False,
-                        foot=False, app_egl=False, selected=False, show_apps=False, identity=None, sidebar=False,
-                        verified=None):
-    runner = "selected-desktop" if selected else "desktop-egl" if app_egl else "desktop-root"
+                        foot=False, runner="desktop-root", show_apps=False, identity=None, sidebar=False,
+                        verified=None, writable=False):
     names = available([BUILD / runner], verified) if show_apps else ()
     if show_apps and foot and "foot" not in names:
         raise ValueError("The selected desktop needs to include foot for --foot.")
@@ -172,7 +181,7 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
         if sidebar:
             panel_command.append("--pond-sidebar")
         with desktop_clients(session, root, bus, cwd, errors, [BUILD / runner], panel_command,
-                             terminal=terminal, foot=foot, applications=names) as (panel, shell):
+                             terminal=terminal, foot=foot, applications=names, writable=writable) as (panel, shell):
             yield session, parent, niri, panel, shell
 
 

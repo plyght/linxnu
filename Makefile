@@ -211,6 +211,7 @@ mac-inspect:
 
 .PHONY: mac-media-inspect mac-media-check arm-media-check mac-media-root mac-media-desktop arm-media-ready
 .PHONY: mac-media-rw mac-media-rw-check arm-media-rw arm-media-rw-check
+.PHONY: mac-media-selected arm-media-selected mac-media-selected-check
 MEDIA_SUPPORT = -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
 MEDIA_READER = $(INSPECT) $(MEDIA_SUPPORT)
 SESSION_ROOT = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_SESSION_CONFIG macos/assets.c build/session-config.s
@@ -219,6 +220,9 @@ MEDIA_FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework DiskArb
 MEDIA_LIBS = build/root.s $(MEDIA_FRAMEWORKS)
 MEDIA_RW_CHECK = $(filter-out %.s %.S,$(MEDIA_ROOT)) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE
 MEDIA_RW = $(MEDIA_ROOT) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
+MEDIA_COMMANDS = build/media-selected.s
+MEDIA_SELECTED = $(SESSION_ROOT) $(MEDIA_SUPPORT) $(MEDIA_COMMANDS)
+MEDIA_SELECTED_RW = $(MEDIA_SELECTED) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
 mac-media-inspect:
 	$(MAC_CC) $(MEDIA_READER) $(MEDIA_LIBS) -o build/media-inspect
 mac-media-check: mac-media-inspect mac-desktop-root
@@ -243,9 +247,40 @@ mac-media-desktop: mac-media-root mac-media-check mac-workstation
 	python3 -B tests/partition_reader.py --desktop-devices
 mac-media-rw: mac-desktop-root mac-quickshell-root
 	$(MAC_CC) $(MEDIA_RW) -o build/media-rw
+define link_mac_commands
+if grep -qx 'Selected graphics EGL' $(1).log; then \
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m $(1).s build/root.s -framework Foundation -framework IOSurface -framework Metal -o $(2); \
+else \
+	$(MAC_CC) $(SELECTED_FLAGS) $(1).s build/root.s -o $(2); \
+fi
+endef
+define link_arm_commands
+if grep -qx 'Selected graphics EGL' $(1).log; then \
+	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) $(1).s build/ref-root.o $$(tail -1 $(1).log) -ldl -o $(2); \
+else \
+	$(ARM_CC) $(SELECTED_FLAGS) $(1).s build/ref-root.o $$(tail -1 $(1).log) -o $(2); \
+fi
+endef
+mac-media-selected:
+	test -s build/media-selected.s && grep -Ex 'Selected graphics (EGL|Wayland)' build/media-selected.log
+	@$(call link_mac_commands,build/media-selected,build/media-selected-desktop)
+	$(MAC_CC) $(MEDIA_SELECTED) $(MEDIA_LIBS) -o build/media-selected-root
+	$(MAC_CC) $(MEDIA_SELECTED_RW) -o build/media-selected-rw
+arm-media-selected:
+	test -s build/ref-media-selected.s && grep -Ex 'Selected graphics (EGL|Wayland)' build/ref-media-selected.log
+	@$(call link_arm_commands,build/ref-media-selected,build/ref-media-selected-desktop)
+	$(ARM_CC) $(SESSION_ROOT) build/ref-media-selected.s build/ref-root.o $$(tail -1 build/ref-media-selected.log) -o build/ref-media-selected-root
+	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/ref-media-selected.s build/ref-persistence.o $$(tail -1 build/ref-media-selected.log) -o build/ref-media-selected-rw
 mac-media-rw-check: mac-media-rw mac-media-desktop mac-persistence-writer
 	$(MAC_CC) $(MEDIA_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-rw
 	python3 -B tests/partition_mount.py --devices
+mac-media-selected-check: MEDIA_COMMANDS = build/fixture-selected.s
+mac-media-selected-check: mac-media-rw-check
+	python3 -B tests/partition_mount.py --prepare-device
+	@$(call link_mac_commands,build/fixture-selected,build/fixture-selected-desktop)
+	$(MAC_CC) $(MEDIA_SELECTED) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-selected-root
+	$(MAC_CC) $(MEDIA_SELECTED_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-selected-rw
+	python3 -B tests/partition_mount.py --selected-device
 arm-media-rw: arm-desktop-root arm-quickshell-root build/ref-persistence.o
 	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/ref-desktop-root.s build/ref-persistence.o $$(tail -1 build/ref-desktop-root.log) -o build/ref-mounted-rw
 arm-media-rw-check: arm-media-rw arm-media-ready arm-persistence-writer
@@ -715,19 +750,11 @@ SELECTED_FLAGS = $(BUNDLE_SH) -DLINXNU_NIRI_ROOT -DLINXNU_DESKTOP_COMMANDS macos
 arm-selected-desktop: arm-inspect arm-winit-root arm-quickshell-root arm-bus
 	python3 -B loader/installed.py --desktop --select "$(SELECTED_LIMIT)" --linux --runner "$(ARM_RUN)" --reader build/ref-inspect "$(INSTALLED_IMAGE)" $(SELECTED_COMMANDS) > build/ref-selected-desktop.log
 	@grep -E '^(Selected|Excluded|Resolved) ' build/ref-selected-desktop.log
-	@if grep -qx 'Selected graphics EGL' build/ref-selected-desktop.log; then \
-		$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) build/ref-selected-desktop.s build/ref-root.o $$(tail -1 build/ref-selected-desktop.log) -ldl -o build/ref-selected-desktop; \
-	else \
-		$(ARM_CC) $(SELECTED_FLAGS) build/ref-selected-desktop.s build/ref-root.o $$(tail -1 build/ref-selected-desktop.log) -o build/ref-selected-desktop; \
-	fi
+	@$(call link_arm_commands,build/ref-selected-desktop,build/ref-selected-desktop)
 mac-selected-desktop: mac-inspect mac-winit-root mac-quickshell-root mac-bus
 	python3 -B loader/installed.py --desktop --select "$(SELECTED_LIMIT)" "$(INSTALLED_IMAGE)" $(SELECTED_COMMANDS) > build/selected-desktop.log
 	@grep -E '^(Selected|Excluded|Resolved) ' build/selected-desktop.log
-	@if grep -qx 'Selected graphics EGL' build/selected-desktop.log; then \
-		$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) gpu/metal.m build/selected-desktop.s build/root.s -framework Foundation -framework IOSurface -framework Metal -o build/selected-desktop; \
-	else \
-		$(MAC_CC) $(SELECTED_FLAGS) build/selected-desktop.s build/root.s -o build/selected-desktop; \
-	fi
+	@$(call link_mac_commands,build/selected-desktop,build/selected-desktop)
 arm-selected-check: arm-selected-desktop
 	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/selected_desktop.py $(POND_TEST) $(WINIT_RUN)
 mac-selected-check: mac-selected-desktop

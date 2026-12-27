@@ -38,6 +38,15 @@ def available(command, verified=None):
     return supported(set(linked.splitlines()), verified)
 
 
+def menu_commands(names, *, writable=False):
+    if len(set(names)) != len(names) or any(name not in COMMANDS for name in names):
+        raise ValueError("Invalid application list")
+    entries = {name: COMMANDS[name] for name in names}
+    if writable and "mg" in entries:
+        entries["mg"] = b"umask 077; " + TERMINAL + b'/usr/bin/mg -n "$HOME/linxnu-note"'
+    return entries
+
+
 def fork_connection(source):
     client, service = socket.socketpair()
     try:
@@ -66,8 +75,7 @@ def requests(buffer, data, names):
 
 
 class Application:
-    def __init__(self, name, command, root, cwd, errors, bus, session):
-        self.name = name
+    def __init__(self, line, command, root, cwd, errors, bus, session):
         self.stack = contextlib.ExitStack()
         try:
             self.stream, remote = socket.socketpair()
@@ -75,7 +83,7 @@ class Application:
             with remote, fork_connection(root) as channel:
                 self.process = self.stack.enter_context(
                     start_shell(command, channel.fileno(), remote, cwd, errors, bus, session, False))
-            self.stream.sendall(COMMANDS[name] + b"\n")
+            self.stream.sendall(line + b"\n")
             self.stream.shutdown(socket.SHUT_WR)
         except BaseException:
             self.stack.close()
@@ -112,7 +120,7 @@ def close_windows(session, apps):
                 stack.callback(app.stack.close)
 
 
-def serve(control, names, command, root, cwd, errors, bus, session):
+def serve(control, entries, command, root, cwd, errors, bus, session):
     buffer = b""
     apps = []
     try:
@@ -124,25 +132,24 @@ def serve(control, names, command, root, cwd, errors, bus, session):
                 data = control.recv(512)
                 if not data:
                     return
-                buffer, pending = requests(buffer, data, names)
+                buffer, pending = requests(buffer, data, entries)
                 for name in pending:
                     if len(apps) < 8:
-                        apps.append(Application(name, command, root, cwd, errors, bus, session))
+                        apps.append(Application(entries[name], command, root, cwd, errors, bus, session))
     finally:
         close_windows(session, apps)
 
 
 @contextlib.contextmanager
-def menu(names, command, root, cwd, errors, bus, session):
+def menu(names, command, root, cwd, errors, bus, session, *, writable=False):
     if not names:
         yield None
         return
-    if len(set(names)) != len(names) or any(name not in COMMANDS for name in names):
-        raise ValueError("Invalid application list")
+    entries = menu_commands(names, writable=writable)
     parent, panel = socket.socketpair()
     with parent, panel, fork_connection(root.shell) as channel, concurrent.futures.ThreadPoolExecutor(1) as pool:
         parent.sendall(json.dumps(names, separators=(",", ":")).encode("ascii") + b"\n")
-        worker = pool.submit(serve, parent, names, command, channel, cwd, errors, bus, session)
+        worker = pool.submit(serve, parent, entries, command, channel, cwd, errors, bus, session)
         try:
             yield panel
         finally:

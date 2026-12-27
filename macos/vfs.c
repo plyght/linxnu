@@ -632,6 +632,7 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
     int fd = lookup(s, x);
     if (nr == 220) return replicate(s, passed);
     if (passed >= 0) return -22;
+    if (nr == 81) return p->size ? -22 : single(nr, 0);
 #ifdef LINXNU_SESSION_USER
     if (nr == SESSION_ACCOUNT) {
         if (!account.name || x != (slot)account.uid || p->size) return -13;
@@ -840,8 +841,12 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
             if (!rc && y == 5) *out = 32;
             return rc;
         }
-        long flags = y == 3 ? call(nr, fd, y, 0, 0, 0) : -22;
-        return flags < 0 ? flags : translate_flags(flags);
+        if ((y != 3 && y != 4) || p->size) return -22;
+        long flags = call(nr, fd, 3, 0, 0, 0);
+        if (flags < 0 || y == 3) return flags < 0 ? flags : translate_flags(flags);
+        const slot mutable = 02000 | 04000;
+        if (z & ~(mutable | (slot)translate_flags(flags))) return -22;
+        return call(nr, fd, 4, ((slot)flags & ~mutable) | (z & mutable), 0, 0);
     }
     case 29: {
         if (!s->watch[x] || y != 0x541b || p->size) return -25;
@@ -879,7 +884,7 @@ static long handle(struct peer *s, struct packet *p, slot *out, int passed) {
         if (!rc) *out = nr == 44 ? 120 : 128;
         return rc;
     }
-    case 82: case 83: return single(nr, fd);
+    case 82: case 83: case 267: return single(nr, fd);
     default: return -38;
     }
 }
