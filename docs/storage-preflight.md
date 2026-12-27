@@ -240,6 +240,14 @@ document in Pond and created a ninth file before launching
 app was open. After shutdown, the checksum check passed and both readers
 found all nine files in the original home subvolume.
 
+With 24 commands prepared, Bash created `~/shift-note.txt`. In Pond,
+**Apps** opened **Files (nnn)**, which opened that document in Mg. After
+Mg wrote a second line, the original shell and another Linux process
+both read the two lines from the same path. Closing the desktop with
+Bash still open unmounted the filesystem. A new read-only mount and
+`btrfs restore` both found the edited document and the Pond clock
+setting. The filesystem and data checksums passed.
+
 To build with `LINXNU_DESKTOP_PACKAGES=aurora-262` from an existing
 installation, prepare `build/root.s` on macOS, run `make mac-media-inspect`,
 then run `python3 -B loader/media.py --aurora-libs --authorize-read` from

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app_menu import MENU, click
 from applications import available
-from desktop_commands import WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
+from desktop_commands import KEYS, WIDTH, bash_prompt, captures, dismiss, locked, require, send_input, type_line
 from desktop_session import LAYER
 from foot import focused
 from launch import desktop_clients
@@ -39,6 +39,13 @@ def ready(frame):
             len(set(memoryview(sky).cast("I"))) > 32 and frame.count(bytes.fromhex("241810ff")) > 240000)
 
 
+def menu_ready(frame):
+    row = region(frame, 390, 88, 1, 1)
+    label = region(frame, 188, 78, 176, 22)
+    return (any(all(abs(value - shade) <= 2 for value in row[:3]) for shade in (29, 42)) and
+            len(set(memoryview(label).cast("I"))) >= 15)
+
+
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
     names = available(bash)
     require("weston-simple-shm" in names, "Missing the Wayland application")
@@ -61,8 +68,9 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
                      "Escape left the calendar open")
             print("PASS Pond calendar opened beside the sidebar and released the keyboard", flush=True)
             click(session, 85, 260)
-            wait_for(session, stream, [*BASE, MENU], lambda f: max(region(f, 188, 78, 176, 22)[::4]) > 185,
-                     "Pond app search failed to open beside the sidebar")
+            send_input(session.seat, ((1, KEYS["z"], 1), (1, KEYS["z"], 0)))
+            wait_for(session, stream, [*BASE, MENU], menu_ready, "Pond app search failed to open beside the sidebar")
+            send_input(session.seat, ((1, 14, 1), (1, 14, 0)))
             type_line(session.seat, "shm way")
             app = focused(session, qs, shell, "org.freedesktop.weston.simple-shm", 2)
             require(app["workspace_id"] == original["workspace_id"], "Sidebar launched on another workspace")
@@ -73,8 +81,8 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && exit 43; exit 44',
                       interval=0.05)
             status = shell.wait(timeout=40)
-            require(status == 43, f"Bash account or working directory check exited with status {status}")
-            print("PASS Pond search launched a Wayland client and restored the user's Bash window", flush=True)
+            require(status == 43, f"Bash received stray input, or the account or working directory changed ({status})")
+            print("PASS Pond kept search input out of Bash, launched a Wayland client and restored the shell", flush=True)
 
 
 def run(path, *args):

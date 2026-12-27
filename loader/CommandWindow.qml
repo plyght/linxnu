@@ -11,6 +11,7 @@ FloatingWindow {
     visible: true
 
     readonly property bool interactive: Quickshell.env("LINXNU_TERMINAL") === "1"
+    property bool inputBlocked: false
     property string line: ""
     property int column: 0
     property var commands: []
@@ -46,7 +47,7 @@ FloatingWindow {
     }
 
     function sendKey(event) {
-        if (!shell.connected || !interactive)
+        if (!shell.connected || !interactive || inputBlocked)
             return
         let key = event.text
         if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
@@ -191,7 +192,8 @@ FloatingWindow {
             }
             clip: true
             focus: !terminal.interactive
-            readOnly: !shell.connected
+            readOnly: !shell.connected || terminal.inputBlocked
+            Keys.enabled: !terminal.inputBlocked
             maximumLength: 4095
             font.family: "DejaVu Sans Mono"
             font.pixelSize: 14
@@ -214,7 +216,7 @@ FloatingWindow {
                 event.accepted = true
             }
             onAccepted: {
-                if (!shell.connected)
+                if (!shell.connected || terminal.inputBlocked)
                     return
                 if (text.length > 0) {
                     if (terminal.commands.length === 128)

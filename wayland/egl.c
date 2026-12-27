@@ -927,7 +927,9 @@ static EGLBoolean destroy(EGLDisplay dpy,EGLSurface surface) {
 #ifdef LINXNU_WESTON_CLIENT
         fprintf(stderr,"Weston EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
 #elif defined(LINXNU_CLIENT_EGL)
-        if (lx_client_transfer()) fprintf(stderr,LX_EGL_SOURCE " EGL submitted %llu BGRA bytes\n",w.submitted_bytes);
+        if (lx_client_transfer())
+            fprintf(stderr,LX_EGL_SOURCE " EGL submitted %llu BGRA bytes, %u frames at %dx%d\n",
+                    w.submitted_bytes,w.frames,w.width,w.height);
 #endif
         report_time("buffer transfer",transfer_time);
         report_time(pipeline ? "prior callback wait" : "current callback wait",callback_time);

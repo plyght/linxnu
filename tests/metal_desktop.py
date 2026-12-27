@@ -7,7 +7,7 @@ import time
 from desktop_commands import locked, type_line
 from egl_commands import LAYER, exercise, focused, require
 from launch import BUILD, MetalUnavailable, metal_buffers, running, workstation
-from launcher import check_log, check_timing, wait_window
+from launcher import check_log, check_timing, evidence_for, wait_window
 from session import root_image
 from volumes import digest
 
@@ -16,7 +16,8 @@ def records(log, pattern):
     return [tuple(map(int, fields)) for fields in re.findall(pattern, log)]
 
 
-def check(log, metal, *, qt_windows=2):
+def check(log, metal, *, wallpaper=False):
+    qt_windows = 3 if wallpaper else 2
     renderer = b"ANGLE Metal Renderer" if metal else b"softpipe"
     displays = re.findall(rb"Wayland GLES renderer (.+)", log)
     qt = re.findall(rb"qt.rhi.general: OpenGL VENDOR: .*? RENDERER: (.+?) VERSION: OpenGL ES 3\.", log)
@@ -26,31 +27,52 @@ def check(log, metal, *, qt_windows=2):
             b"GLES validation " not in log and b"Failed to copy" not in log, "Unclean joint desktop session")
     frames = records(log, rb"Wayland EGL shared buffers (\d+) submitted, (\d+) released, "
                           rb"(\d+) callbacks, (\d+) peak in flight, (\d+) cancelled on unmap")
+    windows = [(label, int(size), int(count), int(w), int(h)) for label, size, count, w, h in re.findall(
+        rb"(App|Qt) EGL submitted (\d+) BGRA bytes, (\d+) frames at (\d+)x(\d+)", log)]
+    if wallpaper:
+        print("Desktop EGL windows, bytes, frames, width, height", windows, flush=True)
+        print("EGL submitted, released, callbacks, peak, cancelled", frames, flush=True)
     require(len(frames) == qt_windows + 1 and all(
-        sent == released == done + cancelled and cancelled <= 1 and sent >= 2 and peak in (1, 2)
+        sent == released == done + cancelled and cancelled <= 1 and done >= 1 and 1 <= peak <= min(sent, 2)
         for sent, released, done, peak, cancelled in frames),
             "Unbalanced EGL buffers")
+    require(sorted(row[2] for row in windows) == sorted(row[0] for row in frames) and
+            sorted(row[0] for row in windows) == [b"App"] + [b"Qt"] * qt_windows,
+            "Missing Qt or app frame counts")
+    background = None
+    if wallpaper:
+        output = evidence_for(True).search(log)
+        require(output, "Missing fullscreen drawable")
+        dimensions = tuple(map(int, output.groups()[:2]))
+        matches = [row for row in windows if row[0] == b"Qt" and row[3:] == dimensions]
+        require(len(matches) == 1, "Missing fullscreen Pond wallpaper")
+        background = matches[0]
+    for row in windows:
+        _, size, count, w, h = row
+        require(size and w and h and (count >= 2 or (row == background and size == 4 * w * h)),
+                "Only a full Pond wallpaper may submit a single frame")
     total = sum(sent for sent, *_ in frames)
-    sizes = re.findall(rb"(?:App|Qt) EGL submitted (\d+) BGRA bytes", log)
-    size = sum(map(int, sizes))
-    require(len(sizes) == qt_windows + 1 and size, "Missing Qt or app frame sizes")
+    size = sum(row[1] for row in windows)
+    expected = {label: [row[2] for row in windows if row[0] == label] for label in (b"Qt", b"App")}
+    minimum = {label: sum(min(n, 2) for n in counts) for label, counts in expected.items()}
     if not metal:
         uploads = records(log, rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
                                rb"(\d+)/(\d+) pools verified, (\d+) bytes matched")
         require(len(uploads) == 1 and uploads[0][:2] == (0, total) and
-                uploads[0][2] == uploads[0][3] >= 2 * (qt_windows + 1) and
+                uploads[0][2] == uploads[0][3] >= sum(minimum.values()) and
                 uploads[0][4] == size, "Linux reference rejected a shared frame")
         print(f"PASS Linux imported {total} frames and {size} bytes from {qt_windows} Quickshell windows and the app")
         return
     exported = pools = 0
-    for label, windows in ((b"Qt", qt_windows), (b"App", 1)):
+    for label, counts in expected.items():
         sync = re.findall(label + rb" transfer sync (.+)", log)
-        require(sync == [b"Metal shared event"] * windows, "Missing Metal producer events")
+        require(sync == [b"Metal shared event"] * len(counts), "Missing Metal producer events")
         rows = records(log, label + rb" Metal shared memory (\d+) GPU transfers, (\d+) CPU copies, "
                                   rb"(\d+)/(\d+) pools verified")
         require(len(rows) == 1, "Missing exporter counters")
         sent, copies, readbacks, count = rows[0]
-        require(sent >= count >= 2 * windows and not copies and not readbacks, "Unexpected CPU transfer or readback")
+        require(sent == sum(counts) and sent >= count >= minimum[label] and not copies and not readbacks,
+                "Unexpected Metal transfer count, CPU copy or readback")
         require(records(log, rb"Metal " + label + rb" export (\d+) submitted, (\d+) deferred, (\d+) completed")
                 == [(sent, sent, sent)], "Unfinished Metal exports")
         exported += sent

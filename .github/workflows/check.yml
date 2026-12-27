@@ -392,7 +392,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py') }}
           restore-keys: arch-linux-arm-v1-
       - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu gnupg qemu-user liblzo2-2 e2fsprogs
       - name: Verify signed packages and run the original Arch desktop tools
@@ -426,7 +426,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py') }}
       - uses: actions/download-artifact@v7
         with:
           name: desktop-index
@@ -561,7 +561,7 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: build/arch-packages/*.pkg.tar.xz*
-          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit.py') }}
+          key: arch-linux-arm-v1-${{ hashFiles('loader/desktop_packages.json', 'loader/aurora_packages.json', 'loader/catalog.py', 'loader/assets.py', 'loader/clients.py', 'loader/qt.py', 'loader/pond.py', 'loader/winit_plan.py') }}
       - uses: actions/download-artifact@v7
         with:
           name: desktop-index

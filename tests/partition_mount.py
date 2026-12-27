@@ -530,13 +530,9 @@ def device(kind, *, selected=False):
                     if event in log:
                         print("Device stage", event.decode("ascii"), file=sys.stderr)
                 raise
-            log = os.pread(errors.fileno(), 1 << 20, 0)
-            require(log.count(b"files on read-write Linux root") == 2 and
-                    log.count(b"files on read-only Linux root") == 2, "Missing mount transition")
-            check_log(log, fullscreen, kind)
-            if selected:
-                check_timing(log)
-                check_transfers(log, True, qt_windows=3)
+            desktop_log = os.pread(errors.fileno(), 1 << 20, 0)
+            require(desktop_log.count(b"files on read-write Linux root") == 2 and
+                    desktop_log.count(b"files on read-only Linux root") == 2, "Missing mount transition")
         after = disk_digest(image)
         require(before != after and edges == boundary(image), "Wrong disk regions changed")
         image.chmod(0o400)
@@ -551,6 +547,11 @@ def device(kind, *, selected=False):
                 "Readback changed the device or the original fixture")
         print(f"PASS {kind} desktop changed an existing file and created a new file on the GPT child, "
               "detached, reattached and verified both. GPT and adjacent partition unchanged.", flush=True)
+        check_log(desktop_log, fullscreen, kind)
+        if selected:
+            print("PASS reattached Linux home contains the clock setting selected in Pond", flush=True)
+            check_timing(desktop_log)
+            check_transfers(desktop_log, True, wallpaper=True)
 
 
 if __name__ == "__main__":

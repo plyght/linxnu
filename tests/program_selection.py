@@ -78,15 +78,18 @@ def python_commands(source, commands):
 def shared_failures(source, cat):
     cases = (("libz.so.9", "missing approved dependency libz.so.9"),
              ("libx.so.0", "reader status -8"), ("libq.so.5", "ET_DYN"))
-    entries = {**source, "/usr/bin/cat": cat, "/usr/lib/libx.so.0": -8, "/usr/lib/libq.so.5": cat[:20] + bytes(64)}
+    entries = {**source, "/usr/bin/cat": cat, "/usr/bin/z-last": cat,
+               "/usr/lib/libx.so.0": -8, "/usr/lib/libq.so.5": cat[:20] + bytes(64)}
     for index, (library, _) in enumerate(cases):
         program = cat.replace(b"libc.so.6", library.encode("ascii"))
         entries.update({f"/usr/bin/a{index}{n:03}": program for n in range(850)})
     reader = Inventory(entries)
     files = Files(reader)
-    bundle, excluded = files.select(2, linux=True, desktop=True)
-    require([bundle.objects[row[4]].elf.name for row in bundle.programs] == ["bash", "cat"] and
+    bundle, excluded = files.select(3, linux=True, desktop=True)
+    require([bundle.objects[row[4]].elf.name for row in bundle.programs] == ["bash", "cat", "z-last"] and
             len(excluded) == 2550 and files.requests < MAX_REQUESTS, "Shared failures exhausted the reader")
+    require(reader.requests.index("/usr/bin/cat") < reader.requests.index("/usr/bin/a0000") <
+            reader.requests.index("/usr/bin/z-last"), "Lost desktop priority or compatible fallback")
     for index, (library, reason) in enumerate(cases):
         require(reader.requests.count("/usr/lib/" + library) == 1 and
                 all(reason in excluded[f"a{index}{n:03}"] for n in range(850)),
