@@ -26,7 +26,9 @@ For an installed X11 program, add `--x11-app NAME` to both `--setup` and `--pond
 
 The [Xedit test](tests/x11_editor.py) opens an existing document from a disposable Linux home. A second process reads the edited file while the editor is open. After a clean shutdown the test opens the filesystem read-only and checks the document, its backup, permissions and owner.
 
-Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available. Entries that point to wrappers or require arguments stay out of the list.
+Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available and starts Xwayland for detected X11 clients. Entries that point to wrappers or require arguments stay out of the list.
+
+With Xterm installed, use `--x11-app xterm` at both steps to open Bash in an X11 window. It uses a private terminal and the mounted Linux account. The Linux reference run used Xterm 414.
 
 For installed Wayland utilities, setup accepts `--require wmenu --require fuzzel --require grim`. From Bash, try `printf 'one\ntwo\n' | fuzzel --dmenu` or pipe the list into `wmenu`. The [Wayland test](tests/wayland_menu.py) runs both menus and uses Grim in a second shell to capture Niri while Fuzzel has keyboard focus. The capture includes Linux desktop pixels only.
 

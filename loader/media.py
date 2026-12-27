@@ -17,7 +17,7 @@ from desktop_packages import (BASE_CACHE, BASE_INPUTS, BASE_LIBS, PROGRAMS, base
 from elf import MAX_IMAGES, NAME, require
 from installed import LauncherError, MissingPythonPackage, ReaderError, reader
 from access import interactive, open_partition, unprivileged
-from applications import available, extra_commands, visible_entries
+from applications import X11_SUPPORT, available, extra_commands, visible_entries
 from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
 from storage import partition_id, snapshot
@@ -31,7 +31,6 @@ UNMOUNTED = "Linux unmounted. The partition was flushed, closed and released."
 RECOVERY = ("Clean shutdown could not be confirmed. Changes may already be on disk. "
             "Check the filesystem offline before reuse. See docs/storage-preflight.md.")
 TARGETS = ("bash", "niri", "quickshell", "foot")
-X11_SUPPORT = ("Xwayland", "xkbcomp")
 
 
 def select_child(uid):

@@ -79,6 +79,12 @@ def check_requests():
 
 
 def check_extra_apps():
+    graphical = (("xterm", False),)
+    line = menu_commands(("xterm",), extra=graphical, x11=("xterm",))["xterm"]
+    require(b"exec /usr/bin/xterm -ut " in line and line.endswith(b"-e /usr/bin/bash --noprofile --norc -i"),
+            "Xterm did not start a private Bash session")
+    require(menu_commands(("xterm",), extra=graphical)["xterm"] == b"exec /usr/bin/xterm",
+            "An ordinary launch was redirected into Xwayland")
     extra = (("weston-smoke", False), ("lua", True))
     files = {"/usr/bin/foot", "/usr/bin/lua", "/usr/bin/weston-smoke", "/usr/bin/cat"}
     verified = dict.fromkeys(("foot", "lua", "weston-smoke", "bashbug"), True)

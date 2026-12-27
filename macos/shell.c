@@ -885,15 +885,24 @@ int desktop_linux_main(int argc, char **argv) {
 int main(int argc, char **argv) {
 #endif
 #if defined(BUNDLE) && defined(LINXNU_DESKTOP_COMMANDS)
-    if (argc == 2 && !strcmp(argv[1], "--list-commands")) {
+    int libraries = argc == 2 && !strcmp(argv[1], "--list-command-libraries");
+    if (libraries || (argc == 2 && !strcmp(argv[1], "--list-commands"))) {
         if (!bundle_count || bundle_count > BUNDLE_LIMIT || glibc_count > BUNDLE_LIMIT) return 125;
         for (slot i = 0; i < bundle_count; ++i) {
 #ifndef LINXNU_CLIENT_EGL
             if (bundle_egl[i]) continue;
 #endif
-            slot app = bundle_programs[i].objects[0];
-            if (!bundle_programs[i].count || app >= glibc_count || puts(bundle_files[app].path) == EOF)
-                return 125;
+            const struct program *program = &bundle_programs[i];
+            slot app = program->objects[0];
+            if (!program->count || program->count > BUNDLE_LIMIT || app >= glibc_count ||
+                fputs(bundle_files[app].path, stdout) == EOF) return 125;
+            if (libraries) {
+                for (slot j = 1; j < program->count; ++j) {
+                    slot index = program->objects[j];
+                    if (index >= glibc_count || printf("\t%.64s", glibc_layout[index].name) < 0) return 125;
+                }
+            }
+            if (putchar('\n') == EOF) return 125;
         }
         return fflush(stdout) == EOF ? 125 : 0;
     }

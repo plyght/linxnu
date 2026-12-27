@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from applications import FOOT, available, installed_apps, linked_files, menu
+from applications import FOOT, available, discovered_menu, menu
 from pond_settings import preferences
 from private_bus import session_bus
 from pty_bridge import terminal_stream
@@ -221,7 +221,7 @@ def mounted_workstation(root, cwd, fullscreen, errors, *, verify_drawable=False,
                         timing=False, x11=()):
     keywords = None
     if discover and show_apps:
-        names, extra, keywords = installed_apps(root.shell, linked_files([BUILD / runner]), verified, extra=extra)
+        names, extra, keywords, x11 = discovered_menu(root.shell, [BUILD / runner], verified, extra=extra, x11=x11)
     else:
         names = available([BUILD / runner], verified, extra=extra) if show_apps else ()
     if show_apps and foot and "foot" not in names:

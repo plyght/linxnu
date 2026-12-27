@@ -12,16 +12,19 @@ import time
 
 from session import client_env, filesystem_request, start_shell
 
-FOOT_ENV = b"LANG=C LC_CTYPE=C.UTF-8 HISTFILE=/dev/null "
+TERMINAL_ENV = b"LANG=C LC_CTYPE=C.UTF-8 HISTFILE=/dev/null "
 FOOT_OPTIONS = (b" --config=/dev/null --override=workers=0 --override=tweak.max-shm-pool-size-mb=0 "
                 b"--term=xterm-256color '--font=DejaVu Sans Mono:size=9' --log-no-syslog ")
 INTERACTIVE = b"/usr/bin/bash --noprofile --norc -i"
-FOOT = FOOT_ENV + b"foot" + FOOT_OPTIONS + INTERACTIVE
-TERMINAL = FOOT_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
+FOOT = TERMINAL_ENV + b"foot" + FOOT_OPTIONS + INTERACTIVE
+TERMINAL = TERMINAL_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
+XTERM = (TERMINAL_ENV + b"SHELL=/usr/bin/bash exec /usr/bin/xterm -ut -xrm '*ptyHandshake: false' "
+         b"-tm 'quit ^- susp ^-' -tn xterm-256color -fn fixed -geometry 80x40+0+0 -e " + INTERACTIVE)
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
 MAX_DESKTOP = 16384
 MAX_LAUNCHERS = 512
 MAX_APPS = 32
+X11_SUPPORT = ("Xwayland", "xkbcomp")
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 COMMANDS = {
     "foot": TERMINAL + INTERACTIVE,
@@ -73,6 +76,14 @@ def supported(files, verified=None, *, extra=()):
     return names
 
 
+def x11_client(names):
+    names = iter(names)
+    if next(names, None) in X11_SUPPORT:
+        return False
+    libraries = set(names)
+    return "libwayland-client.so.0" not in libraries and not libraries.isdisjoint(("libX11.so.6", "libxcb.so.1"))
+
+
 def linked_files(command):
     linked = subprocess.check_output([*command, "--list-commands"], stdin=subprocess.DEVNULL,
                                      env=client_env(), text=True, timeout=20)
@@ -83,12 +94,16 @@ def available(command, verified=None, *, extra=()):
     return supported(linked_files(command), verified, extra=extra)
 
 
-def menu_commands(names, *, writable=False, extra=()):
+def menu_commands(names, *, writable=False, extra=(), x11=()):
     choices = COMMANDS | extra_commands(extra)
     if (len(names) > MAX_APPS or len(set(names)) != len(names) or any(name not in choices for name in names) or
             any(name not in names or terminal and "foot" not in names for name, terminal in extra)):
         raise ValueError("Invalid application list")
     entries = {name: choices[name] for name in names}
+    if len(set(x11)) != len(x11) or any((name, False) not in extra for name in x11):
+        raise ValueError("X11 applications require verified graphical commands")
+    if "xterm" in x11:
+        entries["xterm"] = XTERM
     if any(not can_open(name, entries) for name in names):
         raise ValueError("Missing terminal or editor")
     editors = {name: command for name, command in EDITORS.items() if name in entries}
@@ -281,20 +296,39 @@ def desktop_entries(channel, entries, *, extra=()):
     return read_desktop_files(channel, entries)
 
 
-def installed_apps(channel, files, verified, *, extra=()):
+def installed_apps(channel, files, verified, *, extra=(), x11_clients=()):
     if not verified or len(verified) > MAX_LAUNCHERS:
         raise ValueError("Installed apps require a verified desktop.")
     names = supported(files, verified, extra=extra)
+    helpers = all(verified.get(name) and "/usr/bin/" + name in files for name in X11_SUPPORT)
     candidates = sorted(name for name, ok in verified.items() if ok and name != "bash" and name not in COMMANDS and
+                        name not in X11_SUPPORT and
                         name not in names and APP_NAME.fullmatch(name) and "/usr/bin/" + name in files)
     if not candidates or len(names) == MAX_APPS:
         return names, extra, {}
     records = read_desktop_files(channel, candidates, discover=True)
     additions = tuple((name, terminal) for name, (terminal, _) in records.items()
-                      if not terminal or "foot" in names)[:MAX_APPS - len(names)]
+                      if ("foot" in names if terminal else helpers or name not in x11_clients))[:MAX_APPS - len(names)]
     extra = (*extra, *additions)
     terms = {name: desktop_terms(records[name][1]) for name, _ in additions}
     return supported(files, verified, extra=extra), extra, terms
+
+
+def discovered_menu(channel, command, verified, *, extra=(), x11=()):
+    linked = subprocess.check_output([*command, "--list-command-libraries"], stdin=subprocess.DEVNULL,
+                                     env=client_env(), text=True, timeout=20)
+    files, clients = set(), set()
+    for line in linked.splitlines():
+        path, *libraries = line.split("\t")
+        name = path.removeprefix("/usr/bin/")
+        if name == path or not APP_NAME.fullmatch(name) or path in files:
+            raise ValueError("Unexpected desktop command inventory")
+        files.add(path)
+        if x11_client((name, *libraries)):
+            clients.add(name)
+    names, selected, keywords = installed_apps(channel, files, verified, extra=extra, x11_clients=clients)
+    automatic = tuple(name for name, terminal in selected[len(extra):] if not terminal and name in clients)
+    return names, selected, keywords, (*x11, *automatic)
 
 
 def visible_entries(channel, entries, extra):
@@ -449,9 +483,7 @@ def serve(control, entries, command, root, cwd, errors, bus, session, x11=()):
 
 @contextlib.contextmanager
 def menu(names, command, root, cwd, errors, bus, session, *, writable=False, extra=(), keywords=None, x11=()):
-    entries = menu_commands(names, writable=writable, extra=extra)
-    if len(set(x11)) != len(x11) or any((name, False) not in extra for name in x11):
-        raise ValueError("X11 applications require verified graphical commands")
+    entries = menu_commands(names, writable=writable, extra=extra, x11=x11)
     if not entries:
         yield None
         return

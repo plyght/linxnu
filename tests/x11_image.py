@@ -20,6 +20,7 @@ GEOMETRY = ("usr/share/xkeyboard-config-2/geometry/pc", "pc",
             "76a8d3c15451770719f5ad6b817ac18cb1496ecde9b165763af2ba57cda55336")
 HOME = Path("home/linxnu")
 NOTE = HOME / "notes.txt"
+LAUNCHER = Path("usr/share/applications/xeyes.desktop")
 SIZE = 4 * BYTES
 
 
@@ -49,6 +50,8 @@ def linux_files(source):
         include_data(files, Path("usr/share/X11/xkb/geometry/pc"), (work / GEOMETRY[0]).read_bytes())
     files[HOME][0].mode = 0o700
     include_data(files, NOTE, b"Afternoon notes\n")
+    include_data(files, LAUNCHER,
+                 b"[Desktop Entry]\nType=Application\nName=Eyes\nExec=xeyes\nTerminal=false\n")
     return files
 
 
@@ -57,6 +60,8 @@ def create_recipe(recipe, files):
         image = Path(folder, "x11.img")
         make_image("ext4", files, image, image_size=SIZE)
         commands = []
+        for path in (*reversed(LAUNCHER.parents[:-1]), LAUNCHER):
+            commands.extend((f"set_inode_field /{path} uid 0", f"set_inode_field /{path} gid 0"))
         for path in (HOME, NOTE):
             commands.extend((f"set_inode_field /{path} uid 1100", f"set_inode_field /{path} gid 1101",
                              f"stat /{path}"))

@@ -539,6 +539,13 @@ read-only check. The menu accepts no command arguments. An executable
 that needs other services, plugins or system calls may still fail after
 launch. Use only programs you trust with the selected account and files.
 
+With `--installed-apps`, setup checks each graphical launcher's linked
+libraries. A dependency on libX11 or libxcb without libwayland-client
+selects the X11 path. The first such app needs room for two additional
+commands, Xwayland and xkbcomp, unless they were already selected. Pond
+checks both helpers again before offering the app. Programs that load a
+display library only at runtime may need explicit selection.
+
 For a Linux X11 program such as xeyes, pass `--x11-app xeyes` at both
 steps. Repeat the option for additional clients. Setup selects the
 installed Xwayland server, xkbcomp and the requested programs. Before
@@ -566,6 +573,12 @@ X11 applications choose their own font and widget sizes. With
 session. Apps can exchange text with each other without the Mac shortcuts.
 This path needs an Xwayland build with `-clipboard`. The tested Arch ARM64
 version is 26.1.0.
+
+For Xterm, `--x11-app xterm` starts interactive Bash without shell startup
+files or history on disk. Xterm opens its own terminal as the selected
+Linux user. It uses a fixed font and skips login accounting. The Linux
+test ran Xterm 414, checked the account and home from Bash, then exited
+the shell and closed the private display.
 
 For Xedit, use `--x11-app xedit` at both steps. Move the pointer inside
 the editor to give it keyboard focus. Type a path in the filename field

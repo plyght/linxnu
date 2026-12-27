@@ -3,13 +3,17 @@ from unittest.mock import patch
 
 from desktop_session import HEIGHT, LAYER, WIDTH, require, send_input
 from applications import (MAX_DESKTOP, desktop_candidates, desktop_entries, desktop_launch, desktop_names,
-                          desktop_terms, installed_apps)
+                          desktop_terms, installed_apps, x11_client)
 
 
 MENU = dict(LAYER, namespace="linxnu-apps-winit", layer="Overlay", keyboard_interactivity="Exclusive")
 
 
 def check_inventory():
+    require(x11_client(("xeyes", "libX11.so.6")) and x11_client(("xwininfo", "libxcb.so.1")) and
+            not x11_client(("xkbcomp", "libX11.so.6")) and not x11_client(("Xwayland", "libxcb.so.1")) and
+            not x11_client(("niri", "libxcb.so.1", "libwayland-client.so.0")),
+            "Wrong X11 helper or client classification")
     entry = b"[Desktop Entry]\nType=Application\nName=Menu\nExec="
     direct = entry + b"fuzzel %F\nTerminal=true"
     alias = entry + b"/usr/bin/fuzzel\nTryExec=fuzzel"

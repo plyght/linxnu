@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import copy
 import shlex
 import socket
 import struct
@@ -14,7 +15,7 @@ from elf import Elf, MAX_FILE, MAX_IMAGES, MAX_PLAN, NAME, PYTHON_EXTENSIONS, ma
 from fetch import checked
 from plan import annotations
 from session import launch, root_handles, root_image
-from applications import MAX_DESKTOP, MAX_LAUNCHERS, desktop_candidates
+from applications import MAX_DESKTOP, MAX_LAUNCHERS, X11_SUPPORT, desktop_candidates, x11_client
 
 MAX_REQUESTS = 4095
 
@@ -271,7 +272,7 @@ class Files:
         graphs = self.programs(names)
         bundle = Bundle(linux, adjacent=True, desktop=desktop, profile=profile)
 
-        def include(graph):
+        def include(target, graph):
             require(desktop or not needs_egl(graph), f"{graph[0].name} requires the Wayland EGL desktop build")
             vulkan_start = None
             if graph[0].name in VULKAN_CLIENTS:
@@ -279,14 +280,60 @@ class Files:
                 if graph[0].name not in LINKED_VULKAN:
                     vulkan_start = len(graph)
                     self.vulkan_libraries(graph)
-            size = sum(mapped_size(obj.elf) for obj in bundle.objects)
-            size += sum(mapped_size(elf) for elf in graph if elf.name not in bundle.ids)
+            size = sum(mapped_size(obj.elf) for obj in target.objects)
+            size += sum(mapped_size(elf) for elf in graph if elf.name not in target.ids)
             require(size <= MAX_PLAN, "combined ELF mapping limit reached")
-            bundle.add(graph, self, vulkan_start=vulkan_start)
+            target.add(graph, self, vulkan_start=vulkan_start)
 
         for graph in graphs:
-            include(graph)
+            include(bundle, graph)
         excluded = {}
+
+        def graphical_x11(graph):
+            return (launchers and launchers.get(graph[0].name) is False and
+                    x11_client(elf.name for elf in graph))
+
+        def optional(name=None):
+            nonlocal bundle
+            saved = self.images.copy(), self.paths.copy(), self.script_data.copy(), self.scripts.copy(), self.bytes
+            try:
+                graph = self.command(name, names, graphs[0], self.scripts) if name else None
+                target = bundle
+                helpers = []
+                if name is None or (graph and graphical_x11(graph)):
+                    helpers = [helper for helper in X11_SUPPORT if helper not in names]
+                    require(len(names) + len(helpers) + bool(name) <= limit, "command limit reached for X11")
+                    for helper in X11_SUPPORT:
+                        path = Path("usr/bin", helper)
+                        require(helper in available and path not in self.scripts and path not in self.unavailable,
+                                "missing installed X11 support " + helper)
+                    if helpers:
+                        target = copy.copy(bundle)
+                        target.objects = bundle.objects.copy()
+                        target.programs = bundle.programs.copy()
+                        dependencies = [self.command(helper, names, graphs[0], self.scripts) for helper in helpers]
+                        require(all(dependencies), "expected an X11 helper executable")
+                        for dependency in dependencies:
+                            include(target, dependency)
+                if graph:
+                    include(target, graph)
+                elif name:
+                    require(len(self.scripts) + len(self.measured_modules(target.modules)) +
+                            len(client_resources(target.programs, target.objects)) <= MAX_IMAGES,
+                            "too many extra source files")
+                bundle = target
+                names.extend(helpers)
+                if name:
+                    names.append(name)
+            except ReaderError:
+                raise
+            except ValueError as error:
+                self.images, self.paths, self.script_data, self.scripts, self.bytes = saved
+                if name:
+                    excluded[name] = str(error)
+
+        if any(graphical_x11(graph) for graph in graphs):
+            optional()
         priority = ("env", "niri", "foot", "wayland-info", *BUS_CLIENTS, "cat", "ls", "stat", "mkdir", "cp", "mv",
                     "sync", "sed", "grep", "mg", "nnn", "nano", "head", "tail", "rm", "rmdir", "df", "du", "uname",
                     "date", "ln", "chmod", "cksum", "whoami", "python3.14") if desktop else ("env",)
@@ -299,6 +346,8 @@ class Files:
         order = {name: i for i, name in enumerate(priority)}
         for name in sorted(set(available) - set(names),
                            key=lambda item: (item == PYDOC.name, order.get(item, len(order)), item)):
+            if name in names:
+                continue
             if name in VULKAN_CLIENTS:
                 excluded[name] = "Vulkan requires explicit desktop selection"
                 continue
@@ -308,21 +357,7 @@ class Files:
             if self.requests == MAX_REQUESTS:
                 excluded[name] = "Linux image reader request limit reached"
                 continue
-            saved = self.images.copy(), self.paths.copy(), self.script_data.copy(), self.scripts.copy(), self.bytes
-            try:
-                graph = self.command(name, names, graphs[0], self.scripts)
-                if graph:
-                    include(graph)
-                else:
-                    require(len(self.scripts) + len(self.measured_modules(bundle.modules)) +
-                            len(client_resources(bundle.programs, bundle.objects)) <= MAX_IMAGES,
-                            "too many extra source files")
-                names.append(name)
-            except ReaderError:
-                raise
-            except ValueError as error:
-                self.images, self.paths, self.script_data, self.scripts, self.bytes = saved
-                excluded[name] = str(error)
+            optional(name)
         return bundle, excluded
 
     def select_desktop(self, limit, required=(), *, linux=False, profile=None, discover=False):
@@ -468,7 +503,11 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true")
     actions.add_argument("--desktop", action="store_true")
+    parser.add_argument("--installed-apps", action="store_true",
+                        help="Prioritize installed desktop entries and select their display helpers")
     args = parser.parse_intermixed_args()
+    if args.installed_apps and (not args.desktop or args.select is None):
+        parser.error("--installed-apps requires --desktop and --select")
     command = [*shlex.split(args.runner), args.reader.resolve()]
     if args.aurora_libs:
         if args.programs or args.prepare or args.desktop or args.linux:
@@ -498,7 +537,7 @@ def main():
                 print(name)
             return
         if args.desktop and args.select is not None:
-            selection = files.select_desktop(args.select, args.programs, linux=args.linux)
+            selection = files.select_desktop(args.select, args.programs, linux=args.linux, discover=args.installed_apps)
         elif args.select is not None:
             bundle, excluded = files.select(args.select, args.programs, args.linux)
             count = len(bundle.programs)

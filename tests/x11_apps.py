@@ -10,7 +10,7 @@ from pathlib import Path
 
 from desktop_commands import WIDTH, captures, dismiss, locked, require, send_input
 from desktop_session import SIZE
-from applications import XApplication, available, fork_connection, menu_commands
+from applications import XApplication, discovered_menu, fork_connection, menu_commands
 from launch import output_scale
 from private_bus import session_bus
 from session import command_stream, desktop, root_image, session_owner, shared_root
@@ -108,8 +108,14 @@ def exercise(cwd, image, frames, errors, compositor, bash, daemon):
         verified = check_commands(root)
         require(all(verified.get(name) for name in ("Xwayland", "xkbcomp", "xeyes", "xsetroot", "xwininfo", "xsel")),
                 "Installed X11 commands did not match this build")
-        extra = (("xeyes", False), ("xsetroot", False))
-        entries = menu_commands(available(bash, verified, extra=extra), extra=extra)
+        reduced, _, _, displays = discovered_menu(root.shell, bash, verified | {"xkbcomp": False})
+        require("xeyes" not in reduced and not displays, "X11 menu ignored an unverified helper")
+        names, extra, terms, displays = discovered_menu(root.shell, bash, verified,
+                                                        extra=(("xsetroot", False),), x11=("xsetroot",))
+        require(displays == ("xsetroot", "xeyes") and terms.get("xeyes") == "eyes",
+                "X11 launcher or its installed display dependencies were missed")
+        entries = menu_commands(names, extra=extra, x11=displays)
+        print("PASS found xeyes in the installed desktop menu and selected Xwayland from its libraries")
         stream = captures(frames, niri, latest=True)
         dismiss(session, stream, next(stream))
         args = bash, root.shell, cwd, errors, bus, session
