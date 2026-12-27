@@ -809,9 +809,10 @@ static long display_request(struct object *o, int key, int bind_name, const char
         close_pair(pair);
         return -111;
     }
-    close(pair[1]);
     if (bind_name) {
-        if (!lx_pool_reply(pair[0], 'B', NULL)) {
+        int ready = lx_pool_reply(pair[0], 'B', NULL);
+        close(pair[1]);
+        if (!ready) {
             close(pair[0]);
             return -98;
         }
@@ -819,6 +820,7 @@ static long display_request(struct object *o, int key, int bind_name, const char
         o->display_listener = 1;
     } else {
         int pid = lx_pool_reply(pair[0], 'X', NULL) ? display_identity(pair[0]) : -1;
+        close(pair[1]);
         if (pid < 0) {
             close(pair[0]);
             return -111;
@@ -993,6 +995,9 @@ static long accept_local(const word *r, thread_range valid, int fd, struct objec
             peer->peer_pid = pid;
             peer->passcred = o->passcred;
             long result = r[1] ? address_output(valid, r[1], r[2], "", 1) : 0;
+            int32_t server = getpid();
+            if (!result && (!lx_pool_tag(stream, 'X', -1) || !lx_pool_send(stream, &server, sizeof server, -1)))
+                result = -103;
             if (result) release(accepted);
             return result ? result : accepted;
         }

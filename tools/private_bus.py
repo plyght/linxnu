@@ -111,13 +111,10 @@ class DisplayListener:
             return False
         self.credit -= 1
         try:
-            peer.sendall(struct.pack("<ci", b"X", self.pid))
-        except OSError:
-            pid = 0
-        try:
             self.channel.sendall(struct.pack("<i", pid))
         except OSError:
             self.channel.close()
+            return False
         return True
 
 
