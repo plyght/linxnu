@@ -18,6 +18,8 @@ Add `--timing` to `--pond` for a local frame report on close. It separates the i
 
 Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](docs/storage-preflight.md) from the mounted home. The wallpaper stays in memory while the session runs. Click the sidebar’s window count to switch windows across workspaces or show only the current workspace.
 
+When Linux apps send notifications, click the sidebar’s **Notifications** count to open Pond’s notification center. It shows up to eight active messages from the private Linux session bus. Escape returns to the desktop. Dismissed and expired messages leave the list. The center keeps no history on disk.
+
 To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.
 
 Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. Setup prioritizes installed apps after Bash and your explicit requirements. Pond checks the launchers in `/usr/share/applications` again before listing verified commands. It opens terminal entries in Foot when available. Entries that point to wrappers or require arguments stay out of the list.

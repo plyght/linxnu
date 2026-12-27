@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import tempfile
 import time
@@ -11,8 +12,10 @@ from desktop_commands import KEYS, WIDTH, captures, dismiss, locked, require, se
 from desktop_session import LAYER
 from foot import focused
 from launch import desktop_clients
+from notifications import TOAST
 from private_bus import session_bus
 from session import desktop, root_image, session_owner, shared_root
+from session_bus import call
 from volumes import digest
 
 BASE = [dict(LAYER, namespace="pond-wallpaper", layer="Background"), dict(LAYER, namespace="pond-sidebar")]
@@ -97,7 +100,45 @@ def prompt(frame):
     return max((x for x, count in columns.items() if count >= 8), default=None)
 
 
-def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
+def notification_center(bus, caller, cwd, errors, session, stream):
+    def notify(text, previous=0):
+        reply = call(bus, caller, cwd, errors, "Notifications", "Notify", "Desktop", f"uint32 {previous}",
+                     "", "Linxnu", text, "@as []", "@a{sv} {}", "0")
+        match = re.fullmatch(rb"\(uint32 ([1-9][0-9]*),\)", reply)
+        require(match and (not previous or int(match[1]) == previous), "Unexpected notification ID")
+        return int(match[1])
+
+    def text(frame, x, y, width, height):
+        pixels = region(frame, x, y, width, height)
+        return sum(min(b, g, r) >= 200 for b, g, r in zip(pixels[::4], pixels[1::4], pixels[2::4]))
+
+    def rows(frame):
+        return (text(frame, 190, 302, 164, 36) > 110 and text(frame, 190, 386, 112, 33) > 65
+                and text(frame, 190, 462, 124, 33) > 65)
+
+    def toast(frame):
+        return text(frame, 740, 78, 240, 40) > 60 and text(frame, 16, 380, 142, 32) > 80
+
+    center = [*BASE, dict(MENU, namespace="pond-notification-center-winit")]
+    handle = notify("First message")
+    require(handle != notify("Second message"), "Missing second notification")
+    wait_for(session, stream, [*BASE, TOAST], toast, "No active notification beside the sidebar")
+    click(session, 85, 395)
+    wait_for(session, stream, center, rows, "Missing notification list or second message")
+    notify("First message has been updated", handle)
+    wait_for(session, stream, center, lambda f: rows(f) and text(f, 310, 386, 123, 33) > 45,
+             "No in-place replacement in the notification center")
+    send_input(session.seat, ((1, 1, 1), (1, 1, 0)))
+    wait_for(session, stream, [*BASE, TOAST], toast, "Escape did not restore the active notification")
+    click(session, 85, 395)
+    wait_for(session, stream, center, rows, "Could not reopen the active notifications")
+    click(session, 410, 320)
+    wait_for(session, stream, BASE, lambda f: prompt(f) is not None and not rows(f),
+             "Clearing notifications did not return to Bash")
+    print("PASS Pond listed two active notifications, replaced one and cleared both", flush=True)
+
+
+def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, caller):
     names = available(bash)
     require("weston-simple-shm" in names, "Missing the Wayland application")
     with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
@@ -120,6 +161,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             wait_for(session, stream, BASE, lambda f: today not in region(f, 176, 86, 264, 226),
                      "Escape left the calendar open")
             print("PASS Pond calendar opened beside the sidebar and released the keyboard", flush=True)
+            notification_center(bus, caller, cwd, errors, session, stream)
             click(session, 85, 260)
             send_input(session.seat, ((1, KEYS["z"], 1), (1, KEYS["z"], 0)))
             wait_for(session, stream, [*BASE, MENU], menu_ready, "Pond app search failed to open beside the sidebar")
@@ -143,8 +185,8 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
 
 
 def run(path, *args):
-    require(len(args) >= 4, "Expected Niri, Quickshell, Linux root and dbus-daemon")
-    commands = [[*args[:-4], Path(binary).resolve()] for binary in args[-4:]]
+    require(len(args) >= 5, "Expected Niri, Quickshell, Linux root, dbus-daemon and gdbus")
+    commands = [[*args[:-5], Path(binary).resolve()] for binary in args[-5:]]
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile() as frames, tempfile.TemporaryFile() as errors:
         with root_image(path) as image:
             before = digest(path)

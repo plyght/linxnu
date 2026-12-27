@@ -42,6 +42,7 @@ FILES = {
     "shell/minimap/PlusButton.qml": (1231, "5969660d4e2ec536d0d5ad7074db171934fb2219079e0c4ef5699b89b70b462e"),
     "shell/minimap/WindowIcon.qml": (2885, "4182c421a00e9630577e4c5e2cdab5476b6ccbefaf82cd3f0efe89323003a945"),
     "shell/notifications/Card.qml": (4713, "161b5421056c35faff0cc96e20bf91cfbd491f662483f82912f26aec9ffe0a25"),
+    "shell/notifications/CenterWindow.qml": (7656, "1d6c3922fec31129b74c4624eb34a90422b436533b11a3f0d05fbb07fc06ff2e"),
     "shell/notifications/CloseButton.qml": (1364, "d414013c9df85648b52e8754242349bd823cb0ac0f89459f99d46485f1c139eb"),
     "shell/notifications/State.qml": (8908, "ad914c6a3307363bc764022c23a8deb5b2eec5b6f03c5b66f88e8bc2e4353f24"),
     "shell/notifications/Style.qml": (978, "9cc9d31362617a1041b9fe631cc21884fb22dc503cb10c60ae9a49e93b90f366"),
@@ -173,6 +174,44 @@ def notification_card(data):
     ) + data[data.index(b"    color: Notifications.Style.foreground"):]
 
 
+def notification_center(data):
+    data = data.replace(b"import Quickshell.Widgets\n", b"")
+    data = data[:data.index(b"  readonly property bool requested:")] + (
+        b'  required property var inbox\n  readonly property bool requested: bar.popup === "notifications"\n'
+    ) + data[data.index(b"  property real reveal:"):]
+    for start, end in ((b"  BackgroundEffect.", b"  anchors {"),
+                       (b"  mask: Region", b"  Behavior on reveal"),
+                       (b"  Shell.Shadow {", b"  Rectangle {\n    id: panelBackground"),
+                       (b"    color: Shell.PanelStyle.panelGradient", b"    opacity: root.reveal"),
+                       (b"    Shell.GradientFill", b"  }\n\n  Text {")):
+        data = data[:data.index(start)] + data[data.index(end, data.index(start)):]
+    for before, after in (
+        (b"Notifications.State.notificationCount", b"inbox.notificationCount"),
+        (b"Notifications.Style.panelMaxHeight)", b"Notifications.Style.panelMaxHeight,\n"
+                                                b"                 bar.height - 2 * Notifications.Style.desktopMargin)"),
+        (b"real panelLeft: Shell.Theme.sidebarOuterMargin + bar.cardWidth\n      + Notifications.Style.desktopMargin",
+         b"real panelLeft: Math.max(0, Math.min(width - Notifications.Style.interactiveWidth,\n"
+         b"      Shell.Theme.sidebarOuterMargin + bar.cardWidth + Notifications.Style.desktopMargin))"),
+        (b"  Rectangle {\n    id: panelBackground", b"  Shell.PanelBackground {\n    id: panelBackground"),
+        (b"  ClippingRectangle {", b"  Rectangle {\n    clip: true"),
+        (b"  WlrLayershell.exclusionMode:", b"  WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive\n"
+                                          b"  WlrLayershell.exclusionMode:"),
+        (b"Notifications.State.closePanel()", b'root.bar.popup = ""'),
+        (b"Notifications.State.clearAll()", b"root.inbox.clearAll()"),
+        (b"      model: Notifications.State.historyNotifications", b"      model: root.inbox.messages\n"
+                                                                b"      focus: true\n"
+                                                                b'      Keys.onEscapePressed: root.bar.popup = ""'),
+        (b"notification: modelData", b"notification: root.inbox.details(index, modelData)"),
+        (b"Notifications.State.activate(modelData)", b"modelData.dismiss()"),
+        (b"Notifications.State.remove(modelData)", b"modelData.dismiss()"),
+        (b"Notifications.State.remove(closeOverlay.hoveredCard?.notification)",
+         b"closeOverlay.hoveredCard?.modelData?.dismiss()"),
+    ):
+        require(data.count(before) == 1, "unexpected Pond notification center")
+        data = data.replace(before, after)
+    return data
+
+
 def notification_state(data):
     return data[:data.index(b"import Quickshell")] + b"\nQtObject {\n" + (
         data[data.index(b"  function title("):data.index(b"  function relativeTimeLabel(")]
@@ -294,6 +333,7 @@ def components(root):
                 "shell/Field.qml": search_field, "shell/settings/Dropdown.qml": application_options,
                 "shell/NiriMsg.qml": event_model, "shell/calendar/Window.qml": calendar_window,
                 "shell/notifications/Card.qml": notification_card,
+                "shell/notifications/CenterWindow.qml": notification_center,
                 "shell/notifications/CloseButton.qml": notification_close,
                 "shell/notifications/State.qml": notification_state,
                 "shell/IconButton.qml": navigation_button, "shell/PanelBackground.qml": panel_background}
@@ -316,7 +356,7 @@ def library_member(path):
 def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/PondDesktop.qml"] = regular(Path(__file__).with_name("PondDesktop.qml"),
-                                                         9175, "bc4b4c71ee2e5ca904be3db93c09b03f530c69a0afa48c872583a296103914aa")
+                                                         11173, "0294838438308c1a11a345aaf0b4381bd87ee8703304a8706ad86fb97777e757")
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
@@ -332,7 +372,7 @@ def resources(work, root, offline):
     files["etc/xdg/quickshell/WindowPicker.qml"] = regular(Path(__file__).with_name("WindowPicker.qml"),
                                                           8308, "3325a8d4dad07aa34558f73ace80d6f2099d6ffea409853e5fb888fd543a4730")
     files["etc/xdg/quickshell/Notifications.qml"] = regular(Path(__file__).with_name("Notifications.qml"),
-                                                           2609, "bf01e96840ae8d67c39b9f3c892ab91b38dbe31e4a3e2b0c6c30c3c0b6aea564")
+                                                           3102, "3613941f655fe69e7cbdfd97507130c4acfa90f1c1dc8b6f53bd9eb9b54f1c74")
     module = str(CORE_INDEX)
     source = str(library_member(CORE))
     qt = members(assets.package(work, PACKAGE, offline), [module, str(PLUGIN), source])

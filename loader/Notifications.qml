@@ -8,7 +8,10 @@ import "notifications" as Pond
 PanelWindow {
     id: root
     property bool hour12: false
-    visible: arrivals.count > 0
+    property bool centerOpen: false
+    readonly property int notificationCount: arrivals.count
+    readonly property var messages: server.trackedNotifications
+    visible: notificationCount > 0 && !centerOpen
     implicitWidth: Pond.Style.interactiveWidth
     implicitHeight: Math.max(76, cards.implicitHeight)
     color: "transparent"
@@ -23,6 +26,17 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "pond-notification-toast-" + (screen ? screen.name : "unknown")
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
+
+    function details(index, message) {
+        const card = arrivals.itemAt(index)
+        return card?.modelData === message ? card.notification : message
+    }
+
+    function clearAll() {
+        const active = Array.from(messages.values)
+        for (const message of active)
+            message.dismiss()
+    }
 
     NotificationServer {
         id: server

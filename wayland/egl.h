@@ -12,7 +12,7 @@
 #define LX_EGL_SOURCE "Qt"
 #define LX_EGL_TRANSFER "LINXNU_QT_TRANSFER"
 #endif
-enum { LX_CLIENT_WINDOWS = 4 };
+enum { LX_CLIENT_WINDOWS = 8 };
 int lx_client_transfer(void);
 #endif
 

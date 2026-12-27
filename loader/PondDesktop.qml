@@ -86,13 +86,22 @@ ShellRoot {
         active: !!Quickshell.env("LINXNU_SHELL")
         source: "CommandWindow.qml"
         onLoaded: item.inputBlocked = Qt.binding(() => sidebar.popup !== "" || map.dragSession.active ||
-                                                  switcher.pressing || !!launcher.item?.pressing)
+                                                  switcher.pressing || alertsPointer.pressed || !!launcher.item?.pressing)
     }
 
     Loader {
+        id: notifications
         active: !!Quickshell.env("DBUS_SESSION_BUS_ADDRESS")
         source: "Notifications.qml"
-        onLoaded: item.hour12 = Qt.binding(() => format.checked)
+        onLoaded: {
+            item.hour12 = Qt.binding(() => format.checked)
+            item.centerOpen = Qt.binding(() => sidebar.popup === "notifications")
+        }
+    }
+
+    Loader {
+        id: center
+        active: false
     }
 
     Loader {
@@ -106,6 +115,7 @@ ShellRoot {
         readonly property bool compact: screen && (screen.width < 660 || screen.height < 300)
         readonly property int cardWidth: compact ? Theme.sidebarCardCollapsedWidth : Theme.sidebarCardExpandedWidth
         readonly property bool launcherReady: launcher.item?.ready ?? false
+        readonly property real notificationCardCenterY: stack.y + alerts.y + alerts.height / 2
         color: "transparent"
         implicitWidth: Theme.sidebarOuterMargin + Theme.sidebarCardExpandedWidth
         anchors { left: true; top: true; bottom: true }
@@ -162,6 +172,7 @@ ShellRoot {
                     (actions.visible ? actions.height + stack.spacing : 0) -
                     (options.visible ? options.height + stack.spacing : 0) -
                     (windows.visible ? windows.height + stack.spacing : 0) -
+                    (alerts.visible ? alerts.height + stack.spacing : 0) -
                     (access.visible ? access.height + stack.spacing : 0))
                 onFocusRequested: id => NiriMsg.focusWorkspace(id)
                 onWindowRequested: id => {
@@ -221,6 +232,43 @@ ShellRoot {
                     anchors.fill: parent
                     bar: sidebar
                     sidebarMode: true
+                }
+            }
+
+            Card {
+                id: alerts
+                readonly property int count: notifications.item?.notificationCount ?? 0
+                width: sidebar.cardWidth
+                height: 40
+                visible: count > 0 && sidebar.height >= 420
+                Accessible.role: Accessible.Button
+                Accessible.name: "Notifications, " + count
+                Accessible.onPressAction: toggle()
+                onVisibleChanged: {
+                    if (!visible && sidebar.popup === "notifications")
+                        sidebar.popup = ""
+                }
+                function toggle() {
+                    if (!visible || map.dragSession.active)
+                        return
+                    if (!center.active) {
+                        center.setSource("notifications/CenterWindow.qml", { bar: sidebar, inbox: notifications.item })
+                        center.active = true
+                    }
+                    sidebar.popup = sidebar.popup === "notifications" ? "" : "notifications"
+                }
+                Text {
+                    anchors.centerIn: parent
+                    color: Theme.sidebarForeground
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 13
+                    text: (sidebar.compact ? "" : "Notifications  ") + alerts.count
+                }
+                MouseArea {
+                    id: alertsPointer
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: alerts.toggle()
                 }
             }
 

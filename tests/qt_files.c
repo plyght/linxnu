@@ -88,6 +88,7 @@ static int assets(void) {
         entries("/etc/xdg/quickshell/settings", "Dropdown.qml") ||
         entries("/etc/xdg/quickshell/settings", "Switcher.qml") ||
         entries(notifications, "Card.qml") || entries(notifications, "CloseButton.qml") ||
+        entries(notifications, "CenterWindow.qml") ||
         entries(notifications, "State.qml") || entries(notifications, "Style.qml") ||
         entries("/usr/lib/qt6/qml/QtCore", "qmldir") ||
         !ignored(56, -100, name("/usr/lib/qt6/qml/QtCore/libqtqmlcoreplugin.so"), 0) ||
