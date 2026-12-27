@@ -8,6 +8,7 @@ import stat
 import struct
 
 from applications import fork_connection
+from pond_wallpaper import wallpaper
 from session import filesystem_request
 
 AT_FDCWD = -100
@@ -29,6 +30,7 @@ class Preferences:
         self.home_mode = None
         self.writable = False
         self.theme = "daylight"
+        self.wallpaper = None
         self.clock = "12"
         self.original = None
         self.readable = False
@@ -42,6 +44,7 @@ class Preferences:
             self.writable = writable and self.home_mode == "rw"
             with self.folder(False) as folder:
                 if folder is not None:
+                    self.wallpaper = wallpaper(channel, uid, folder)
                     with contextlib.suppress(Unavailable, ValueError, RecursionError):
                         data = self.read(folder, b"theme.json\0")
                         if data is not None:
@@ -163,9 +166,13 @@ class Preferences:
 
     def send(self, peer, error=False):
         state = dict(theme=self.theme, timeFormat=self.clock, writable=self.writable, homeMode=self.home_mode, error=error)
+        if self.wallpaper:
+            state["wallpaper"] = self.wallpaper
+            self.wallpaper = None
         peer.sendall(json.dumps(state, separators=(",", ":")).encode("ascii") + b"\n")
 
     def serve(self, peer):
+        self.send(peer)
         pending = b""
         while data := peer.recv(64):
             pending += data
@@ -196,7 +203,6 @@ def preferences(root, *, sidebar, writable):
         service = Preferences(channel, uid, writable)
         parent, panel = socket.socketpair()
         with parent, panel, concurrent.futures.ThreadPoolExecutor(1) as pool:
-            service.send(parent)
             worker = pool.submit(service.serve, parent)
             try:
                 yield panel

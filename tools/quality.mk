@@ -27,6 +27,7 @@ check-desktop-imports:
 	PYTHONPATH=tests python3 -B -c 'import app_menu; app_menu.check_metadata()'
 	PYTHONPATH=tests python3 -B -c 'import pond_sidebar'
 	python3 -ISB -Werror tests/selection_text.py
+	python3 -ISB -Werror tests/wallpaper_png.py
 	LINXNU_MEDIA_FD=3 LINXNU_MEDIA_SELECTION=4 python3 -B tests/partition_reader.py --offline
 	LINXNU_MEDIA_ACCESS=read-write python3 -B tests/partition_mount.py --offline
 ifeq ($(shell uname -s),Darwin)

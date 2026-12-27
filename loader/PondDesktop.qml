@@ -14,6 +14,7 @@ ShellRoot {
         property bool ready: false
         property bool canWrite: false
         property string homeMode: ""
+        property string picture: ""
         property bool pending: false
         property bool writeFailed: false
         property bool confirmed: false
@@ -29,6 +30,7 @@ ShellRoot {
                 ready = false
                 canWrite = false
                 homeMode = ""
+                picture = ""
             }
         }
         parser: SplitParser {
@@ -53,6 +55,9 @@ ShellRoot {
                 return
             }
             Theme.name = next.theme
+            if (!ready && typeof next.wallpaper === "string" && next.wallpaper.length <= 11184834 &&
+                    next.wallpaper.startsWith("data:image/png;base64,"))
+                picture = next.wallpaper
             confirmed = next.timeFormat === "12"
             writeFailed = next.error === true || (pending && format.checked !== confirmed)
             format.checked = confirmed
@@ -73,6 +78,8 @@ ShellRoot {
 
     Wallpaper.Window {
         screen: sidebar.screen
+        custom: preferences.picture.length > 0
+        imageSource: preferences.picture
     }
 
     Loader {

@@ -518,7 +518,7 @@ jobs:
         run: make -o mac-winit -o mac-winit-root -o mac-desktop-root mac-quickshell-egl-root POND_SOURCE=build/pond
       - name: Replace a Pond notification over the open calendar and return to Bash
         if: runner.os == 'macOS' && !cancelled()
-        run: make -o mac-bus -o mac-quickshell-egl-root mac-quickshell-egl-overlays
+        run: make -o mac-bus -o mac-quickshell-egl-root -o mac-persistence-writer mac-quickshell-egl-overlays
       - name: Check simultaneous Qt and installed app transfers in Metal
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-quickshell-egl-root -o mac-egl-commands mac-metal-buffers POND_SOURCE=build/pond

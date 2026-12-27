@@ -542,6 +542,16 @@ unrecognized clock files and changes since its last read. It waits for
 Linux to sync and reread the value. On a read-only mount the switch
 affects only the running panel. The greeter settings stay unchanged.
 
+At startup, the sidebar also reads `$HOME/.config/pond-interface/wallpaper.json`.
+For `"mode": "custom"`, `path` must be an absolute path under the same
+Linux home. The panel reads that file through the signed-in account
+and sends the picture to Quickshell in memory. It accepts a single,
+non-interlaced PNG up to 8 MiB, 8192 pixels per side, 25,165,824 pixels
+total and 96 MiB of decompressed scanlines. It drops ancillary metadata
+including color profiles. URLs, links, files on other mounts, paths
+writable by other users and invalid pictures leave the built-in
+background in place. The panel never writes the wallpaper or its settings.
+
 On the disposable Aurora filesystem, the calendar used the installed
 Wisteria theme. A separate client read the new 24-hour setting while
 the desktop was open. A fresh read-only mount found the same value,

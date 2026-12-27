@@ -118,6 +118,7 @@ def wallpaper(data):
 
 def daylight(data):
     data = data.replace(b"import Pond.Daylight", b'import Quickshell\nimport "../daylight" as Daylight')
+    data = data.replace(b"    visible: !root.custom\n", b"    visible: !root.custom || photo.status !== Image.Ready\n")
     return data.replace(b"  Sky {", b"""  Daylight.Sky {
     layer.enabled: Quickshell.env("LINXNU_SOFTWARE_GL") === "1"
     layer.textureSize: Qt.size(Math.min(width, 128), Math.min(height, 256))
@@ -315,7 +316,7 @@ def library_member(path):
 def resources(work, root, offline):
     files = components(root)
     files["etc/xdg/quickshell/PondDesktop.qml"] = regular(Path(__file__).with_name("PondDesktop.qml"),
-                                                         8203, "ff316d630d86d6b36d18eb91bd2ffee403275bb9c8c9168ebf731607e0837043")
+                                                         8571, "e72f101166c4a38eb851e425bb7fa9120bf87ae0256b21af4b7794f66e9d02e0")
     files["etc/xdg/quickshell/ClockSwitch.qml"] = regular(Path(__file__).with_name("ClockSwitch.qml"),
                                                          502, "f8e7b084f54d273f657a3fb76c50b15cd3f4b759ac72bfbd92faf364b42f066c")
     files["etc/xdg/quickshell/AppMenu.qml"] = regular(Path(__file__).with_name("AppMenu.qml"),
