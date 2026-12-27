@@ -14,6 +14,7 @@ FloatingWindow {
     property bool inputBlocked: false
     property string line: ""
     property int column: 0
+    property var screenState: null
     property var commands: []
     property int position: 0
     property string draft: ""
@@ -46,7 +47,7 @@ FloatingWindow {
         if (!value || value.length > 4095 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value))
             return true
         if (interactive) {
-            shell.write(value)
+            shell.write(JSON.stringify(value) + "\n")
             shell.flush()
         } else if (input.length - input.selectedText.length + value.length <= input.maximumLength) {
             input.remove(input.selectionStart, input.selectionEnd)
@@ -86,6 +87,7 @@ FloatingWindow {
             append(row, false)
         line = update[1]
         column = update[2]
+        screenState = update.length > 3 ? update[3] : null
         Qt.callLater(output.positionViewAtEnd)
     }
 
@@ -95,9 +97,10 @@ FloatingWindow {
         let key = event.text
         if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
             key = String.fromCharCode(event.key - Qt.Key_A + 1)
-            if (event.key === Qt.Key_L)
+            if (!screenState && event.key === Qt.Key_L)
                 history.clear()
         } else {
+            const prefix = screenState && screenState.application ? "\x1bO" : "\x1b["
             switch (event.key) {
                 case Qt.Key_Enter:
                 case Qt.Key_Return: key = "\r"; break
@@ -105,17 +108,21 @@ FloatingWindow {
                 case Qt.Key_Delete: key = "\x1b[3~"; break
                 case Qt.Key_Escape: key = "\x1b"; break
                 case Qt.Key_Tab: key = "\t"; break
-                case Qt.Key_Home: key = "\x01"; break
-                case Qt.Key_End: key = "\x05"; break
-                case Qt.Key_Left: key = "\x02"; break
-                case Qt.Key_Right: key = "\x06"; break
-                case Qt.Key_Up: key = "\x10"; break
-                case Qt.Key_Down: key = "\x0e"; break
+                case Qt.Key_Home: key = screenState ? prefix + "H" : "\x01"; break
+                case Qt.Key_End: key = screenState ? prefix + "F" : "\x05"; break
+                case Qt.Key_Left: key = screenState ? prefix + "D" : "\x02"; break
+                case Qt.Key_Right: key = screenState ? prefix + "C" : "\x06"; break
+                case Qt.Key_Up: key = screenState ? prefix + "A" : "\x10"; break
+                case Qt.Key_Down: key = screenState ? prefix + "B" : "\x0e"; break
+                case Qt.Key_Insert: key = "\x1b[2~"; break
+                case Qt.Key_PageUp: key = "\x1b[5~"; break
+                case Qt.Key_PageDown: key = "\x1b[6~"; break
+                case Qt.Key_Backtab: key = "\x1b[Z"; break
             }
         }
         if (!key)
             return
-        shell.write(key)
+        shell.write(JSON.stringify(key) + "\n")
         shell.flush()
         event.accepted = true
     }
@@ -144,7 +151,7 @@ FloatingWindow {
             font.family: "DejaVu Sans"
             font.pixelSize: 13
             color: "#d5e2f4"
-            text: "Bash"
+            text: terminal.screenState ? "Terminal" : "Bash"
         }
         Text {
             anchors.right: parent.right
@@ -183,9 +190,73 @@ FloatingWindow {
         }
     }
 
+    Item {
+        id: grid
+        visible: terminal.screenState !== null
+        focus: visible
+        clip: true
+        Keys.onPressed: event => terminal.sendKey(event)
+        anchors {
+            top: bar.bottom
+            bottom: parent.bottom
+            left: parent.left
+            right: parent.right
+            margins: 6
+        }
+        readonly property int rows: terminal.screenState ? terminal.screenState.lines.length : 24
+        readonly property int columns: terminal.screenState ? terminal.screenState.width : 80
+        readonly property int cellHeight: Math.max(1, Math.min(24, Math.floor(height / rows)))
+        readonly property int pixelSize: Math.max(1, Math.floor(Math.min(width / (columns * 0.604), cellHeight / 1.22)))
+        readonly property string dimensions: terminal.interactive && shell.connected && width > 0 && height > 0
+            ? JSON.stringify([Math.max(12, Math.min(72, Math.floor(height / 18))),
+                              Math.max(40, Math.min(192, Math.floor(width / 8.5)))]) : ""
+        onDimensionsChanged: resizeTimer.restart()
+        Timer {
+            id: resizeTimer
+            interval: 80
+            onTriggered: {
+                if (grid.dimensions) {
+                    shell.write(grid.dimensions + "\n")
+                    shell.flush()
+                }
+            }
+        }
+        Repeater {
+            model: grid.visible ? grid.rows : 0
+            delegate: TextEdit {
+                id: gridRow
+                required property int index
+                readonly property bool current: terminal.screenState !== null && index === terminal.screenState.row
+                width: grid.width
+                height: grid.cellHeight
+                y: index * height
+                font.family: "DejaVu Sans Mono"
+                font.pixelSize: grid.pixelSize
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                activeFocusOnPress: false
+                selectByMouse: true
+                persistentSelection: true
+                onSelectedTextChanged: terminal.selection(this)
+                Keys.onPressed: event => terminal.sendKey(event)
+                color: "#f1f5ff"
+                text: terminal.screenState && index < grid.rows ? terminal.screenState.lines[index] : ""
+                cursorVisible: false
+                Rectangle {
+                    visible: gridRow.current && terminal.screenState && terminal.screenState.visible && shell.connected
+                    x: visible ? gridRow.positionToRectangle(Math.min(gridRow.length, terminal.screenState.column)).x : 0
+                    color: "#50dcb6"
+                    width: 2
+                    height: grid.cellHeight
+                }
+            }
+        }
+    }
+
     ListView {
         id: output
-        focus: terminal.interactive
+        visible: !grid.visible
+        focus: terminal.interactive && visible
         Keys.onPressed: event => terminal.sendKey(event)
         footer: terminal.interactive ? currentLine : null
         anchors {

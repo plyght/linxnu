@@ -40,10 +40,10 @@ def type_line(seat, line, *, interval=0):
     send_input(seat, events)
 
 
-def output_rows(frame):
+def output_rows(frame, *, top=96, bottom=680):
     lines = []
     previous = -10
-    for y in range(96, 680):
+    for y in range(top, bottom):
         start = (y * WIDTH + 26) * 4
         row = frame[start:start + 440 * 4]
         if max(row[::4]) < 230:

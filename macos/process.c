@@ -1091,7 +1091,7 @@ int session_begin(int fd, enum session_io io, range_fn check, int services) {
     return pack(terminal ? "/bin/bash" : "/bin/sh", 0) ||
            (terminal && (pack("--noprofile", 0) || pack("--norc", 0))) ||
            pack(terminal || io == SESSION_CONSOLE ? "-i" : "-s", 0) ||
-           (terminal && (pack("TERM=dumb", 1) || pack("HISTFILE=", 1))) ||
+           (terminal && (pack("TERM=xterm-256color", 1) || pack("LC_CTYPE=C.UTF-8", 1) || pack("HISTFILE=", 1))) ||
            ((services & SESSION_BUS) && pack("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/linxnu-bus", 1)) ||
            ((services & SESSION_NIRI) && pack("NIRI_SOCKET=/tmp/linxnu-niri", 1)) ||
            ((services & SESSION_WAYLAND) && pack("WAYLAND_DISPLAY=/tmp/linxnu-wayland", 1)) ||

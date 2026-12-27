@@ -23,10 +23,12 @@ class Transcript(Screen):
         super().__init__()
         self.text = ()
         self.prompt = ""
+        self.page = None
 
     def update(self, data):
         encoded = super().update(data)
-        rows, line, _ = json.loads(encoded)
+        rows, line, _, *extra = json.loads(encoded)
+        self.page = extra[0] if extra else None
         self.text = (*self.text, *rows)[-16:]
         self.prompt = line
         return encoded
@@ -58,19 +60,20 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
         dismiss(session, stream, next(stream))
         transcript = Transcript()
         with command_terminal(bash, root, cwd, errors) as (terminal, shell), terminal_socket(
-                terminal, screen=transcript) as client, session.connection() as ipc:
+                terminal, screen=transcript, panel=True) as client, session.connection() as ipc:
             fd = terminal.fileno()
             channels = {"niri": ipc, "terminal": client}
             with session.application(panel, shell=True, channels=channels) as qs:
                 client.close()
                 ipc.close()
 
-                def wait(description, ready):
+                def wait(description, ready, *, editor=False):
                     deadline = time.monotonic() + 50
                     for frame in stream:
-                        rows = output_rows(frame)
+                        rows = output_rows(frame, top=90, bottom=744) if editor else output_rows(frame)
                         require(time.monotonic() < deadline and shell.poll() is None and qs.poll() is None,
-                                f"Missing {description}, saw {len(rows)} rows, PTY {transcript.text!r}")
+                                f"Missing {description}, saw {len(rows)} rows, PTY {transcript.text!r}, "
+                                f"screen {transcript.page!r}")
                         if ready(rows):
                             print(f"PASS {description}", flush=True)
                             return rows
@@ -118,7 +121,29 @@ def exercise(cwd, frames, errors, path, image, compositor, panel, bash):
                 wait("status 130 and next command", lambda rows: len(rows) >= 15 and
                      transcript.text[-3:] == ("130", "130", "42") and same_line(rows[-4], rows[-3]) and
                      not same_line(rows[-3], value) and same_line(rows[-2], value))
-                type_line(session.seat, "exit 0")
+
+                def editor_line(text):
+                    return transcript.page and any(text in row for row in transcript.page["lines"])
+
+                type_line(session.seat, "mg -n /tmp/grid")
+                wait("Mg in the Bash panel", lambda rows: len(rows) == 2 and editor_line("Mg: grid") and
+                     os.get_terminal_size(fd) == (transcript.page["width"], len(transcript.page["lines"])) and
+                     transcript.page["width"] != 80, editor=True)
+                type_line(session.seat, "first")
+                type_line(session.seat, "second")
+                press(session.seat, 103, KEYS["2"])
+                wait("editor cursor input", lambda rows: len(rows) == 3 and editor_line("2second") and
+                     editor_line("first") and transcript.page["row"] == 1 and transcript.page["column"] == 1,
+                     editor=True)
+                send_input(session.seat, [(1, 29, 1), *((1, KEYS[c], value) for c in "xs" for value in (1, 0)),
+                                          (1, 29, 0)])
+                wait("write to the Linux file", lambda rows: len(rows) == 4 and editor_line("Wrote /tmp/grid"),
+                     editor=True)
+                send_input(session.seat, [(1, 29, 1), *((1, KEYS[c], value) for c in "xc" for value in (1, 0)),
+                                          (1, 29, 0)])
+                wait("terminal restored", lambda rows: transcript.page is None and transcript.prompt == "linxnu> "
+                     and os.tcgetpgrp(fd) == shell.pid and len(rows) >= 10)
+                type_line(session.seat, 'test "$(cat /tmp/grid)" = $\'first\\n2second\' && exit 0; exit 1')
                 require(shell.wait(timeout=30) == 0, "Interactive shell failed to exit")
                 require(niri.poll() is None and qs.poll() is None, "Shell exit stopped the desktop")
         require(session.request("Windows") == {"Windows": []}, "Bash window survived Quickshell")

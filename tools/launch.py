@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import functools
 import os
 import select
 import socket
@@ -158,7 +159,7 @@ def desktop_clients(session, root, bus, cwd, errors, bash, panel, *, terminal=Fa
                     writable=False):
     if terminal and foot:
         raise ValueError("Choose one terminal")
-    connection = terminal_stream if terminal else command_stream
+    connection = functools.partial(terminal_stream, panel=True) if terminal else command_stream
     with preferences(root, sidebar="--pond-sidebar" in panel, writable=writable) as settings, \
             menu(applications, bash, root, cwd, errors, bus, session, writable=writable) as apps, \
             connection(bash, root, cwd, errors, bus=bus, compositor=session) as (client, shell), \

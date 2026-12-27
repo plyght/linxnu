@@ -19,8 +19,8 @@ CTYPE = "usr/lib/locale/C.utf8/LC_CTYPE"
 CTYPE_DIGEST = "40680545df4f92443c15e7c6f51a7fdc9154ebedd9eff1ed5c48437039add365"
 CONFIG = "etc/xdg/quickshell/shell.qml"
 ARCHIVE = Path("build/qt-assets.bin")
-DIGEST = "b7e88a0f403a02e0e61411b08e8806e366082aa5d04ab0f69af0fc9bdb4c3815"
-POND_DIGEST = "32016931e713d749d872d8c8bb523017f6789c358b77baa383a9c0e46550e122"
+DIGEST = "6330f9595f5e7411eea953b5158452712a7aaa3f363fcd28f46c507f7de46ecc"
+POND_DIGEST = "864966149f567f2ed5a888f7942b1f47a5a6084e6c68e2a0aefc0293a0538e26"
 PLUGINS = {
     "libqwayland.so": ("platform", 67936, "517b0c096209b17b0b8bb94562954e774c9bad77c130629087a767c156c8cab1"),
     "libxdg-shell.so": ("shell", 199768, "1e28c7339d85c420cdbc98b775c0c6fd0e4076679a1b3e0aa1a32764e5c9afa2"),
@@ -46,7 +46,7 @@ def resources(work, offline, source=None):
         files[name] = checked(plugins[name], digest, name)
     for name, size, digest in (
         ("shell.qml", 5452, "df240404a6a93dc794e7c4defaf3a67b73819ffdc348325166d6574f661b2a07"),
-        ("CommandWindow.qml", 9257, "82833c92307f760c672986ee7f9955bdd0ab4d38ae2ed762ee65600c8ba487fd"),
+        ("CommandWindow.qml", 12771, "0846f6d69ec2b158e0f266a91c235aed64ab9677747e7c1ca84273163f2311ee"),
     ):
         files["etc/xdg/quickshell/" + name] = regular(Path(__file__).with_name(name), size, digest)
     return files

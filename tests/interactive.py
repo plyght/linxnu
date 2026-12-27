@@ -29,13 +29,15 @@ def exchange(terminal, keys, expected=PROMPT):
         require(terminal.write(keys) == len(keys), "Short private terminal write")
     end = time.monotonic() + 20
     data = bytearray()
-    while expected not in data:
+    while True:
+        text = data.replace(b"\x1b[?2004h", b"").replace(b"\x1b[?2004l\r", b"")
+        if expected in text:
+            return bytes(text)
         ready = select.select([terminal], [], [], max(0, end - time.monotonic()))[0]
         require(ready and len(data) < 65536, f"Missing {expected!r} after {data[-256:]!r}")
         part = terminal.read(4096)
         require(part, "Interactive Bash closed early")
         data.extend(part)
-    return bytes(data)
 
 
 def exit_shell(terminal, shell):
@@ -139,7 +141,8 @@ def exercise(command, cwd, errors, image):
         require(os.tcgetpgrp(fd) == shell.pid, "Bash did not own the foreground")
         mode = termios.tcgetattr(fd)
         require(not mode[3] & (termios.ICANON | termios.ECHO), "Readline did not take over input")
-        output = exchange(terminal, b"[[ -t 0 && -t 1 && -t 2 ]] && echo version=$BASH_VERSION flags=$-\r")
+        output = exchange(terminal, b"[[ -t 0 && -t 1 && -t 2 && $TERM = xterm-256color ]] && "
+                                    b"echo version=$BASH_VERSION flags=$-\r")
         require(re.search(rb"\nversion=5\.\S+ flags=\w*i\w*m\w*\r?\n", output), "No interactive Bash")
         output = exchange(terminal, b"echo edted\x02\x02\x02i\x05\r")
         require(b"\nedited\r\n" in output, "Bash line editing failed")

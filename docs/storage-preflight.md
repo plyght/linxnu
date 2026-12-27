@@ -175,10 +175,19 @@ creates a Linux disk image. On the expanded Pond sidebar, **Home · Read-only**
 or **Home · Read/write** shows the Linux mount flags for the account's
 home directory. Add `--terminal` to the launch for interactive Bash in
 the panel. It uses a private terminal, Readline and session history.
-It skips Bash startup files and leaves the history file alone. This
-works with Bash alone. For a separate terminal with full-screen editor
-support, use `--foot` during setup and launch. Add `--window` to the
-launch for a window that can be resized.
+It skips Bash startup files and leaves the history file alone.
+If Nano is installed, add `--require nano` at setup and run
+`nano -I filename` from the interactive panel. With Mg, use
+`--require mg` and `mg -n filename`. These commands skip editor startup
+files. Both use the installed Linux editor even when Foot is absent.
+For a separate Foot terminal, use `--foot` during setup and launch.
+Add `--window` to the launch for a window that can be resized.
+
+The panel reports its size to the Linux terminal, between 40 and 192
+columns and 12 and 72 rows. It renders text and cursor movement in the
+alternate screen. On exit the Bash scrollback returns. A read-only
+mount still blocks edits to the home directory. Use a file in `/tmp`
+for temporary work in that mode.
 
 <a id="clipboard"></a>
 The optional `--clipboard` flag works in a window or fullscreen. The Mac
