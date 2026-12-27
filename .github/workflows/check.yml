@@ -478,14 +478,14 @@ jobs:
         run: |
           python3 -B loader/vulkan.py --pond build/pond
           make -o mac-winit-root -o mac-quickshell-root -o mac-bus mac-vulkan-check POND_SOURCE=build/pond
+      - name: Check the Linux desktop with separately opened images
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o desktop-root-files mac-root-session POND_SOURCE=build/pond
       - name: Run installed Xwayland, check pointer input and verify an Xedit document after remount
         if: runner.os == 'macOS' && !cancelled()
         run: |
           python3 -B tests/x11_image.py --pond build/pond
           make -o mac-winit-root -o mac-quickshell-root -o mac-bus mac-x11-check POND_SOURCE=build/pond
-      - name: Check the Linux desktop with separately opened images
-        if: runner.os == 'macOS' && !cancelled()
-        run: make -o desktop-root-files mac-root-session POND_SOURCE=build/pond
       - name: Launch the shared Linux desktop on Apple silicon
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root -o mac-root-session -o mac-bus mac-workstation POND_SOURCE=build/pond
