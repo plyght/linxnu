@@ -31,6 +31,11 @@ PYTHON_EXTENSIONS = tuple(Path("usr/lib/python3.14/lib-dynload", f"{name}.cpytho
                           for name in ("math", "array", "_json", "_struct"))
 
 
+def library_runpath(name, directory):
+    return directory in ("/usr/lib", "/usr/lib/libproxy") or (
+        name == "libtinysparql-3.0.so.0" and directory == "/usr/lib/tinysparql-3.0")
+
+
 def qt_runpath(name, directory):
     base = QT_PLUGINS.get(name)
     return base is not None and directory == "$ORIGIN/" + "../" * (len(base.parts) - 2)
@@ -244,7 +249,7 @@ class Elf:
         strings = self.data[start:start + strsize]
         runpath, = tags.get(29, [None])
         self.runpath = self.string(strings, runpath).split(":") if runpath is not None else []
-        require(all(item in ("$ORIGIN", "$ORIGIN/../lib", "/usr/lib", "/usr/lib/libproxy")
+        require(all(item in ("$ORIGIN", "$ORIGIN/../lib") or library_runpath(self.name, item)
                     or qt_runpath(self.name, item)
                     for item in self.runpath), "unsupported library search directory")
         self.needed = [self.string(strings, n) for n in tags.get(1, [])]
@@ -266,7 +271,7 @@ def dependency(elf, parent, name, catalog):
         elif qt_runpath(elf.name, directory):
             require(QT_PLUGINS.get(elf.name) == parent, "unsupported Qt plugin origin")
             locations.append(Path("usr/lib"))
-        elif directory in ("/usr/lib", "/usr/lib/libproxy"):
+        elif library_runpath(elf.name, directory):
             locations.append(Path(directory[1:]))
         else:
             raise ValueError("unsupported runpath")

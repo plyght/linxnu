@@ -438,7 +438,12 @@ static long backing_create(const word *r, thread_range valid) {
         if (r[0] > ULONG_MAX - i || !valid(r[0] + i, 1, 0)) return -14;
         if (!*(const unsigned char *)(r[0] + i)) break;
     }
-    return private_backing((r[1] & 1) ? CE : 0, seals, 0);
+    long fd = private_backing((r[1] & 1) ? CE : 0, seals, 0);
+#ifdef LINXNU_DESKTOP_COMMANDS
+    if (fd >= 0 && r[1] == 1 && wayland_pipe_client() && !strcmp((const char *)r[0], "gdk-wayland"))
+        lookup((int)fd)->gdk_pool = 1;
+#endif
+    return fd;
 }
 
 static void backing_closed(struct object *o) {
@@ -529,8 +534,11 @@ static long backing_resize(struct object *o, word size) {
     if (size > BACKING_LIMIT - backing_bytes + o->size) return -12;
 #if defined(LINXNU_QT) || defined(LINXNU_DESKTOP_COMMANDS)
     int seals = o->seals & ~A64_F_SEAL_EXEC;
-    if (pool_socket >= 0 && !o->size && !o->maps &&
-        (seals == 2 || seals == 3 || o->seals == A64_F_SEAL_EXEC))
+    int client_pool = seals == 2 || seals == 3 || o->seals == A64_F_SEAL_EXEC;
+#ifdef LINXNU_DESKTOP_COMMANDS
+    client_pool |= o->gdk_pool;
+#endif
+    if (pool_socket >= 0 && !o->size && !o->maps && client_pool)
         return acquire_pool(o, size, NULL);
 #endif
     pthread_mutex_lock(&ticket_lock);

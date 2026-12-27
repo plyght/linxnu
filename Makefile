@@ -223,7 +223,8 @@ MEDIA_FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework DiskArb
 MEDIA_LIBS = build/root.s $(MEDIA_FRAMEWORKS)
 MEDIA_RW_CHECK = $(filter-out %.s %.S,$(MEDIA_ROOT)) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE
 MEDIA_RW = $(MEDIA_ROOT) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
-MEDIA_COMMANDS = build/media-selected.s
+gtk_icons = $(if $(shell test -f $(1).log && grep -x 'Selected GTK icons' $(1).log),macos/gtk_icons.c)
+MEDIA_COMMANDS = build/media-selected.s $(call gtk_icons,build/media-selected)
 MEDIA_SELECTED = $(SESSION_ROOT) $(MEDIA_SUPPORT) $(MEDIA_COMMANDS)
 MEDIA_SELECTED_RW = $(MEDIA_SELECTED) -DLINXNU_MEDIA_WRITE -DLINXNU_PERSISTENCE build/persistence.s $(MEDIA_FRAMEWORKS)
 mac-media-inspect:
@@ -274,17 +275,17 @@ mac-media-rw: mac-desktop-root mac-quickshell-root
 define link_mac_commands
 if grep -qx 'Selected graphics EGL' $(1).log; then \
 	vk=; if grep -qx 'Selected Vulkan' $(1).log; then python3 -B gpu/moltenvk.py || exit 1; vk='-DLINXNU_VULKAN -Ibuild/vulkan-headers macos/vulkan.c'; fi; \
-	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) $$vk gpu/metal.m $(1).s build/root.s -framework Foundation -framework IOSurface -framework Metal -o $(2); \
+	$(MAC_CC) -fobjc-arc -Ibuild/angle/include $(EGL_COMMANDS) $$vk $(call gtk_icons,$(1)) gpu/metal.m $(1).s build/root.s -framework Foundation -framework IOSurface -framework Metal -o $(2); \
 else \
-	$(MAC_CC) $(SELECTED_FLAGS) $(1).s build/root.s -o $(2); \
+	$(MAC_CC) $(SELECTED_FLAGS) $(call gtk_icons,$(1)) $(1).s build/root.s -o $(2); \
 fi
 endef
 define link_arm_commands
 if grep -qx 'Selected graphics EGL' $(1).log; then \
 	vk=; if grep -qx 'Selected Vulkan' $(1).log; then vk='-DLINXNU_VULKAN macos/vulkan.c'; fi; \
-	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) $$vk $(1).s build/ref-root.o $$(tail -1 $(1).log) -ldl -o $(2); \
+	$(filter-out -static,$(ARM_CC)) $(EGL_COMMANDS) $$vk $(call gtk_icons,$(1)) $(1).s build/ref-root.o $$(tail -1 $(1).log) -ldl -o $(2); \
 else \
-	$(ARM_CC) $(SELECTED_FLAGS) $(1).s build/ref-root.o $$(tail -1 $(1).log) -o $(2); \
+	$(ARM_CC) $(SELECTED_FLAGS) $(call gtk_icons,$(1)) $(1).s build/ref-root.o $$(tail -1 $(1).log) -o $(2); \
 fi
 endef
 mac-media-selected:
@@ -295,8 +296,8 @@ mac-media-selected:
 arm-media-selected:
 	test -s build/ref-media-selected.s && grep -Ex 'Selected graphics (EGL|Wayland)' build/ref-media-selected.log
 	@$(call link_arm_commands,build/ref-media-selected,build/ref-media-selected-desktop)
-	$(ARM_CC) $(SESSION_ROOT) build/ref-media-selected.s build/ref-root.o $$(tail -1 build/ref-media-selected.log) -o build/ref-media-selected-root
-	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/ref-media-selected.s build/ref-persistence.o $$(tail -1 build/ref-media-selected.log) -o build/ref-media-selected-rw
+	$(ARM_CC) $(SESSION_ROOT) $(call gtk_icons,build/ref-media-selected) build/ref-media-selected.s build/ref-root.o $$(tail -1 build/ref-media-selected.log) -o build/ref-media-selected-root
+	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE $(call gtk_icons,build/ref-media-selected) build/ref-media-selected.s build/ref-persistence.o $$(tail -1 build/ref-media-selected.log) -o build/ref-media-selected-rw
 mac-media-rw-check: mac-media-rw mac-media-desktop mac-persistence-writer
 	$(MAC_CC) $(MEDIA_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-rw
 	python3 -B tests/partition_mount.py --devices
@@ -803,6 +804,17 @@ mac-x11-check: mac-selected-desktop check-display-bus
 	python3 -B tests/x11_apps.py $(INSTALLED_IMAGE) build/root-winit build/selected-desktop build/dbus-daemon
 	$(MAC_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE build/selected-desktop.s build/persistence.s -o build/x11-rw
 	python3 -B tests/x11_editor.py $(INSTALLED_IMAGE) build/root-winit build/root-qs build/selected-desktop build/x11-rw build/dbus-daemon
+.PHONY: arm-gtk-check mac-gtk-check
+arm-gtk-check mac-gtk-check: SELECTED_COMMANDS = --installed-apps l3afpad
+arm-gtk-check mac-gtk-check: SELECTED_LIMIT = 2
+arm-gtk-check: arm-selected-desktop build/ref-persistence.o
+	grep -qx 'Selected GTK icons' build/ref-selected-desktop.log
+	$(ARM_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE macos/gtk_icons.c build/ref-selected-desktop.s build/ref-persistence.o $$(tail -1 build/ref-selected-desktop.log) -o build/ref-gtk-rw
+	EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_SHADER_CACHE_DISABLE=1 python3 -B tests/gtk_editor.py "$(INSTALLED_IMAGE)" $(WINIT_RUN) build/root-winit build/root-qs build/ref-selected-desktop build/ref-gtk-rw build/dbus-daemon
+mac-gtk-check: mac-selected-desktop
+	grep -qx 'Selected GTK icons' build/selected-desktop.log
+	$(MAC_CC) $(SESSION_ROOT) -DLINXNU_PERSISTENCE macos/gtk_icons.c build/selected-desktop.s build/persistence.s -o build/gtk-rw
+	python3 -B tests/gtk_editor.py "$(INSTALLED_IMAGE)" build/root-winit build/root-qs build/selected-desktop build/gtk-rw build/dbus-daemon
 .PHONY: arm-vulkan-check mac-vulkan-check
 arm-vulkan-check mac-vulkan-check: INSTALLED_IMAGE = build/desktop-roots/vulkan.img
 arm-vulkan-check mac-vulkan-check: SELECTED_COMMANDS = vkcube vulkaninfo weston-simple-egl weston-simple-vulkan wmenu fuzzel grim curl vkgears es2gears_wayland

@@ -546,6 +546,29 @@ commands, Xwayland and xkbcomp, unless they were already selected. Pond
 checks both helpers again before offering the app. Programs that load a
 display library only at runtime may need explicit selection.
 
+The ARM Linux reference test opened L3afpad 0.8.18.1.11 from its installed
+desktop entry over GTK 3 and Wayland. It edited an existing document as
+the Linux account. On a matching installation, add `--require l3afpad`
+at setup and `--app l3afpad` at launch, or use `--installed-apps` at both
+steps. GDK draws into shared buffers. The first allocation of each
+`gdk-wayland` pool fixes its size for the compositor.
+
+GTK 3.24.52 uses GdkPixbuf to load its window controls. Setup recognizes
+one verified GTK resource section and one GdkPixbuf function layout.
+For those builds the adapter reads embedded PNG icons with the installed
+libpng. The PNG bytes must lie inside that exact section. Other resources
+still go through GdkPixbuf, including external images that may require
+Glycin and an unsupported sandbox process. File dialogs, themes and apps
+that load such images can still fail.
+
+The optional `make arm-gtk-check` and `make mac-gtk-check` targets take
+`INSTALLED_IMAGE` pointing to a disposable ext4 desktop fixture and
+`POND_SOURCE=build/pond`. Supply the installed editor, desktop file, GTK
+runtime, compiled schemas and MIME database. The test expects the same
+`linxnu` account and `notes.txt` as the Xedit test. It checks the edit
+through a second connection, checks the filesystem and reopens it
+read-only to compare contents, ownership and permissions.
+
 For a Linux X11 program such as xeyes, pass `--x11-app xeyes` at both
 steps. Repeat the option for additional clients. Setup selects the
 installed Xwayland server, xkbcomp and the requested programs. Before

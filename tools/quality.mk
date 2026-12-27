@@ -19,6 +19,7 @@ check-usr-files:
 check-inline-programs:
 	python3 -B tests/inline_programs.py
 check-desktop-imports:
+	PYTHONPATH=tests python3 -B -c 'import gtk_editor, x11_editor, gtk_icons'
 	PYTHONPATH=tests python3 -B -c 'import desktop_terminal; desktop_terminal.check_screen()'
 	PYTHONPATH=tests python3 -B -c 'import attached, discovery, launcher, egl_commands, session_config, desktop_scale'
 	PYTHONPATH=tests python3 -B -c 'import partition_reader, launcher, session_config, metal_desktop, selected_desktop'
@@ -88,6 +89,7 @@ lint:
 	python3 -Werror -c 'import sys, pathlib; [compile(pathlib.Path(p).read_bytes(), p, "exec") for p in sys.argv[1:]]' tools/*.py tests/*.py wayland/*.py loader/*.py gpu/*.py threads/*.py
 
 typecheck:
+	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -fsyntax-only macos/gtk_icons.c
 	$(HOSTCC) -std=gnu11 -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only tests/*.c macos/smoke.c macos/peers.c macos/shell.c macos/storage.c macos/canvas.c macos/cursors.c macos/address.c macos/process.c macos/terminal.c macos/vfs.c macos/exchange.c macos/root_client.c wayland/*.c gpu/main.c gpu/bind.c threads/host.c threads/runtime.c core/partition.c lab/btrfs.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c
 	$(HOSTCC) -std=gnu11 -DDISTRO -DGLIBC -Wall -Wextra -Werror -Wformat=2 -Wstrict-prototypes -Icore -fsyntax-only macos/shell.c

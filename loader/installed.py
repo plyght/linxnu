@@ -7,6 +7,7 @@ import struct
 import tempfile
 from pathlib import Path
 
+import gtk_icons
 from catalog import ELFS
 from compose import (BUS_CLIENTS, PYCONFIG, PYDOC, ThreadImage, UTILITIES, client_resources, generate,
                      program_record, python_files, python_sources, write_bundle)
@@ -429,6 +430,8 @@ class DesktopSelection:
         print("Selected graphics", "EGL" if self.egl else "Wayland")
         if self.bundle.vulkan:
             print("Selected Vulkan")
+        if gtk_icons.prepare(self.bundle.objects, self.bundle.programs):
+            print("Selected GTK icons")
         self.bundle.write(self.files, path)
 
 

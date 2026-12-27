@@ -30,6 +30,8 @@ Add `--installed-apps` to both `--setup` and `--pond` for automatic discovery. S
 
 With Xterm installed, use `--x11-app xterm` at both steps to open Bash in an X11 window. It uses a private terminal and the mounted Linux account. The Linux reference run used Xterm 414.
 
+The Linux reference also ran the installed GTK 3 editor L3afpad directly on Wayland. Setup accepts `--require l3afpad`. From Bash, run `l3afpad /home/NAME/notes.txt` with your own account and file. The [GTK editor check](tests/gtk_editor.py) reads the change in a second Linux process before closing the window, then checks it again after remounting. The [icon adapter](loader/gtk_icons.py) covers one verified set of GTK 3.24.52 built-in icons. External images and other GTK applications may still need unsupported services.
+
 For installed Wayland utilities, setup accepts `--require wmenu --require fuzzel --require grim`. From Bash, try `printf 'one\ntwo\n' | fuzzel --dmenu` or pipe the list into `wmenu`. The [Wayland test](tests/wayland_menu.py) runs both menus and uses Grim in a second shell to capture Niri while Fuzzel has keyboard focus. The capture includes Linux desktop pixels only.
 
 On a disposable test installation, `python3 -B loader/media.py --pond --user NAME --read-write` requests a writable mount for the whole session. The expanded sidebar shows the Linux home directory's actual mount mode. With **Home · Read/write**, an app can change the file while the desktop is open. Quitting cannot undo the change. The [supported Btrfs layouts](docs/storage-preflight.md) include Aurora’s `root` and `home` pair and Arch’s `@` and `@home` pair on a single partition.

@@ -283,7 +283,7 @@ static int glibc_path(word address, const char *name) {
 static int lookup_library(word address) {
     static const char *dirs[] = {
         "/lib/", "/usr/lib/", "/lib/aarch64-linux-gnu/", "/usr/lib/aarch64-linux-gnu/",
-        "/usr/bin/../lib/", "/usr/lib/libproxy/"
+        "/usr/bin/../lib/", "/usr/lib/libproxy/", "/usr/lib/tinysparql-3.0/"
     };
     word limit = active_count;
 #if defined(BUNDLE) || defined(LINXNU_MODULES)

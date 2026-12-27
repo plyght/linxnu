@@ -65,7 +65,7 @@ struct object {
 #endif
     int seals, readonly, maps, passcred, locked, imported, temporary, peer_pid, native_pipe, domain;
 #ifdef LINXNU_DESKTOP_COMMANDS
-    int resolver, report_errors, display_listener, display_client;
+    int resolver, report_errors, display_listener, display_client, gdk_pool;
 #endif
     struct node *node;
     char address[108], peer[108];
