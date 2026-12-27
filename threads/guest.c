@@ -66,6 +66,25 @@ static int switch_byte(uint8_t index) {
     return result == 256u - index;
 }
 
+static int backward_switch(uint8_t index) {
+    uint64_t result = 1;
+    __asm__ volatile("b 2f\n"
+                     "1:\n.rept 255\nadd %0,%0,#1\n.endr\n"
+                     "b 3f\n"
+                     "2:\n"
+                     "adr x18,1b\n"
+                     "ldrb w1,[%1,xzr]\n"
+                     "add x18,x18,x1,lsl #2\n"
+                     "br x18\n"
+                     "3:\n"
+                     "adr x12,1b\n"
+                     "add x12,x12,x1,lsl #2\n"
+                     "cmp x18,x12\n"
+                     "csel %0,%0,xzr,eq"
+                     : "+&r"(result) : "r"(&index) : "x1", "x12", "x18", "memory", "cc");
+    return result == 256u - index;
+}
+
 static void init(void) {
     initialized++;
 }
@@ -141,7 +160,7 @@ static int requeue(void) {
 int main(int argc, char **argv) {
     if (cookie != 0x1beca55e || uninitialized) return 10;
     for (int i = 0; i < 256; ++i)
-        if (!switch_byte((uint8_t)i)) return 35;
+        if (!switch_byte((uint8_t)i) || !backward_switch((uint8_t)i)) return 35;
     cookie = 0xdeadbeef;
     pthread_t threads[N];
     void *result;

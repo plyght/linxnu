@@ -231,8 +231,8 @@ class Image:
 
     def byte_switch(self, pc):
         text = self.sections[".text"]
-        base = pc + 4
-        require(text[3] + 12 <= pc and base + 1024 <= text[3] + text[5], "switch outside .text")
+        end = text[3] + text[5]
+        require(text[3] + 12 <= pc and pc + 4 <= end and pc % 4 == 0, "switch outside .text")
         cursor = pc - 4
         while cursor >= max(text[3] + 8, pc - 36):
             op = self.at("I", cursor)[0]
@@ -242,9 +242,11 @@ class Image:
         require(cursor >= max(text[3] + 8, pc - 36), "missing switch base")
         start, load, add = self.at("III", cursor - 8)
         index = load & 31
-        require(start & 0x9f00001f == 0x10000012 and address(cursor - 8, start) == base and
+        require(self.at("I", pc)[0] == 0xd61f0240 and start & 0x9f00001f == 0x10000012 and
                 load & 0xffe0fc00 == 0x38606800 and index not in (18, 31) and
                 add == (0x8b000a52 | index << 16), "unsupported indirect branch through x18")
+        base = address(cursor - 8, start)
+        require(base % 4 == 0 and text[3] <= base and base + 1024 <= end, "switch targets outside .text")
         self.stats["byte_switches"] += 1
         require(self.stats["byte_switches"] <= 64, "too many indirect byte switches")
         label = f"Lswitch_{self.name}_{pc}"

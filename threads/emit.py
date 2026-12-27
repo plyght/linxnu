@@ -35,18 +35,23 @@ class ThreadImage(plan.LinkedImage):
 
 
 def check_switch(obj, sites):
-    require(obj.stats["byte_switches"] == 1, "missing indirect switch coverage")
-    pc, = (site for site in sites if obj.at("I", site)[0] == 0xd61f0240)
+    branches = [site for site in sites if obj.at("I", site)[0] == 0xd61f0240]
+    require(obj.stats["byte_switches"] == len(branches) == 2, "missing indirect switch coverage")
     original = obj.image
-    for distance in (20, 16, 12, 4):
-        obj.image = bytearray(original)
-        struct.pack_into("<I", obj.image, pc - distance, 0xd503201f)
-        try:
-            obj.byte_switch(pc)
-        except ValueError:
-            continue
-        raise ValueError("invalid switch pattern accepted")
-    obj.image = original
+    for pc in branches:
+        distance = 12 if obj.at("I", pc - 4)[0] == 0x8b010a52 else 20
+        start = obj.at("I", pc - distance)[0]
+        invalid = [(offset, 0xd503201f) for offset in range(0, distance + 1, 4)]
+        invalid.extend(((distance, start ^ (1 << 29)), (distance, 0x10800012)))
+        for offset, op in invalid:
+            obj.image = bytearray(original)
+            struct.pack_into("<I", obj.image, pc - offset, op)
+            try:
+                obj.byte_switch(pc)
+            except ValueError:
+                continue
+            raise ValueError("invalid switch pattern accepted")
+        obj.image = original
 
 
 def prepare(kind):
