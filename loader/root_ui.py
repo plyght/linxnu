@@ -5,7 +5,7 @@ from pathlib import Path
 
 import assets
 import qt
-import winit
+import winit_plan as winit
 from desktop_packages import ALIASES, ELFS, regular, require
 from elf import file_digests
 from fetch import checked, members

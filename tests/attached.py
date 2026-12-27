@@ -34,7 +34,9 @@ def diagnostic(exc):
         code = trace.tb_frame.f_code
         if os.path.basename(code.co_filename) in ("attached.py", "claims.py", "session.py", "partition_reader.py",
                                                  "shared_root.py", "volumes.py", "partition_mount.py",
-                                                 "access.py", "media.py") and code.co_name.isidentifier():
+                                                 "access.py", "media.py", "installed.py", "egl_client.py",
+                                                 "launcher.py", "launch.py", "metal_desktop.py", "foot.py",
+                                                 "pond_settings.py") and code.co_name.isidentifier():
             function, line = code.co_name, trace.tb_lineno
         trace = trace.tb_next
     return f"type={name} errno={number} function={function} line={line}"

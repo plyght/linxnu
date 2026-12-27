@@ -211,7 +211,7 @@ mac-inspect:
 
 .PHONY: mac-media-inspect mac-media-check arm-media-check mac-media-root mac-media-desktop arm-media-ready
 .PHONY: mac-media-rw mac-media-rw-check arm-media-rw arm-media-rw-check
-.PHONY: mac-media-selected arm-media-selected mac-media-selected-check
+.PHONY: mac-media-selected arm-media-selected mac-media-selected-check mac-media-fixture-inspect
 .PHONY: mac-partition partition-inputs
 MEDIA_SUPPORT = -DLINXNU_MEDIA_READER -Wstrict-prototypes -Wformat=2 macos/attached.c macos/lease.c
 MEDIA_READER = $(INSPECT) $(MEDIA_SUPPORT)
@@ -236,7 +236,7 @@ mac-partition: mac-media-inspect
 	python3 -B loader/bus.py dbus-daemon
 	$(MAC_CC) $(BUS_FLAGS) build/kernel.s build/dbus-daemon.s -o build/dbus-daemon
 	python3 -B gpu/angle.py
-	python3 -B loader/winit.py > build/winit.log
+	python3 -B loader/winit_plan.py > build/winit.log
 	python3 -B loader/root_ui.py
 	$(MAC_ROOT_WINIT)
 	python3 -B loader/qt_egl.py --partition --pond build/pond
@@ -244,8 +244,9 @@ mac-partition: mac-media-inspect
 	$(MAC_ROOT_POND)
 	build/root-winit --check-metal-buffers
 	build/root-qs-egl --check-metal-buffers
-mac-media-check: mac-media-inspect mac-desktop-root
+mac-media-fixture-inspect:
 	$(MAC_CC) $(MEDIA_READER) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-inspect
+mac-media-check: mac-media-inspect mac-desktop-root mac-media-fixture-inspect
 	python3 -B tests/partition_reader.py --devices
 arm-media-check: arm-desktop-root
 	python3 -B tests/partition_reader.py --images $(ARM_RUN) build/ref-inspect
@@ -294,10 +295,11 @@ mac-media-rw-check: mac-media-rw mac-media-desktop mac-persistence-writer
 	$(MAC_CC) $(MEDIA_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-rw
 	python3 -B tests/partition_mount.py --devices
 mac-media-selected-check: MEDIA_COMMANDS = build/fixture-selected.s
-mac-media-selected-check: mac-media-rw-check mac-quickshell-egl-root
+mac-media-selected-check: mac-partition mac-persistence-writer mac-media-fixture-inspect
 	python3 -B tests/partition_mount.py --prepare-device
 	@$(call link_mac_commands,build/fixture-shell,build/fixture-shell-desktop)
 	@$(call link_mac_commands,build/fixture-selected,build/fixture-selected-desktop)
+	$(MAC_CC) $(MEDIA_SELECTED_RW) -o build/fixture-selected-internal
 	$(MAC_CC) $(MEDIA_SELECTED) -DLINXNU_MEDIA_FIXTURE $(MEDIA_LIBS) -o build/fixture-selected-root
 	$(MAC_CC) $(MEDIA_SELECTED_RW) -DLINXNU_MEDIA_FIXTURE -o build/fixture-selected-rw
 	python3 -B tests/partition_mount.py --selected-device
@@ -659,10 +661,10 @@ mac-quickshell-egl-overlays: mac-quickshell-egl-root mac-bus
 
 .PHONY: arm-winit-plan mac-winit-plan
 arm-winit-plan: build/desktop-index.json desktop-packages
-	python3 -B loader/winit.py --linux > build/winit.log
+	python3 -B loader/winit_plan.py --linux > build/winit.log
 mac-winit-plan: build/desktop-index.json desktop-packages
 	python3 -B gpu/angle.py
-	python3 -B loader/winit.py > build/winit.log
+	python3 -B loader/winit_plan.py > build/winit.log
 arm-winit: build/ref-kernel.o arm-winit-plan build/keymap.xkb arm-weston-client
 	python3 -B loader/assets.py build/assets.s --linux
 	$(ARM_CC) tests/assets.c macos/assets.c build/assets.s $(ARM_KERNEL) -o build/test-assets

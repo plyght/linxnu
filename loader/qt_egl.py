@@ -10,7 +10,7 @@ import modules
 import plan
 import qt
 import root_ui
-import winit
+import winit_plan as winit
 from elf import QT_PLUGINS, require
 from fetch import KEYRING, checked, members
 

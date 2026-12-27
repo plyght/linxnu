@@ -22,8 +22,8 @@ def export(image, aliases):
 
 
 def bootstrap(images):
-    import winit
-    winit.render.export_client(images[winit.CLIENT.name])
+    from winit_plan import CLIENT, render
+    render.export_client(images[CLIENT.name])
     export(images["libc.so.6"], {name: "guest_" + name for name in
                                 ("memfd_create", "fcntl", "ftruncate", "mmap", "munmap", "close")})
 

@@ -457,6 +457,9 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           make mac-desktop-root POND_SOURCE=build/pond
+      - name: Use installed commands and Pond on Metal, close AppKit and verify the same Linux home
+        if: runner.os == 'macOS' && !cancelled()
+        run: make -o mac-partition -o mac-desktop-root mac-media-selected-check POND_SOURCE=build/pond
       - name: Run Arch Niri, Quickshell and Weston using ANGLE Metal
         if: runner.os == 'macOS' && !cancelled()
         run: make mac-desktop-session POND_SOURCE=build/pond
@@ -526,9 +529,6 @@ jobs:
       - name: Edit the mounted Linux partition in AppKit and verify after device reattachment
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root -o mac-quickshell-root -o mac-media-desktop -o mac-persistence-writer mac-media-rw-check POND_SOURCE=build/pond
-      - name: Use installed commands and Pond on Metal, close AppKit and verify the same Linux home
-        if: runner.os == 'macOS' && !cancelled()
-        run: make -o mac-media-rw-check -o mac-quickshell-egl-root mac-media-selected-check POND_SOURCE=build/pond
       - name: Read the GPT and filesystem only from the two verified test devices
         if: runner.os == 'macOS' && !cancelled()
         run: make -o mac-desktop-root mac-direct POND_SOURCE=build/pond

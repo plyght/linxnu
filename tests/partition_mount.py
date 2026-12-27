@@ -488,7 +488,8 @@ def device(kind, *, selected=False):
 
         with device_pair(image, writable=True, sector=sector) as nodes:
             selection = target(uid, length, sector, *nodes)
-            refused([BUILD / "media-rw"], device_handles(selection), work, stage=b"internal media")
+            internal = "fixture-selected-internal" if selected else "media-rw"
+            refused([BUILD / internal], device_handles(selection), work, stage=b"internal media")
             refused(writer, device_handles((uuid4(), *selection[1:])), work, stage=b"metadata")
             refused(writer, device_handles(selection), work)
         require(disk_digest(image) == before, "Rejected device mount changed a block")
