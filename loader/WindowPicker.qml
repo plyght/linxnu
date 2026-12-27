@@ -7,6 +7,10 @@ import "settings" as Settings
 Item {
     id: picker
     required property var bar
+    property bool sidebarMode: false
+    readonly property bool pressing: hit.pressed
+    readonly property bool compact: sidebarMode && width < 80
+    onVisibleChanged: if (sidebarMode && !visible) dismiss()
     readonly property var workspace: NiriMsg.workspaces.find(space => space.isFocused)
     readonly property var windows: Object.values(NiriMsg._windows)
         .filter(win => NiriMsg.onFocusedOutput(win.workspaceId))
@@ -43,12 +47,14 @@ Item {
 
     Item {
         anchors.fill: parent
-        visible: picker.bar.width >= 640 && picker.windows.length > 0
+        visible: (picker.sidebarMode || picker.bar.width >= 640) && picker.windows.length > 0
         Accessible.role: Accessible.Button
         Accessible.name: "Show windows, " + windowTitle.text
         Accessible.onPressAction: picker.toggle()
 
         Rectangle {
+            id: count
+            x: picker.compact ? (parent.width - width) / 2 : picker.sidebarMode ? Theme.sidebarRowHorizontalPadding : 0
             width: 24
             height: 20
             anchors.verticalCenter: parent.verticalCenter
@@ -64,9 +70,11 @@ Item {
         }
         Text {
             id: windowTitle
-            anchors.left: parent.left
-            anchors.leftMargin: 32
+            visible: !picker.compact
+            anchors.left: count.right
+            anchors.leftMargin: 8
             anchors.right: parent.right
+            anchors.rightMargin: picker.sidebarMode && !picker.compact ? Theme.sidebarRowHorizontalPadding : 0
             anchors.verticalCenter: parent.verticalCenter
             text: picker.title(picker.current)
             textFormat: Text.PlainText
@@ -114,7 +122,7 @@ Item {
 
         Card {
             x: Math.round((menu.width - width) / 2)
-            y: picker.bar.height + Theme.sidebarOuterMargin
+            y: (picker.sidebarMode ? 0 : picker.bar.height) + Theme.sidebarOuterMargin
             width: Math.min(340, menu.width - 2 * Theme.sidebarOuterMargin)
             height: 65 + Math.min(Math.max(1, list.count), Math.max(1, Math.floor((menu.height - y - 75) / 42))) * 42
             color: Theme.colors.menuSurface

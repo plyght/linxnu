@@ -471,6 +471,25 @@ instructions. Missing entries retain the built-in labels. Hidden entries
 and malformed records stay out of the menu. Bash can still run the verified
 commands.
 
+To add an installed program outside the built-in list, use `--require NAME`
+at setup. At launch, add `--app NAME` to `--pond` for a standalone program
+or `--terminal-app NAME` to open it in Foot. For example, on a test
+installation that already has Foot and Lua, use a regular Linux account
+in place of `USER`.
+
+```sh
+python3 -B loader/media.py --setup --user USER --authorize-read --require foot --require lua
+python3 -B loader/media.py --pond --user USER --authorize-read --terminal-app lua
+```
+
+Both launch options are repeatable. Pond lists up to 32 apps in total.
+Each name must identify a prepared executable under `/usr/bin`. The
+launcher checks the executable and libraries on the mount, and checks
+Foot for terminal apps. It refuses an unavailable selection during the
+read-only check. The menu accepts no command arguments. An executable
+that needs other services, plugins or system calls may still fail after
+launch. Use only programs you trust with the selected account and files.
+
 Add `--require vkcube` or `--require vulkaninfo` to setup to select those
 installed Arch Vulkan tools. Weston's `--require weston-simple-vulkan`
 adds **Vulkan triangle** to Apps. Setup requires the selected programs and their

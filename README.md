@@ -12,7 +12,9 @@ Add `--terminal` to the Pond launch for interactive Bash in the panel. It works 
 
 Add `--clipboard` at launch to move plain text between clipboards. In the focused Mac window, Command+Shift+V copies Mac text to the Linux clipboard. Command+Shift+C copies the current Linux clipboard back to the Mac. Paste separately with Ctrl+Shift+V in Foot or the Bash panel. The panel accepts only a single line. [Clipboard limits and privacy](docs/storage-preflight.md#clipboard) apply.
 
-Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](docs/storage-preflight.md) from the mounted home. The wallpaper stays in memory while the session runs.
+Pond reads the Linux account’s theme, clock format and [custom PNG wallpaper](docs/storage-preflight.md) from the mounted home. The wallpaper stays in memory while the session runs. Click the sidebar’s window count to switch windows across workspaces or show only the current workspace.
+
+To add another installed program to **Apps**, prepare it with `--require NAME` during setup and pass `--app NAME` at launch. For an interactive terminal program such as Lua, prepare both `--require lua` and `--require foot`, then launch with `--terminal-app lua`. [Program limits](docs/storage-preflight.md) still apply.
 
 On a disposable test installation, `python3 -B loader/media.py --pond --user NAME --read-write` requests a writable mount for the whole session. The expanded sidebar shows the Linux home directory's actual mount mode. With **Home · Read/write**, an app can change the file while the desktop is open. Quitting cannot undo the change.
 

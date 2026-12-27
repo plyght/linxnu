@@ -16,6 +16,7 @@ from desktop_packages import (BASE_CACHE, BASE_INPUTS, BASE_LIBS, PROGRAMS, base
 from elf import MAX_IMAGES, NAME, require
 from installed import MissingPythonPackage, ReaderError, reader
 from access import interactive, open_partition, unprivileged
+from applications import available, extra_commands, visible_entries
 from launch import MetalUnavailable, desktop_runner, metal_buffers, mounted_workstation, run_window
 from session import client_env, filesystem_request, media_handles, root_service, selection_bytes, session_owner
 from storage import partition_id, snapshot
@@ -373,10 +374,16 @@ def check_commands(root):
     raise ValueError("Command verification did not complete")
 
 
-def check_desktop(root, cwd, errors, compositor, panel, *, foot=False):
+def check_desktop(root, cwd, errors, compositor, panel, *, foot=False, extra=()):
     commands = check_commands(root)
     if foot and not commands.get("foot"):
         raise DesktopMismatch("Foot or its installed dependencies did not match this build.")
+    if extra:
+        try:
+            names = available([BUILD / "media-selected-desktop"], commands, extra=extra)
+            visible_entries(root.shell, names, extra)
+        except ValueError as error:
+            raise DesktopMismatch(str(error)) from error
     for name, program, channel in (("Niri", compositor, root.compositor), ("Quickshell", panel, root.panel)):
         fd = channel.fileno()
         result = subprocess.run([*program, "--check-root-fd", str(fd)], cwd=cwd, env=client_env(),
@@ -394,12 +401,12 @@ def check_desktop(root, cwd, errors, compositor, panel, *, foot=False):
 
 
 @contextlib.contextmanager
-def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None, user=None):
+def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=False, report=None, user=None, extra=()):
     binary = BUILD / "media-root" if service is None else service
     panel = BUILD / ("root-qs-egl" if egl else "root-qs")
     with root_service([binary], media_handles(fd, selection), cwd, errors, user=user) as root:
         session_owner(root, user)
-        commands = check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel], foot=foot)
+        commands = check_desktop(root, cwd, errors, [BUILD / "root-winit"], [panel], foot=foot, extra=extra)
         if report is not None:
             report.update(commands)
         yield root
@@ -407,9 +414,9 @@ def desktop_root(fd, selection, cwd, errors, *, egl=False, service=None, foot=Fa
 
 @contextlib.contextmanager
 def writable_root(source, cwd, errors, user, report, record, *, egl=False, foot=False, service=None,
-                  compositor=None, panel=None, on_mounted=None):
+                  compositor=None, panel=None, on_mounted=None, extra=()):
     def verify(probe):
-        commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot)
+        commands = check_desktop(probe, cwd, errors, compositor, panel, foot=foot, extra=extra)
         report.update(commands)
         try:
             record.start()
@@ -456,7 +463,8 @@ def run_desktop(root, args, cwd, report):
     with mounted_workstation(root, cwd, not args.window, subprocess.DEVNULL, terminal=args.terminal, foot=args.foot,
                              egl=args.qt_egl, sidebar=args.pond_sidebar, writable=args.read_write, clipboard=args.clipboard,
                              runner=desktop_runner(args.app_egl, args.selected, True),
-                             show_apps=True, verified=report, identity=session_owner(root, args.user)) as state:
+                             show_apps=True, verified=report, identity=session_owner(root, args.user),
+                             extra=args.extra) as state:
         run_window(state)
 
 
@@ -476,7 +484,7 @@ def writable_desktop(uid, args):
             handles = writable_handles(selection, node, authorize=True)
             with writable_root(handles, cwd, errors, args.user, report, record,
                                service=[BUILD / service_name(args)], egl=args.qt_egl or args.pond_sidebar,
-                               foot=args.foot) as root:
+                               foot=args.foot, extra=args.extra) as root:
                 try:
                     print("Linux mounted read/write. Changes go to the selected partition.", file=sys.stderr)
                     run_desktop(root, args, cwd, report)
@@ -522,7 +530,8 @@ def desktop(uid, args):
             tempfile.TemporaryFile() as errors:
         try:
             with desktop_root(fd, selection, cwd, errors, egl=args.qt_egl or args.pond_sidebar,
-                              service=BUILD / service_name(args), foot=args.foot, report=report, user=args.user) as root:
+                              service=BUILD / service_name(args), foot=args.foot, report=report, user=args.user,
+                              extra=args.extra) as root:
                 if args.desktop:
                     run_desktop(root, args, cwd, report)
         except DesktopMismatch:
@@ -600,12 +609,25 @@ def main():
     commands.add_argument("--selected", action="store_true", help="Use the commands built by mac-media-selected")
     parser.add_argument("--require", metavar="NAME", action="append", default=[],
                         help="Require this program for --prepare-commands or --setup. Repeat for more programs.")
+    parser.add_argument("--app", metavar="NAME", action="append", default=[],
+                        help="Add a prepared executable to Pond's Apps menu. Repeat for more programs.")
+    parser.add_argument("--terminal-app", metavar="NAME", action="append", default=[],
+                        help="Add a prepared executable to Pond's Apps menu and open it in Foot.")
     parser.add_argument("--qt-egl", action="store_true")
     parser.add_argument("--metal-buffers", action="store_true",
                         help="Require Metal transfers for Quickshell and installed GLES apps before opening the partition")
     parser.add_argument("--pond-sidebar", action="store_true", help="Use the Pond sidebar and the GLES panel build")
     parser.add_argument("--user", help="Check or use the specified regular Linux account and home")
     args = parser.parse_args()
+    args.extra = tuple((name, terminal) for terminal, names in ((False, args.app), (True, args.terminal_app))
+                       for name in names)
+    if args.extra:
+        if not args.pond:
+            parser.error("Use --app and --terminal-app with --pond.")
+        try:
+            extra_commands(args.extra)
+        except ValueError as error:
+            parser.error(str(error))
     if args.archives is not None and args.setup is None:
         parser.error("--archives requires --setup")
     if args.kit is not None and args.setup is None:

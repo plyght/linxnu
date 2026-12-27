@@ -86,7 +86,7 @@ ShellRoot {
         active: !!Quickshell.env("LINXNU_SHELL")
         source: "CommandWindow.qml"
         onLoaded: item.inputBlocked = Qt.binding(() => sidebar.popup !== "" || map.dragSession.active ||
-                                                  !!launcher.item?.pressing)
+                                                  switcher.pressing || !!launcher.item?.pressing)
     }
 
     Loader {
@@ -161,6 +161,7 @@ ShellRoot {
                     (clock.visible ? clock.height + stack.spacing : 0) -
                     (actions.visible ? actions.height + stack.spacing : 0) -
                     (options.visible ? options.height + stack.spacing : 0) -
+                    (windows.visible ? windows.height + stack.spacing : 0) -
                     (access.visible ? access.height + stack.spacing : 0))
                 onFocusRequested: id => NiriMsg.focusWorkspace(id)
                 onWindowRequested: id => {
@@ -206,6 +207,20 @@ ShellRoot {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.sidebarRowHorizontalPadding
                     anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Card {
+                id: windows
+                width: sidebar.cardWidth
+                height: 40
+                visible: sidebar.height >= 160 && events.ready && events.connected &&
+                         !!Quickshell.env("LINXNU_NIRI_ACTIONS") && switcher.windows.length > 0
+                WindowPicker {
+                    id: switcher
+                    anchors.fill: parent
+                    bar: sidebar
+                    sidebarMode: true
                 }
             }
 

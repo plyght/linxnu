@@ -16,6 +16,7 @@ from volumes import digest
 
 
 def check_requests():
+    check_extra_apps()
     vulkan = {"vkcube": b"exec /usr/bin/vkcube --wsi wayland",
               "weston-simple-vulkan": b"exec /usr/bin/weston-simple-vulkan"}
     binaries = {"/usr/bin/" + name for name in (*vulkan, "vulkaninfo")}
@@ -77,6 +78,50 @@ def check_requests():
     print("PASS partial and combined app requests, refused arguments and unavailable programs")
 
 
+def check_extra_apps():
+    extra = (("weston-smoke", False), ("lua", True))
+    files = {"/usr/bin/foot", "/usr/bin/lua", "/usr/bin/weston-smoke", "/usr/bin/cat"}
+    verified = dict.fromkeys(("foot", "lua", "weston-smoke", "bashbug"), True)
+    names = supported(files, verified, extra=extra)
+    require(names == ("foot", "weston-smoke", "lua"), "Lost verified apps or included an unrequested program")
+    require(supported(files, verified) == ("foot",), "Extra apps became permanent")
+    require(supported({"/usr/bin/weston-smoke"}, verified, extra=extra[:1]) == ("weston-smoke",),
+            "A standalone app required Foot")
+    for writable in (False, True):
+        menu = menu_commands(names, writable=writable, extra=extra)
+        require(menu["lua"] == TERMINAL + b"/usr/bin/lua" and menu["weston-smoke"] == b"exec /usr/bin/weston-smoke",
+                "App launch changed executable paths or added arguments")
+        require(requests(b"we", b"ston-smoke\nlua\n", menu) == (b"", ["weston-smoke", "lua"]),
+                "Pond did not route the additional apps")
+        for bad in (b"cat\n", b"lua -v\n", b"/usr/bin/lua\n", b"lua;exit\n"):
+            try:
+                requests(b"", bad, menu)
+            except ValueError:
+                continue
+            raise ValueError("Unexpected arguments or unrequested command accepted")
+    for paths, matches, options in ((files, None, extra), (files, verified | {"lua": False}, extra),
+                                    (files, verified | {"foot": False}, extra), (files - {"/usr/bin/lua"}, verified, extra),
+                                    (files - {"/usr/bin/foot"}, verified, extra), (files, verified, (("bashbug", False),)),
+                                    (files, verified, (("cat", False),)), (files, verified, (("foot", False),)),
+                                    (files, verified, extra + (("lua", False),))):
+        try:
+            supported(paths, matches, extra=options)
+        except ValueError:
+            continue
+        raise ValueError("Accepted an unavailable app, script, duplicate or missing terminal")
+    additional = tuple((f"app{i}", False) for i in range(32))
+    paths = files | {"/usr/bin/" + name for name, _ in additional}
+    matches = verified | {name: True for name, _ in additional}
+    require(len(supported(paths, matches, extra=additional[:-1])) == 32, "Valid menu limit refused")
+    try:
+        supported(paths, matches, extra=additional)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("Exceeded Pond menu limit")
+    print("PASS opt-in Pond programs, executable checks, required Foot and bounded launch requests")
+
+
 def search_menu(session, stream, panel, shell, original, count):
     def keys(*codes):
         send_input(session.seat, [(1, code, state) for code in codes for state in (1, 0)])
@@ -128,16 +173,21 @@ def files(session, stream, panel, shell, original):
 
 
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, search):
-    names = available(bash)
-    expected = ("foot", "mg", "nnn", "weston-simple-shm") if search else (
+    extra = (("lua", True),) if search else ()
+    expected = ("foot", "mg", "nnn", "weston-simple-shm", "lua") if search else (
         "foot", "mg", "weston-simple-shm", "weston-simple-egl")
-    require(names == expected, "Incomplete application menu")
     with shared_root(bash, image, cwd, errors, user="linxnu") as root, session_bus(
             daemon, cwd, errors, identity=session_owner(root, "linxnu")) as bus, desktop(
             compositor, cwd, None, frames, errors, root=root) as (session, niri):
+        if search:
+            from partition_reader import check_commands
+            names = available(bash, check_commands(root), extra=extra)
+        else:
+            names = available(bash)
+        require(names == expected, "Incomplete application menu")
         stream = captures(frames, niri, latest=True)
         background = dismiss(session, stream, next(stream))[:4]
-        with desktop_clients(session, root, bus, cwd, errors, bash, panel, applications=names) as (qs, shell):
+        with desktop_clients(session, root, bus, cwd, errors, bash, panel, applications=names, extra=extra) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
             bash_prompt(stream, shell, qs)
             if search:
@@ -150,6 +200,15 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, sea
                     search_rows(session, updated, len(names), 0)
                     return updated
 
+                stream = reopen()
+                type_line(session.seat, "lua")
+                closed(session, stream)
+                lua = focused(session, qs, shell, "foot", 2)
+                require(lua["workspace_id"] == original["workspace_id"], "Lua opened on the wrong workspace")
+                type_line(session.seat, 'io.open("/tmp/linxnu-lua","w"):write(6*7):close()', interval=0.025)
+                type_line(session.seat, "os.exit()")
+                restored = focused(session, qs, shell, "org.quickshell", 1)
+                require(restored["id"] == original["id"], "Closing Lua lost the original Bash window")
                 files(session, reopen(), qs, shell, original)
                 stream = reopen()
                 type_line(session.seat, "edit mg")
@@ -172,11 +231,16 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon, *, sea
             restored = focused(session, qs, shell, "org.quickshell", 1)
             require(restored["id"] == original["id"], "Application launch replaced the Bash window")
             bash_prompt(captures(frames, niri, fresh=True, latest=True), shell, qs, empty=background)
+            if search:
+                type_line(session.seat, 'test -O /tmp/linxnu-lua && test "$(cat /tmp/linxnu-lua)" = 42 || exit 45',
+                          interval=0.05)
             type_line(session.seat, 'test "$USER" = linxnu && test "$PWD" = /home/linxnu && '
                       'test -O /tmp/note && test "$(cat /tmp/note)" = "nested note" && exit 43; exit 44',
                       interval=0.05)
             require(shell.wait(timeout=40) == 43, "Bash could not read the document saved in Mg")
             require(niri.poll() is None and qs.poll() is None, "Exiting the editor also closed the desktop")
+            if search:
+                print("PASS opt-in ARM64 Lua ran in Foot and Bash read its result from the same mount", flush=True)
             print("PASS original non-root Bash owned and read the exact saved document on the same mount", flush=True)
 
 

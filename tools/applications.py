@@ -20,6 +20,8 @@ FOOT = FOOT_ENV + b"foot" + FOOT_OPTIONS + INTERACTIVE
 TERMINAL = FOOT_ENV + b"exec /usr/bin/foot" + FOOT_OPTIONS
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
 MAX_DESKTOP = 16384
+MAX_APPS = 32
+APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
 COMMANDS = {
     "foot": TERMINAL + INTERACTIVE,
     **{name: TERMINAL + editor + b" /tmp/note" for name, editor in EDITORS.items()},
@@ -37,23 +39,51 @@ def can_open(name, names):
     return name not in EDITORS or "foot" in names
 
 
-def supported(files, verified=None):
+def extra_commands(extra):
+    if len(extra) > MAX_APPS:
+        raise ValueError("Pond supports at most 32 menu entries.")
+    entries = {}
+    for name, terminal in extra:
+        if name == "bash":
+            raise ValueError("Use --foot or --terminal for Bash.")
+        if not APP_NAME.fullmatch(name) or name in entries or name in COMMANDS:
+            raise ValueError("Use unique program basenames outside the built-in Apps list.")
+        entries[name] = (TERMINAL if terminal else b"exec ") + b"/usr/bin/" + name.encode("ascii")
+    return entries
+
+
+def supported(files, verified=None, *, extra=()):
     if verified is not None:
         files = set(files) & {"/usr/bin/" + command for command, matches in verified.items() if matches}
     names = tuple(name for name in COMMANDS if "/usr/bin/" + name in files)
-    return tuple(name for name in names if can_open(name, names))
+    names = tuple(name for name in names if can_open(name, names))
+    if extra:
+        if verified is None:
+            raise ValueError("Additional apps need a verified installation.")
+        added = extra_commands(extra)
+        if any(terminal for _, terminal in extra) and "foot" not in names:
+            raise ValueError("--terminal-app requires Foot. Prepare it with --setup --require foot.")
+        for name in added:
+            if "/usr/bin/" + name not in files:
+                raise ValueError(f"Could not verify {name}. Prepare the executable with --setup --require {name}.")
+        names += tuple(added)
+        if len(names) > MAX_APPS:
+            raise ValueError("Pond supports at most 32 menu entries including built-in apps.")
+    return names
 
 
-def available(command, verified=None):
+def available(command, verified=None, *, extra=()):
     linked = subprocess.check_output([*command, "--list-commands"], stdin=subprocess.DEVNULL,
                                      env=client_env(), text=True, timeout=20)
-    return supported(set(linked.splitlines()), verified)
+    return supported(set(linked.splitlines()), verified, extra=extra)
 
 
-def menu_commands(names, *, writable=False):
-    if len(set(names)) != len(names) or any(name not in COMMANDS for name in names):
+def menu_commands(names, *, writable=False, extra=()):
+    choices = COMMANDS | extra_commands(extra)
+    if (len(names) > MAX_APPS or len(set(names)) != len(names) or any(name not in choices for name in names) or
+            any(name not in names or terminal and "foot" not in names for name, terminal in extra)):
         raise ValueError("Invalid application list")
-    entries = {name: COMMANDS[name] for name in names}
+    entries = {name: choices[name] for name in names}
     if any(not can_open(name, entries) for name in names):
         raise ValueError("Missing terminal or editor")
     editors = {name: command for name, command in EDITORS.items() if name in entries}
@@ -103,8 +133,9 @@ def desktop_terms(data):
     return " ".join(terms)[:320].rstrip()
 
 
-def desktop_entries(channel, entries):
-    if any(name not in COMMANDS for name in entries):
+def desktop_entries(channel, entries, *, extra=()):
+    choices = COMMANDS | extra_commands(extra)
+    if len(entries) > MAX_APPS or any(name not in choices for name in entries):
         raise ValueError("Unexpected desktop entry")
 
     def inspect(fd):
@@ -147,6 +178,14 @@ def desktop_entries(channel, entries):
     return result
 
 
+def visible_entries(channel, entries, extra):
+    visible = desktop_entries(channel, entries, extra=extra)
+    for name, _ in extra:
+        if name not in visible:
+            raise ValueError(f"{name} has a hidden or invalid desktop entry.")
+    return visible
+
+
 def requests(buffer, data, names):
     lines = (buffer + data).split(b"\n")
     buffer = lines.pop()
@@ -155,7 +194,7 @@ def requests(buffer, data, names):
     result = []
     for line in lines:
         name = line.decode("ascii")
-        if name not in names or name not in COMMANDS:
+        if name not in names or not APP_NAME.fullmatch(name):
             raise ValueError("Unexpected application request")
         result.append(name)
     return buffer, result
@@ -231,14 +270,14 @@ def serve(control, entries, command, root, cwd, errors, bus, session):
 
 
 @contextlib.contextmanager
-def menu(names, command, root, cwd, errors, bus, session, *, writable=False):
-    if not names:
+def menu(names, command, root, cwd, errors, bus, session, *, writable=False, extra=()):
+    entries = menu_commands(names, writable=writable, extra=extra)
+    if not entries:
         yield None
         return
-    entries = menu_commands(names, writable=writable)
     parent, panel = socket.socketpair()
     with parent, panel, fork_connection(root.shell) as channel, concurrent.futures.ThreadPoolExecutor(1) as pool:
-        visible = desktop_entries(channel, entries)
+        visible = visible_entries(channel, entries, extra)
         if not visible:
             yield None
             return

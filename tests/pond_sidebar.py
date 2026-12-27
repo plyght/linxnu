@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from app_menu import MENU, click
@@ -16,6 +17,48 @@ from volumes import digest
 
 BASE = [dict(LAYER, namespace="pond-wallpaper", layer="Background"), dict(LAYER, namespace="pond-sidebar")]
 CALENDAR = dict(MENU, namespace="pond-calendar-winit")
+
+
+def switch_windows(session, stream, qs, shell, original, app):
+    overlay = dict(MENU, namespace="linxnu-windows-winit")
+    center = WIDTH // 2
+
+    def menu(second):
+        def visible(frame):
+            first = region(frame, center - 110, 76, 188, 24)
+            other = region(frame, center - 110, 118, 188, 24)
+            accent = bytes.fromhex("f7a6cbff")
+            return (max(first.count(accent), other.count(accent)) >= 3500 and
+                    len(set(memoryview(first).cast("I"))) > 15 and
+                    (len(set(memoryview(other).cast("I"))) > 15) == second)
+
+        wait_for(session, stream, [*BASE, overlay], visible, "Pond window list did not match its workspace filter")
+
+    workspace, = [ws for ws in session.request("Workspaces")["Workspaces"] if ws["idx"] == 2]
+    session.request({"Action": {"MoveWindowToWorkspace": {
+        "window_id": app["id"], "reference": {"Id": workspace["id"]}, "focus": False}}})
+    require(focused(session, qs, shell, original["app_id"], 2)["id"] == original["id"],
+            "Moving Weston to another workspace lost Bash")
+    wait_for(session, stream, BASE, ready, "Pond lost the sidebar after moving Weston")
+    click(session, 85, 346)
+    menu(True)
+    click(session, center + 80, 38)
+    menu(False)
+    click(session, center - 80, 38)
+    menu(True)
+    click(session, center, 130)
+    chosen = focused(session, qs, shell, app["app_id"], 2)
+    require(chosen["id"] == app["id"] and chosen["workspace_id"] == workspace["id"],
+            "Pond did not focus the existing Weston window on workspace 2")
+    wait_for(session, stream, BASE, lambda f: not ready(f), "Window picker kept the keyboard after selecting Weston")
+    click(session, 85, 346)
+    menu(True)
+    click(session, center, 88)
+    restored = focused(session, qs, shell, original["app_id"], 2)
+    require(restored["id"] == original["id"] and restored["workspace_id"] == original["workspace_id"],
+            "Pond did not return to the original Bash window")
+    wait_for(session, stream, BASE, ready, "Window picker stayed open after returning to Bash")
+    print("PASS Pond filtered windows and switched between the same two windows across workspaces", flush=True)
 
 
 def region(frame, left, top, width, height):
@@ -47,8 +90,11 @@ def menu_ready(frame):
 
 
 def prompt(frame):
-    field = region(frame, 190, 714, 380, 34)
-    return field if field.count(bytes.fromhex("fff5f1ff")) >= 8 else None
+    field = memoryview(region(frame, 190, 714, 380, 34)).cast("I")
+    columns = Counter(i % 380 for i, pixel in enumerate(field)
+                      if pixel >> 24 == 255 and (pixel & 255) >= 254 and
+                      244 <= (pixel >> 8 & 255) <= 246 and 240 <= (pixel >> 16 & 255) <= 242)
+    return max((x for x, count in columns.items() if count >= 8), default=None)
 
 
 def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
@@ -62,7 +108,7 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
         with desktop_clients(session, root, bus, cwd, errors, bash, [*panel, "--pond-sidebar"],
                              applications=names) as (qs, shell):
             original = focused(session, qs, shell, "org.quickshell", 1)
-            initial = wait_for(session, stream, BASE, lambda f: ready(f) and prompt(f),
+            initial = wait_for(session, stream, BASE, lambda f: ready(f) and prompt(f) is not None,
                                "Pond clock, date, workspace, sky or command prompt missing")
             empty = prompt(initial)
             print("PASS Pond daylight wallpaper, clock and live workspace map alongside Bash", flush=True)
@@ -81,15 +127,18 @@ def exercise(cwd, image, frames, errors, compositor, panel, bash, daemon):
             type_line(session.seat, "shm way")
             app = focused(session, qs, shell, "org.freedesktop.weston.simple-shm", 2)
             require(app["workspace_id"] == original["workspace_id"], "Sidebar launched on another workspace")
+            switch_windows(session, stream, qs, shell, original, app)
             session.request({"Action": {"CloseWindow": {"id": app["id"]}}})
             restored = focused(session, qs, shell, "org.quickshell", 1)
             require(restored["id"] == original["id"], "Closing the application lost the terminal")
-            wait_for(session, captures(frames, niri, fresh=True, latest=True), BASE, lambda f: prompt(f) == empty,
-                     "Search input reached Bash or its empty prompt did not regain focus")
+            returned = wait_for(session, captures(frames, niri, fresh=True, latest=True), BASE,
+                                lambda f: ready(f) and prompt(f) is not None, "Bash input cursor did not return")
+            column = prompt(returned)
+            require(abs(column - empty) <= 1, f"Search moved the Bash cursor from column {empty} to {column}")
             type_line(session.seat, 'test "$USER" = linxnu || exit 44; test "$PWD" = /home/linxnu || exit 45; exit 43',
                       interval=0.05)
             status = shell.wait(timeout=40)
-            require(status == 43, f"Bash failed its account (44) or working directory (45) check ({status})")
+            require(status == 43, f"Stray input, wrong Linux account (44) or working directory (45), got {status}")
             print("PASS Pond kept search input out of Bash, launched a Wayland client and restored the shell", flush=True)
 
 
