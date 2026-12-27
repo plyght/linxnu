@@ -12,8 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from desktop_packages import (BASE_CACHE, BASE_INPUTS, BASE_LIBS, PROGRAMS, base_libraries, cache_libraries,
-                              matching_profile, regular)
+from desktop_packages import (BASE_CACHE, BASE_INPUTS, BASE_LIBS, BASE_PROFILES, PROGRAMS, base_libraries,
+                              cache_libraries, matching_profile, regular)
 from elf import MAX_IMAGES, NAME, require
 from installed import LauncherError, MissingPythonPackage, ReaderError, reader
 from access import interactive, open_partition, unprivileged
@@ -264,7 +264,7 @@ def installation(source, limit, required, *, linux=False, discover=False, gtk_gl
                                       hashlib.sha256(index.read_bytes()).hexdigest() != INDEXES[profile]):
             raise DesktopMismatch("The build directory has a different desktop index. Use a fresh checkout.")
         libraries = None
-        if profile == "aurora-262":
+        if profile in BASE_PROFILES:
             library_target(inputs=BASE_LIBS)
             try:
                 libraries = base_libraries(files, inputs=BASE_LIBS)

@@ -300,7 +300,7 @@ an existing name, rejected requests and a fresh read-only mount.
 
 Setup gets the verified build inputs and builds a reader before asking
 for the partition. Before compiling the desktop, the reader checks 184
-installed graphics files against all three profiles. These include Niri,
+installed graphics files against all five profiles. These include Niri,
 Quickshell, their libraries, Qt plugins and keyboard data. The check returns
 file fingerprints and status codes for fixed package paths. Setup lists
 missing, different or unreadable paths from the closest profile. It
@@ -344,10 +344,10 @@ the same metadata online and reads the archives by their original names.
 The Linux build remains available without GitHub artifacts.
 
 If inspection cannot identify a matching profile, stop. If it reports
-`aurora-262`, run the read-only `--aurora-libs` step below first. For
-`arch` or `aurora-262`, use a fresh build directory, export the indicated
-profile before `make partition-inputs` and keep it set throughout.
-The Mac generates the corresponding desktop index locally.
+`aurora-262` or `aurora-262-zlib-ng`, run the read-only `--aurora-libs`
+step below first. Use a fresh build directory, export the indicated profile
+before `make partition-inputs` and keep it set throughout. For profiles
+other than `aurora`, the Mac generates the desktop index locally.
 
 To prepare the installed commands and verify the desktop, supply the
 partition UUID locally at each prompt. Replace `NAME` with the regular
@@ -382,7 +382,11 @@ preparation and the read-only check if any files no longer match.
 The desktop CI jobs use `LINXNU_DESKTOP_PACKAGES=aurora`. This selects
 [Aurora's signed December 26 snapshot](https://github.com/aurora-silicon/alarm-aurora/releases/tag/testing-20261226.3)
 for libinput, libpipewire and Mesa's libgbm, plus Arch Linux ARM zlib 1.4
-and systemd-libs 263. The other files come from the
+and systemd-libs 263. The `aurora-zlib-ng` and `aurora-262-zlib-ng`
+profiles support Arch's zlib-ng-compat 2.3.3-1 with systemd-libs 263
+and 262 respectively. Each changes only the expected `libz.so.1` and
+its target in that build. Setup checks every desktop file and the
+matching instruction index. The other files come from the
 [pinned Arch Linux ARM packages](../loader/desktop_packages.json).
 Use a fresh project build directory and export the same setting for each
 build step on Linux and macOS. The default is `arch`. Changing the build
@@ -477,6 +481,13 @@ the same inode while the desktop was open. Two independent Aurora boots
 under QEMU and an intervening Linxnu session exchanged the edits described
 above on that same 4,822,401,024-byte Btrfs filesystem. The final read-only
 boot preserved the full digest. The data checksum check passed.
+
+A separate read-only run used [Aurora build 52066624318](https://github.com/aurora-silicon/alarm-aurora/releases/tag/payload-arch-minimal-52066624318).
+All 99 graphics inputs present matched the `aurora` profile, including
+93 of the 117 ELF files. The minimal installer lacked Niri and Quickshell.
+Its Bash 5.3.20 and cat ran against the mounted root. The whole filesystem
+digest stayed unchanged. The offline data check passed and the kernel
+and four modules matched the 7.4.0-aurora22 pins.
 
 On Linux, build the test init with `make build/aurora-boot-init` and
 use `python3 -B tests/aurora_boot.py --fd N` with an inherited read-only
@@ -594,7 +605,9 @@ commands.
 
 With `--setup --installed-apps`, the read-only inspector looks at
 up to 512 system launchers under `/usr/share/applications`. It reads
-up to 16 KiB per file, or 32 KiB for each of the two GNOME entries below.
+up to 16 KiB per file. Six larger GNOME entries have a 32 KiB limit.
+These are Calculator, File Roller, Nautilus, Text Editor, Disk Usage
+Analyzer and Clocks.
 Bash and any `--require` choices come first,
 followed by eligible graphical commands, Foot and terminal apps when
 available. Remaining slots go to the usual utilities. Discovery does
@@ -613,11 +626,13 @@ text. Entries that need a particular desktop or working directory are
 skipped. `Terminal=true` requires the verified Foot terminal. Built-in
 apps and explicit selections take priority within the 32-entry limit.
 
-Two known D-Bus launchers have a direct executable fallback. Linxnu
-recognizes `org.gnome.TextEditor.desktop` with `gnome-text-editor %U`
-and `org.gnome.Nautilus.desktop` with `nautilus --new-window %U`.
-It starts the verified executable alone, without any URL or flags.
-Other D-Bus launchers and arbitrary extra arguments are skipped.
+For ten GNOME [D-Bus launchers](../tools/applications.py), the filename
+and complete command must match a known entry. These include Calendar,
+Chess, Console, GHex, Loupe, Nautilus, Text Editor, Disk Usage Analyzer,
+Clocks and Fonts. For example, the Nautilus entry must specify
+`nautilus --new-window %U`. Linxnu starts only the verified executable
+without the URL or flags. It skips other D-Bus launchers and arbitrary
+arguments. A recognized launcher may still need unavailable services.
 The private Wayland session supplies `XDG_SESSION_TYPE=wayland`.
 Terminal-only sessions without a display leave that variable unset.
 

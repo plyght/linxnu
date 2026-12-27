@@ -9,7 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 import desktop_packages as desktop
 import unwind
-from desktop import graph
+from aurora import package_builds
+from desktop import INDEXES, graph
 from fetch import CACHE, KEYRING, verify
 
 
@@ -38,6 +39,14 @@ class PackageTests(unittest.TestCase):
         self.assertEqual({p for p in current if current[p] != base[p]}, set(desktop.BASE_LIBS))
         self.assertEqual(len({p for p in current if current[p] != arch[p]}), 4)
         self.assertEqual(len({p for p in arch if arch[p] != base[p]}), 6)
+        self.assertEqual(profiles.keys(), INDEXES.keys())
+        zlib = Path("usr/lib/libz.so.1")
+        for profile in ("aurora", "aurora-262"):
+            variant = profile + "-zlib-ng"
+            self.assertEqual(profiles[variant], profiles[profile] | {zlib: arch[zlib]})
+            builds = package_builds(variant)
+            self.assertEqual(builds, package_builds(profile) | {zlib: package_builds("arch")[zlib]})
+            self.assertNotEqual(INDEXES[variant], INDEXES[profile])
 
     def test_closure(self):
         observed = set()

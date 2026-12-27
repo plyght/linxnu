@@ -23,7 +23,8 @@ MEMBER = re.compile(r"usr/(bin/(niri|quickshell)|lib/(libproxy/)?[a-zA-Z0-9]"
                     r"[a-zA-Z0-9_.+-]{0,95}\.so(\.[a-zA-Z0-9_.-]+)?)")
 DIGEST = re.compile("[0-9a-f]{64}")
 PROFILE = os.environ.get("LINXNU_DESKTOP_PACKAGES", "arch")
-PROFILES = ("arch", "aurora", "aurora-262")
+PROFILES = ("arch", "aurora", "aurora-262", "aurora-zlib-ng", "aurora-262-zlib-ng")
+BASE_PROFILES = ("aurora-262", "aurora-262-zlib-ng")
 AURORA = PROFILE in PROFILES[1:]
 AURORA_RELEASE = "https://github.com/aurora-silicon/alarm-aurora/releases/download/testing-20261226.3"
 AURORA_REPO = "https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/2757f4f54f369638af1f15d65ae035818ec5cdea"
@@ -85,7 +86,7 @@ def validate(packages):
 
 
 def desktop_packages(profile):
-    require(profile in PROFILES, "Use LINXNU_DESKTOP_PACKAGES=arch, aurora or aurora-262")
+    require(profile in PROFILES, "Expected LINXNU_DESKTOP_PACKAGES to be one of " + ", ".join(PROFILES))
     packages = json.loads(checked(MANIFEST.read_bytes(), PIN, "desktop manifest"))
     if profile != "arch":
         manifest = MANIFEST.with_name("aurora_packages.json")
@@ -94,12 +95,15 @@ def desktop_packages(profile):
             original, = (k for k, item in packages.items() if item["members"].keys() == spec["members"].keys())
             require(key.startswith(("aurora/", "core/zlib-")) and original.startswith("extra/"),
                     "unexpected Aurora replacement")
+            if profile.endswith("-zlib-ng") and key.startswith("core/zlib-"):
+                require(original.startswith("extra/zlib-ng-compat-"), "unexpected zlib provider")
+                continue
             del packages[original]
             packages[key] = spec
     files = validate(packages)
     aliases = {Path(name): Path(source) for spec in packages.values()
                for name, (source, _, _) in spec["members"].items() if name != source}
-    if profile == "aurora-262":
+    if profile in BASE_PROFILES:
         current, = (key for key in packages if key.startswith("core/systemd-libs-"))
         require(set(map(Path, packages[current]["members"])) == BASE_LIBS.keys(), "unexpected systemd library set")
         del packages[current]
@@ -311,7 +315,7 @@ def fetch(offline=False):
             finally:
                 for job in jobs.values():
                     job.cancel()
-        if PROFILE == "aurora-262":
+        if PROFILE in BASE_PROFILES:
             require(not BASE_CACHE.is_symlink() and BASE_CACHE.is_dir(), "Prepare the Aurora 262 libraries first")
             for path, (member, size, digest) in BASE_LIBS.items():
                 with (stage / path).open("xb") as output:

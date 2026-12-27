@@ -16,7 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { QUEUE_SIZE = 512, CHECK_MOVES = 24 };
+enum { QUEUE_SIZE = 512, CHECK_MOVES = 24, LINK_IDLE_TICKS = 2 };
 
 @interface LXSeat : NSView {
     NSTrackingArea *_area;
@@ -429,6 +429,7 @@ static int desktopVisible(struct samples total, size_t width, size_t height) {
     struct lx_delivery _delivery;
     CGSize _requested, _first;
     unsigned _completed, _resized;
+    unsigned _idleTicks, _linkStarts, _linkPauses, _visibilityPauses;
     BOOL _closing, _running, _fullscreen, _check, _requestedClose;
     BOOL _clipboard;
     BOOL _verifyDrawable, _verifySidebar, _verifyCube, _verified, _entered;
@@ -509,6 +510,8 @@ static int present(void *context, const struct lx_frame *frame) {
                         _delivery.eager,_delivery.linked,_cancelledTick);
     fprintf(stderr,"Metal hidden frames %llu, cancelled before submission %llu, suspended link waits %llu\n",
             _delivery.hidden,_delivery.cancelled,_delivery.bypassed);
+    if (_check && !_pacing) fprintf(stderr,"AppKit display link starts %u, idle pauses %u, visibility pauses %u\n",
+                                     _linkStarts,_linkPauses,_visibilityPauses);
     [_view disconnect];
     if (_exportSocket >= 0) { close(_exportSocket); _exportSocket = -1; }
     if (_dropSocket >= 0) { close(_dropSocket); _dropSocket = -1; }
@@ -608,6 +611,13 @@ static int present(void *context, const struct lx_frame *frame) {
         if (self->_suspended && self->_running && !self->_closing) [self retirePending];
     });
 }
+- (void)armLink {
+    _idleTicks = 0;
+    if (_link.paused) {
+        ++_linkStarts;
+        _link.paused = NO;
+    }
+}
 - (void)updateVisibility {
     if (!_running || _closing) return;
     BOOL hidden = _asleep || [NSApp isHidden] || ![_window isVisible] || [_window isMiniaturized] || !_window.screen ||
@@ -615,6 +625,7 @@ static int present(void *context, const struct lx_frame *frame) {
     if (hidden == _suspended) return;
     _suspended = hidden;
     if (hidden) {
+        if (!_link.paused) ++_visibilityPauses;
         _link.paused = YES;
         if (lx_delivery_suspend(&_delivery)) [self complete:LX_WAIT_LINK];
         [self deferHidden];
@@ -625,7 +636,7 @@ static int present(void *context, const struct lx_frame *frame) {
         if (_check && _didHide && requested)
             fputs("AppKit requested a Linux redraw after restoring the window\n",stderr);
         if (!_check && !_closing && [_window isKeyWindow]) [_view focus];
-        if (!_closing && (_pending.image || _pacing)) _link.paused = NO;
+        if (!_closing && (_pending.image || _pacing)) [self armLink];
     }
 }
 - (int)submit:(const struct lx_frame *)image {
@@ -642,7 +653,7 @@ static int present(void *context, const struct lx_frame *frame) {
             [self updateVisibility];
         }
         if (self->_suspended) { [self deferHidden]; return; }
-        if (self->_link.paused) self->_link.paused = NO;
+        [self armLink];
         if (self->_eager) [self encodeOnHandoff:YES];
     });
     dispatch_semaphore_wait(_released,DISPATCH_TIME_FOREVER);
@@ -724,13 +735,15 @@ static int present(void *context, const struct lx_frame *frame) {
     if (_suspended || _closing) return;
     if (_pacing) [_metrics displayLink:link.timestamp];
     if (_delivery.waiting & LX_WAIT_LINK) {
-        if (!_pacing) link.paused = YES;
         [self complete:LX_WAIT_LINK];
         return;
     }
     if (!_pending.image) {
         if (_pacing) [_metrics idle];
-        else link.paused = YES;
+        else if (++_idleTicks == LINK_IDLE_TICKS) {
+            ++_linkPauses;
+            link.paused = YES;
+        }
         return;
     }
     [self encodeOnHandoff:NO];
@@ -741,7 +754,6 @@ static int present(void *context, const struct lx_frame *frame) {
         if (!early) [_metrics timeout];
         return;
     }
-    if (!_pacing && !early) _link.paused = YES;
     struct lx_frame frame = _pending;
     _pending.image = 0;
     id<MTLCommandBuffer> command = [_projector draw:frame.image to:drawable.texture];

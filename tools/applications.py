@@ -25,13 +25,23 @@ XTERM = (TERMINAL_ENV + b"SHELL=/usr/bin/bash exec /usr/bin/xterm -ut -xrm '*pty
 EDITORS = {"mg": b"/usr/bin/mg -n", "nano": b"/usr/bin/nano -I"}
 DOCUMENT_EDITORS = {b"L": "l3afpad", b"G": "gnome-text-editor"}
 GNOME_LAUNCHERS = {
+    "org.gnome.Calendar": ("gnome-calendar", "%U"),
+    "org.gnome.Chess": ("gnome-chess", "%U"),
+    "org.gnome.Console": ("kgx",),
+    "org.gnome.GHex": ("ghex", "%F"),
+    "org.gnome.Loupe": ("loupe", "%U"),
     "org.gnome.Nautilus": ("nautilus", "--new-window", "%U"),
     "org.gnome.TextEditor": ("gnome-text-editor", "%U"),
+    "org.gnome.baobab": ("baobab", "%U"),
+    "org.gnome.clocks": ("gnome-clocks",),
+    "org.gnome.font-viewer": ("gnome-font-viewer", "%u"),
 }
+LARGE_LAUNCHERS = {"org.gnome.Calculator", "org.gnome.FileRoller", "org.gnome.Nautilus", "org.gnome.TextEditor",
+                   "org.gnome.baobab", "org.gnome.clocks"}
 DEFAULT_DESKTOP = 16384
 MAX_DESKTOP = 32768
 MAX_LAUNCHERS = 512
-MAX_INVENTORY = MAX_LAUNCHERS * (3 + 63 + DEFAULT_DESKTOP) + len(GNOME_LAUNCHERS) * (MAX_DESKTOP - DEFAULT_DESKTOP)
+MAX_INVENTORY = MAX_LAUNCHERS * (3 + 63 + DEFAULT_DESKTOP) + len(LARGE_LAUNCHERS) * (MAX_DESKTOP - DEFAULT_DESKTOP)
 MAX_APPS = 32
 X11_SUPPORT = ("Xwayland", "xkbcomp")
 APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}")
@@ -172,7 +182,7 @@ def desktop_terms(data):
 
 
 def desktop_limit(stem):
-    return MAX_DESKTOP if stem in GNOME_LAUNCHERS else DEFAULT_DESKTOP
+    return MAX_DESKTOP if stem in LARGE_LAUNCHERS else DEFAULT_DESKTOP
 
 
 def desktop_command(data, *, stem=None):

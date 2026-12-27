@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "loader"))
 from access import AUTHOPEN, received
 from clients import CLIENTS, applications
 from compose import BUS_CLIENTS, PROFILES, PROGRAM_ORDER, PYCONFIG, PYDOC, UTILITIES
-from desktop_packages import AURORA, BASE_CACHE, BASE_INPUTS, PROFILE, WAYLAND_SERVER, matching_profile, regular
+from desktop_packages import (AURORA, BASE_CACHE, BASE_INPUTS, BASE_PROFILES, PROFILE, WAYLAND_SERVER, matching_profile,
+                              regular)
 from installed import Files, ReaderError, launcher_records, mounted, reader
 from media import (BUILD, RELEASED, DesktopMismatch, MountCancelled, check_commands, check_desktop, check_desktop_programs,
                    choose_partition, probe_report,
@@ -162,16 +163,54 @@ def check_setup_kit():
 
 
 def check_graphics_profiles():
-    from desktop_inputs import graphics
+    from desktop_inputs import LINK_PROFILES, compare, graphics
 
-    for index, (name, spec) in enumerate(graphics().items(), 1):
-        records = b"".join(bytes([index if target else 0]) + bytes.fromhex(checksum)
-                           for _, (checksum, target) in sorted(spec.items()))
+    profiles = graphics()
+    paths = sorted(profiles["arch"])
+
+    def packet(name):
+        result = bytearray()
+        for path in paths:
+            checksum, target = profiles[name][path]
+            links = [profiles[profile][path][1] for profile in LINK_PROFILES]
+            result.append(links.index(target) + 1 if target else 0)
+            result.extend(bytes.fromhex(checksum))
+        return result
+
+    def inspect(records, check=check_desktop_programs):
         peer, client = socket.socketpair()
         with peer, client:
-            peer.sendall(len(records).to_bytes(8, "little") + records)
-            require(check_desktop_programs(Files(client)) == name, f"Wrong profile for {name} graphics inputs")
-    print("PASS identified all three pinned desktop profiles from their graphics fingerprints")
+            peer.sendall(struct.pack("<q", len(records)) + records)
+            return check(Files(client))
+
+    for name in profiles:
+        require(inspect(packet(name)) == name, f"Wrong profile for {name} graphics inputs")
+    name = "aurora-262-zlib-ng"
+    mixed = packet(name)
+    offset = 33 * paths.index(Path("usr/lib/libudev.so.1"))
+    mixed[offset:offset + 33] = packet("aurora-zlib-ng")[offset:offset + 33]
+    wrong = packet(name)
+    library = Path("usr/lib/libz.so.1")
+    offset = 33 * paths.index(library)
+    wrong[offset] = 2
+    for data in (mixed, wrong):
+        try:
+            inspect(data)
+        except DesktopMismatch:
+            continue
+        raise AssertionError("Accepted mixed systemd libraries or a mismatched zlib link")
+    for code, reason in ((4, "Missing"), (5, "Could not verify")):
+        wrong[offset] = code
+        total, results = inspect(wrong, compare)
+        require(total == 184 and results[name][reason] == [library], "Misidentified an unavailable graphics file")
+    wrong[offset] = 6
+    try:
+        inspect(wrong)
+    except ReaderError:
+        pass
+    else:
+        raise AssertionError("Accepted an unknown graphics status")
+    print(f"PASS identified all {len(profiles)} pinned desktop profiles from their graphics fingerprints")
 
 
 def check_shell_records():
@@ -474,7 +513,7 @@ def images(command):
                 check_summary(files)
                 if os.environ.get("POND_SOURCE"):
                     require(check_desktop_programs(files) == PROFILE, "Wrong graphical file profile")
-            if PROFILE != "aurora-262":
+            if PROFILE not in BASE_PROFILES:
                 try:
                     prepare_libraries(mounted(command, image))
                 except DesktopMismatch as error:

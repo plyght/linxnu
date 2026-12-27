@@ -12,7 +12,7 @@ import pond
 import qt
 import qt_egl
 import root_ui
-from desktop_packages import BASE_LIBS, PROFILES, desktop_packages, require
+from desktop_packages import BASE_LIBS, BASE_PROFILES, PROFILES, desktop_packages, require
 from fetch import checked
 from usr_files import entry, measure
 
@@ -78,7 +78,7 @@ def package_builds(profile):
 
     packages, _, _ = desktop_packages(profile)
     builds = {Path(path): label(key) for key, spec in packages.items() for path in spec["members"]}
-    if profile == "aurora-262":
+    if profile in BASE_PROFILES:
         builds.update(dict.fromkeys(BASE_LIBS, "systemd-libs-262"))
     for key, (_, _, *members) in catalog.PACKAGES.items():
         for member, name, _ in members:

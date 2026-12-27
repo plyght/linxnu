@@ -18,6 +18,8 @@ INDEXES = {
     "arch": "2ec1958643def34ea1871e8eaf026ff6f4d2db903a575aed2cbfd2f5022b77db",
     "aurora": "aa224ba1fb5963ac9676a0f6c560ab1912d476177959092a95203adb5342a121",
     "aurora-262": "a4903f87088680919c8746c6e022a6f48011226a936052f6558f606c92e956a2",
+    "aurora-zlib-ng": "4124d618fb8a0b59658a4e7ef44cbe86cafa2afb1102a8f9472a650a014f441c",
+    "aurora-262-zlib-ng": "b922f8fdf14d884f2f5bbf64274df6bdd6d30dd055944306457715e5d6719f41",
 }
 INDEX = INDEXES[PROFILE]
 INDEX_PATH = Path("build/desktop-index.json")

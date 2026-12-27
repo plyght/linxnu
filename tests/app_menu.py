@@ -61,6 +61,7 @@ def check_inventory():
 def check_metadata():
     check_inventory()
     check_gnome_launchers()
+    check_more_launchers()
     entry = b"[Desktop Entry]\nType=Application\nName=nnn\n"
     data = (entry + b"Comment=Terminal file manager\nExec=nnn %f\nTerminal=true\n"
             b"Keywords=File;Manager;Management;Explorer;Launcher\n")
@@ -121,6 +122,47 @@ def check_gnome_launchers():
     require(not desktop_candidates({"org.example.Editor": direct.ljust(16385)}, programs),
             "Extended size allowance leaked to unrelated launchers")
     print("PASS GNOME desktop IDs and argument-free commands")
+
+
+def check_more_launchers():
+    samples = (
+        ("Calendar", "gnome-calendar %U", 10992, True),
+        ("Chess", "gnome-chess %U", 10329, True),
+        ("Console", "kgx", 12541, True),
+        ("GHex", "ghex %F", 8571, True),
+        ("Loupe", "loupe %U", 8382, True),
+        ("baobab", "baobab %U", 19073, True),
+        ("clocks", "gnome-clocks", 23148, True),
+        ("font-viewer", "gnome-font-viewer %u", 11064, True),
+        ("Calculator", "gnome-calculator", 18241, False),
+        ("FileRoller", "file-roller %U", 19751, False),
+    )
+    launchers = {}
+    programs = {}
+    for app, command, size, activated in samples:
+        stem = "org.gnome." + app
+        name = command.split()[0]
+        programs[name] = False
+        entry = f"[Desktop Entry]\nType=Application\nName={app}\nExec={command}\n".encode()
+        if activated:
+            entry += b"DBusActivatable=true\n"
+            for changed in (entry.replace(b"Exec=", b"Exec=env "), entry.replace(b"Exec=", b"Exec=sh -c "),
+                            entry.replace(b"\nDBus", b" --tab\nDBus"), entry + b"Terminal=true\n",
+                            entry + b"NoDisplay=true\n", entry + b"Hidden=true\n", entry + b"NotShowIn=GNOME;\n"):
+                require(not desktop_candidates({stem: changed}, (*programs, "env", "sh")),
+                        "Altered D-Bus launcher reached the menu")
+            require(not desktop_candidates({"org.example." + app: entry}, programs), "Unknown D-Bus desktop ID")
+        launchers[stem] = (entry + b"[Desktop Action Tab]\nName=New\nExec=kgx --tab\n").ljust(size)
+        limit = 32768 if size > 16384 else 16384
+        require(not desktop_candidates({stem: entry.ljust(limit + 1)}, programs), "Exceeded desktop entry limit")
+    require(desktop_candidates(launchers, programs) == programs and
+            menu_commands(tuple(programs), extra=tuple(programs.items())) ==
+            {name: b"exec /usr/bin/" + name.encode() for name in programs},
+            "Installed applications must start without desktop action arguments")
+    require(not desktop_candidates(launchers, ()) and
+            not desktop_candidates(launchers | dict.fromkeys(programs, b""), programs),
+            "Missing program or invalid same-name launcher reached the menu")
+    print("PASS ten additional Arch desktop entries with argument-free commands and bounded reads")
 
 
 def click(session, x, y):

@@ -117,7 +117,8 @@ def prepare_kit(path, build):
 
 
 def prepare(revision, build, profile, archives=None):
-    require(profile in ("arch", "aurora", "aurora-262", "auto"), "Unknown desktop package build")
+    require(profile in ("arch", "aurora", "aurora-262", "aurora-zlib-ng", "aurora-262-zlib-ng", "auto"),
+            "Unknown desktop package build")
     run, items = artifacts(revision)
     with staging(build) as folder:
         for name, item in items.items():

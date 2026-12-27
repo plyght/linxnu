@@ -75,6 +75,12 @@ def metal_report(log, eager, timing, summary=None):
         require(hidden > 0, "Missing hidden-window test")
         require(b"AppKit requested a Linux redraw after restoring the window" in log,
                 "Missing redraw request when the hidden window returned")
+        starts, pauses, visibility = fields(
+            rb"^AppKit display link starts (\d+), idle pauses (\d+), visibility pauses (\d+)$")
+        require(pauses > 0 and starts - pauses - visibility in (0, 1),
+                "The display link failed to idle or restarted during active delivery")
+        print(f"PASS AppKit used {starts} display link starts and {pauses} idle pauses for {completed} frames",
+              flush=True)
     submitted, shown, dropped, pending, idle, timeouts = fields(
         rb"^Metal submitted (\d+), shown (\d+), dropped (\d+), unreported (\d+), idle ticks (\d+), no drawable (\d+)$")
     rows = re.findall(rb"^Metal drawable (\d+) (?:presented ([1-9]\d*) us|(dropped|unreported))$", log, re.MULTILINE)

@@ -7,7 +7,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import aurora
 import pond
-from desktop_packages import PROFILES, require
+from desktop_packages import require
+
+LINK_PROFILES = ("arch", "aurora", "aurora-262")
 
 
 def graphics():
@@ -15,9 +17,12 @@ def graphics():
     for spec in profiles.values():
         for path in aurora.SHELL:
             del spec[path]
-    require(len(PROFILES) == 3 and len(profiles["arch"]) == 184 and
+    require(len(LINK_PROFILES) == 3 and len(profiles["arch"]) == 184 and
             all(spec.keys() == profiles["arch"].keys() for spec in profiles.values()),
             "Unexpected graphics profile paths")
+    for path in profiles["arch"]:
+        targets = {profiles[name][path][1] for name in LINK_PROFILES}
+        require(all(spec[path][1] in targets for spec in profiles.values()), "Unrepresented graphics package link")
     return profiles
 
 
@@ -25,7 +30,7 @@ def table():
     profiles = graphics()
     print("const char *const lx_graphics[][4] = {")
     for path in sorted(profiles["arch"]):
-        entries = [path, *(profiles[name][path][1] for name in PROFILES)]
+        entries = [path, *(profiles[name][path][1] for name in LINK_PROFILES)]
         for entry in filter(None, entries):
             require(re.fullmatch(r"usr/(bin|lib|share)/[A-Za-z0-9_.+/-]+", str(entry)) and
                     ".." not in entry.parts and len(str(entry)) < 95, "Invalid graphics input path")
@@ -84,8 +89,8 @@ def compare(files):
             observations[path] = None
         elif status == 5:
             continue
-        elif status <= len(PROFILES):
-            target = profiles[PROFILES[status - 1]][path][1] if status else path
+        elif status <= len(LINK_PROFILES):
+            target = profiles[LINK_PROFILES[status - 1]][path][1] if status else path
             if target is None:
                 raise ReaderError("Invalid graphics package link")
             observations[path] = None, data[offset + 1:offset + 33].hex(), target
