@@ -196,7 +196,6 @@ int lx_metal_wait(id<MTLCommandBuffer> command, uint32_t token) {
 }
 
 #if defined(LX_METAL_EXPORT) || defined(LINXNU_WINIT)
-static id<MTLComputePipelineState> transfer_pipeline;
 static id<MTLCommandQueue> transfer_queue;
 static int initialized, pipeline;
 static unsigned submitted, completed, deferred, blocked, samples;
@@ -222,6 +221,7 @@ static int finish_transfer(id<MTLCommandBuffer> command) {
 }
 
 #ifdef LX_METAL_EXPORT
+static id<MTLComputePipelineState> transfer_pipeline;
 static id<MTLCommandBuffer> pending_export;
 static id<MTLBuffer> transfer_buffers[EXPORT_SLOTS];
 static void *transfer_pixels[EXPORT_SLOTS];
@@ -240,31 +240,20 @@ static int start_transfer(void) {
     const char *tracking = getenv("LINXNU_METAL_UPLOAD");
     if (schedule && !strcmp(schedule,"1") && tracking && !strcmp(tracking,"verify")) pipeline = 1;
 #endif
+#ifdef LX_METAL_EXPORT
     NSString *code =
         @"#include <metal_stdlib>\n"
         "using namespace metal;\n"
-#ifdef LX_METAL_EXPORT
         "kernel void export_bgra(texture2d<float,access::read> src [[texture(0)]],\n"
         "                        device uchar4 *dst [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
         "    uint w = src.get_width(), h = src.get_height();\n"
         "    if (p.x >= w || p.y >= h) return;\n"
         "    float4 pixel = src.read(uint2(p.x,h-1-p.y));\n"
         "    dst[p.y*w+p.x] = uchar4(round(pixel.bgra*255.0f));\n"
-#else
-        "kernel void import_bgra(texture2d<float,access::write> dst [[texture(0)]],\n"
-        "                        device const uchar4 *src [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
-        "    uint w = dst.get_width(), h = dst.get_height();\n"
-        "    if (p.x >= w || p.y >= h) return;\n"
-        "    dst.write(float4(src[p.y*w+p.x].bgra)/255.0f,p);\n"
-#endif
         "}\n";
     NSError *error = nil;
     id<MTLLibrary> library = [renderer_device newLibraryWithSource:code options:nil error:&error];
-#ifdef LX_METAL_EXPORT
     id<MTLFunction> kernel = [library newFunctionWithName:@"export_bgra"];
-#else
-    id<MTLFunction> kernel = [library newFunctionWithName:@"import_bgra"];
-#endif
     if (kernel) transfer_pipeline = [renderer_device newComputePipelineStateWithFunction:kernel error:&error];
     if (!transfer_pipeline || transfer_pipeline.maxTotalThreadsPerThreadgroup < 64) {
         fprintf(stderr,"Metal shared buffer pipeline unavailable: %s\n",
@@ -272,6 +261,7 @@ static int start_transfer(void) {
         transfer_pipeline = nil;
         return 0;
     }
+#endif
     transfer_queue = [renderer_device newCommandQueue];
     if (!transfer_queue) fputs("Metal shared buffer queue unavailable\n",stderr);
     return transfer_queue != nil;
@@ -382,6 +372,7 @@ static int export_frame(unsigned i, size_t width, size_t height) {
 #else
 static id<MTLSharedEvent> import_event;
 static uint64_t import_signal;
+static unsigned long long blit_bytes;
 static PFNEGLWAITSYNCPROC wait_sync;
 
 static int finish_import(void *task) {
@@ -438,25 +429,50 @@ static int schedule_import(EGLDisplay display, unsigned long peer, id<MTLCommand
     return 1;
 }
 
-static id<MTLTexture> snapshot_texture(EGLDisplay display, unsigned long peer, id<MTLBuffer> source,
-                                       size_t width, size_t height, int verify) {
+static id<MTLTexture> snapshot_target(size_t width, size_t height) {
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:width height:height mipmapped:NO];
     desc.storageMode = MTLStorageModeShared;
     desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget |
                  MTLTextureUsagePixelFormatView;
-    id<MTLTexture> texture = [renderer_device newTextureWithDescriptor:desc];
-    if (!texture) return nil;
+    return [renderer_device newTextureWithDescriptor:desc];
+}
+
+static id<MTLCommandBuffer> snapshot_blit(id<MTLBuffer> source, id<MTLTexture> texture) {
+    size_t width = texture.width, height = texture.height;
+    if (!width || width > 8192 || !height || height > 8192 || source.length < width*height*4) return nil;
     id<MTLCommandBuffer> command = [transfer_queue commandBuffer];
-    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    id<MTLBlitCommandEncoder> encoder = [command blitCommandEncoder];
     if (!encoder) return nil;
-    [encoder setComputePipelineState:transfer_pipeline];
-    [encoder setTexture:texture atIndex:0];
-    [encoder setBuffer:source offset:0 atIndex:0];
-    [encoder dispatchThreadgroups:MTLSizeMake((width+7)/8,(height+7)/8,1)
-             threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [encoder copyFromBuffer:source sourceOffset:0 sourceBytesPerRow:width*4 sourceBytesPerImage:0
+                 sourceSize:MTLSizeMake(width,height,1) toTexture:texture destinationSlice:0
+           destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
     [encoder endEncoding];
-    if (!schedule_import(display,peer,command,verify)) return nil;
+    return command;
+}
+
+static int probe_snapshot(void) {
+    enum { width = 67, height = 5 };
+    unsigned char input[width*height*4], copy[sizeof input] = {0};
+    for (size_t i=0; i<sizeof input; ++i) input[i] = (unsigned char)(i*37);
+    id<MTLBuffer> buffer = [renderer_device newBufferWithBytes:input length:sizeof input
+                                                     options:MTLResourceStorageModeShared];
+    id<MTLTexture> texture = snapshot_target(width,height);
+    id<MTLCommandBuffer> command = snapshot_blit(buffer,texture);
+    if (!command) return 0;
+    [command commit];
+    [command waitUntilCompleted];
+    if (command.status != MTLCommandBufferStatusCompleted) return 0;
+    [texture getBytes:copy bytesPerRow:width*4 fromRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0];
+    return !memcmp(input,copy,sizeof input);
+}
+
+static id<MTLTexture> snapshot_texture(EGLDisplay display, unsigned long peer, id<MTLBuffer> source,
+                                       size_t width, size_t height, int verify) {
+    id<MTLTexture> texture = snapshot_target(width,height);
+    id<MTLCommandBuffer> command = snapshot_blit(source,texture);
+    if (!command || !schedule_import(display,peer,command,verify)) return nil;
+    blit_bytes += width*height*4;
     if (verify) {
         size_t bytes = width*height*4;
         void *copy = malloc(bytes);
@@ -626,7 +642,7 @@ int lx_metal_probe(void) {
                  extension(extensions,"EGL_ANGLE_metal_shared_event_sync") &&
                  [renderer_device newSharedEvent] != nil && start_transfer() && pipeline;
 #ifdef LINXNU_WINIT
-        ok = ok && wait_sync && extension(extensions,"EGL_ANGLE_metal_texture_client_buffer") &&
+        ok = ok && probe_snapshot() && wait_sync && extension(extensions,"EGL_ANGLE_metal_texture_client_buffer") &&
              lx_egl_resolve("eglCreateImageKHR") && lx_egl_resolve("eglDestroyImageKHR") &&
              lx_egl_resolve("glEGLImageTargetTexture2DOES");
 #endif
@@ -703,13 +719,16 @@ int lx_metal_finish(void) {
         const char *stage = "export";
 #else
         const char *stage = "import";
+        fprintf(stderr,"Metal BGRA blits %u snapshots, %llu bytes\n",submitted,blit_bytes);
 #endif
         fprintf(stderr,"Metal %s %u submitted, %u deferred, %u completed, %u CPU waits, %.1f us total wait, "
                        "%u GPU samples, %.1f us total GPU\n",stage,submitted,deferred,completed,blocked,
                 (double)wait_ns/1000,samples,gpu_seconds*1e6);
         if (submitted != completed) ok = 0;
     }
+#ifdef LX_METAL_EXPORT
     transfer_pipeline = nil;
+#endif
     transfer_queue = nil;
 #endif
     if (!ok) fprintf(stderr,"Metal Wayland render failed (EGL %#x)\n",egl_error());

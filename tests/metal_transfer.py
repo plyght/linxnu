@@ -30,8 +30,9 @@ def check_upload(log, cpu, total):
     report = re.findall(rb"Niri shared uploads (\d+) Metal snapshots, (\d+) native uploads, "
                         rb"(\d+)/(\d+) pools verified, (\d+) bytes matched", log)
     sizes = [(int(w), int(h)) for w, h in re.findall(rb"Niri verified BGRA pool (\d+)x(\d+)", log)]
+    blits = re.findall(rb"Metal BGRA blits (\d+) snapshots, (\d+) bytes", log)
     if cpu:
-        if report or sizes:
+        if report or sizes or blits:
             raise ValueError("Forced CPU transfer attempted a Metal import")
         return
     if len(report) != 1:
@@ -44,6 +45,8 @@ def check_upload(log, cpu, total):
     submitted = re.findall(rb"Weston EGL submitted (\d+) BGRA bytes", log)
     if len(submitted) != 1 or int(submitted[0]) != count or not count:
         raise ValueError("Niri upload bytes disagree with negotiated sizes")
+    if blits != [(report[0][0], submitted[0])]:
+        raise ValueError("Metal blits disagree with the Weston frame and byte counts")
     print(f"PASS {gpu} Niri Metal snapshots across {pools} verified pools, {count} bytes", flush=True)
 
 

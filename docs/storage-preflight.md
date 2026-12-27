@@ -500,7 +500,11 @@ command set, build `make mac-metal-buffers POND_SOURCE=build/pond`.
 Add `--metal-buffers` to `--desktop` to require Metal transfers. Before
 reading the partition ID, the launcher verifies the local signatures and
 checks Metal support in Niri, Quickshell and any selected GLES command
-runner. A failed check stops the launch. The same
+runner. Niri tries a 67 by 5 pixel BGRA image with tightly packed rows.
+It uses a [Metal buffer-to-texture copy](https://developer.apple.com/documentation/metal/mtlblitcommandencoder)
+and compares all the bytes. During normal display, it uses the same copy
+for registered BGRA frames and waits for completion before releasing
+the source buffer. A failed check stops the launch. The same
 installed file checks apply in either mount mode. Programs run as
 part of the host user session. Only use software and files you trust.
 

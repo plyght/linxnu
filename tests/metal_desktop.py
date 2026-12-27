@@ -80,6 +80,8 @@ def check(log, metal, *, wallpaper=False):
     require(exported == total and records(log, rb"Niri Metal transfers (\d+) snapshots, (\d+) pools, "
                                               rb"(\d+) BGRA bytes") == [(total, pools, size)],
             "Niri and its Metal clients disagree on frames, byte count or pools")
+    require(records(log, rb"Metal BGRA blits (\d+) snapshots, (\d+) bytes") == [(total, size)],
+            "Metal blits disagree with the app and panel frame and byte counts")
     require(records(log, rb"Metal import (\d+) submitted, (\d+) deferred, (\d+) completed")
             == [(total, total, total)] and b"Wayland producer sync Metal shared event" in log,
             "Missing import completions or display fence")
