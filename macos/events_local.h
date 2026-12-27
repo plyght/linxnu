@@ -786,18 +786,18 @@ static int display_key(const char *path, size_t size) {
     return (int)key + 16 * abstract;
 }
 
-static int display_peer(int link, int *pid) {
-    int fd = receive_command_peer(link, 'X');
-    if (fd < 0) return -1;
+static int display_identity(int fd) {
     int32_t id = 0;
-    ssize_t n;
-    do n = recv(fd, &id, sizeof id, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
-    if (n != sizeof id || id <= 0) {
-        close(fd);
-        return -1;
+    int64_t until = lx_pool_ms() + 10000;
+    for (size_t offset = 0; offset < sizeof id;) {
+        ssize_t n = recv(fd, (unsigned char *)&id + offset, sizeof id - offset, MSG_DONTWAIT);
+        if (!n) return -1;
+        if (n < 0) {
+            if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+            if (!lx_pool_wait(fd, POLLIN, until)) return -1;
+        } else offset += (size_t)n;
     }
-    *pid = id;
-    return fd;
+    return id > 0 ? id : -1;
 }
 
 static long display_request(struct object *o, int key, int bind_name, const char *path) {
@@ -818,10 +818,13 @@ static long display_request(struct object *o, int key, int bind_name, const char
         o->handle = pair[0];
         o->display_listener = 1;
     } else {
-        int peer = display_peer(pair[0], &o->peer_pid);
-        close(pair[0]);
-        if (peer < 0) return -111;
-        o->handle = peer;
+        int pid = lx_pool_reply(pair[0], 'X', NULL) ? display_identity(pair[0]) : -1;
+        if (pid < 0) {
+            close(pair[0]);
+            return -111;
+        }
+        o->peer_pid = pid;
+        o->handle = pair[0];
         o->kind = PEER;
     }
     char *address = bind_name ? o->address : o->peer;
@@ -973,13 +976,12 @@ static long accept_local(const word *r, thread_range valid, int fd, struct objec
                 if (rc) return rc;
                 continue;
             }
-            int pid;
-            int stream = display_peer(o->handle, &pid);
-            if (stream < 0) return -103;
+            int stream = receive_command_peer(o->handle, 'X');
+            int pid = display_identity(o->handle);
             refresh(o, IN);
-            if (!lx_pool_tag(o->handle, 'A', -1)) {
-                close(stream);
-                return -5;
+            if (!lx_pool_tag(o->handle, 'A', -1) || pid < 0 || stream < 0) {
+                if (stream >= 0) close(stream);
+                return -103;
             }
             int accepted = make_local(PEER, flags, stream);
             if (accepted < 0) {

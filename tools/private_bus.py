@@ -107,15 +107,18 @@ class DisplayListener:
     def connect(self, peer, pid):
         if not self.credit:
             return False
-        server, client = socket.socketpair()
-        with server, client:
-            if (client.send(struct.pack("<i", pid), socket.MSG_DONTWAIT) != 4 or
-                    server.send(struct.pack("<i", self.pid), socket.MSG_DONTWAIT) != 4):
-                return False
-            if socket.send_fds(self.channel, [b"X"], [server.fileno()]) != 1:
-                return False
-            self.credit -= 1
-            return socket.send_fds(peer, [b"X"], [client.fileno()]) == 1
+        if socket.send_fds(self.channel, [b"X"], [peer.fileno()]) != 1:
+            return False
+        self.credit -= 1
+        try:
+            peer.sendall(struct.pack("<ci", b"X", self.pid))
+        except OSError:
+            pid = 0
+        try:
+            self.channel.sendall(struct.pack("<i", pid))
+        except OSError:
+            self.channel.close()
+        return True
 
 
 class SessionBus:
@@ -232,7 +235,8 @@ class SessionBus:
                     anonymous = (peer.family == socket.AF_UNIX and peer.type == kind and
                                  not peer.getsockname() and not peer.getpeername())
                 except OSError as exc:
-                    if service in (16, 32, 64) and exc.errno in (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
+                    if service in (16, 32, 64) and exc.errno in (
+                            errno.EINVAL, errno.ENOTCONN, errno.ECONNRESET, errno.ECONNREFUSED):
                         return True
                     raise
                 if not anonymous:

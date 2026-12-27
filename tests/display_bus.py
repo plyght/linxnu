@@ -40,20 +40,29 @@ class DisplayBus(unittest.TestCase):
             stream.sendall(bytes([backlog]))
         return stream
 
-    def stream(self, channel, expected=None, pid=None):
+    def client(self, channel, expected=None):
+        tag, files, flags, _ = socket.recv_fds(channel, 1, 2)
+        for fd in files:
+            os.close(fd)
+        self.assertIn(tag, (b"E", b"X") if expected is None else (expected,))
+        self.assertFalse(files or flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC))
+        if tag == b"E":
+            return None
+        self.assertEqual(channel.recv(4), struct.pack("<i", os.getpid()))
+        return channel
+
+    def accept(self, channel, pid=None):
         tag, files, flags, _ = socket.recv_fds(channel, 1, 2)
         try:
-            self.assertIn(tag, (b"E", b"X") if expected is None else (expected,))
-            self.assertEqual((len(files), flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC)), (int(tag == b"X"), 0))
-            if not files:
-                return None
+            self.assertEqual(tag, b"X")
+            self.assertEqual((len(files), flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC)), (1, 0))
+            self.assertEqual(channel.recv(4), struct.pack("<i", pid or os.getpid()))
             peer = socket.socket(fileno=files[0])
             files.clear()
             self.addCleanup(peer.close)
             self.assertEqual((peer.family, peer.type), (socket.AF_UNIX, socket.SOCK_STREAM))
-            self.assertFalse(peer.getsockname() or peer.getpeername())
+            self.assertFalse(peer.getsockname())
             peer.settimeout(3)
-            self.assertEqual(peer.recv(4), struct.pack("<i", pid or os.getpid()))
             return peer
         finally:
             for fd in files:
@@ -64,9 +73,11 @@ class DisplayBus(unittest.TestCase):
         with subprocess.Popen([sys.executable, "-ISB", "-c", "import sys; sys.stdin.read(1)"],
                               stdin=subprocess.PIPE) as child:
             reply = self.request(64, 31, pid=child.pid)
-            client = self.stream(reply, b"X")
+            client = self.client(reply, b"X")
+            self.assertFalse(client.getpeername())
             client.sendall(b"request")
-            accepted = self.stream(server, b"X", child.pid)
+            accepted = self.accept(server, child.pid)
+            self.assertFalse(accepted.getpeername())
             self.assertEqual(accepted.recv(7), b"request")
             accepted.sendall(b"reply")
             self.assertEqual(client.recv(5), b"reply")
@@ -75,19 +86,19 @@ class DisplayBus(unittest.TestCase):
 
     def test_credits_and_rebind(self):
         server = self.bind(backlog=None)
-        self.stream(self.request(64), b"E")
+        self.client(self.request(64), b"E")
         server.sendall(b"\x02")
-        self.stream(self.request(32), b"E")
+        self.client(self.request(32), b"E")
         for _ in range(2):
-            self.stream(self.request(64), b"X")
-        self.stream(self.request(64), b"E")
+            self.client(self.request(64), b"X")
+        self.client(self.request(64), b"E")
         for _ in range(2):
-            self.stream(server, b"X")
+            self.accept(server)
         server.sendall(b"AA")
-        self.stream(self.request(64), b"X")
-        self.stream(server, b"X")
+        self.client(self.request(64), b"X")
+        self.accept(server)
         server.close()
-        self.stream(self.request(64), b"E")
+        self.client(self.request(64), b"E")
         self.bind()
 
     def test_ready(self):
@@ -98,9 +109,9 @@ class DisplayBus(unittest.TestCase):
         self.assertFalse(self.bus.display_ready(2, pid + 1))
         self.assertFalse(self.bus.display_ready(18, pid))
         self.assertTrue(self.bus.display_ready(2, pid))
-        self.stream(self.request(64, 2), b"X")
+        self.client(self.request(64, 2), b"X")
         self.assertFalse(self.bus.display_ready(2, pid))
-        self.stream(server, b"X")
+        self.accept(server)
         server.sendall(b"A")
         self.assertTrue(self.bus.display_ready(2, pid))
         server.close()
@@ -110,40 +121,40 @@ class DisplayBus(unittest.TestCase):
         other = SessionBus(None, None)
         self.addCleanup(other.close_displays)
         server = self.bind()
-        self.stream(self.request(64, bus=other), b"E")
-        self.stream(self.request(64, 16), b"E")
+        self.client(self.request(64, bus=other), b"E")
+        self.client(self.request(64, 16), b"E")
         abstract = self.bind(16)
         second = self.bind(bus=other)
         self.bus.close_displays()
         self.assertEqual(server.recv(1), b"")
         self.assertEqual(abstract.recv(1), b"")
-        self.stream(self.request(64, bus=other), b"X")
-        self.stream(second, b"X")
+        self.client(self.request(64, bus=other), b"X")
+        self.accept(second)
 
     def test_concurrent_connect(self):
         server = self.bind(backlog=3)
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
             replies = list(pool.map(self.request, [64] * 10))
-        clients = [self.stream(reply) for reply in replies]
+        clients = [self.client(reply) for reply in replies]
         self.assertEqual(clients.count(None), 7)
         for client in clients:
             if client:
                 client.close()
         for _ in range(3):
-            self.assertEqual(self.stream(server, b"X").recv(1), b"")
+            self.assertEqual(self.accept(server).recv(1), b"")
 
     def test_disconnected_and_invalid_streams(self):
         self.request(32, abandon=True)
         server = self.bind()
         self.request(64, abandon=True)
-        self.stream(self.request(64), b"X")
-        self.stream(server, b"X")
+        self.client(self.request(64), b"X")
+        self.accept(server)
         server.sendall(b"AA")
-        self.stream(self.request(64), b"E")
+        self.client(self.request(64), b"E")
         self.assertEqual(server.recv(1), b"")
         for invalid in (0, 17, 65):
             server = self.bind(backlog=invalid)
-            self.stream(self.request(64), b"E")
+            self.client(self.request(64), b"E")
             self.assertEqual(server.recv(1), b"")
 
     def test_invalid_requests(self):
