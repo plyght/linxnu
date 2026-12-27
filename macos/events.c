@@ -989,6 +989,7 @@ static uint32_t ready(struct object *o, struct survey *s, uint32_t mask) {
     case SHARED: case LOCKFILE: bits = IN | OUT; break;
     case UNBOUND: bits = OUT | HUP; break;
     case READER: case WRITER: case DISPLAY: case LISTENER: case PEER: case MASTER:
+        if (!o->domain) mask &= ~PRI;
         return host_ready(o->kind, o->handle, s, mask, 0);
     default: break;
     }

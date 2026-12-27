@@ -188,7 +188,11 @@ static void mixed_select(const int low[2], int counter) {
     assert(REQUEST(64, low[1], (word)"x", 1) == 1 && REQUEST(64, pair[1], (word)"y", 1) == 1);
     memcpy(reads, wanted, sizeof reads);
     memcpy(exceptions, wanted, sizeof exceptions);
-    assert(REQUEST(72, n, (word)reads, (word)writes, (word)exceptions, 0, (word)mask) == 4);
+    long count = REQUEST(72, n, (word)reads, (word)writes, (word)exceptions, 0, (word)mask);
+    if (count != 4)
+        fprintf(stderr, "pselect6 returned %ld, read %lx/%lx, write %lx, except %lx/%lx\n",
+                count, reads[HIGH - 1], reads[HIGH], writes[HIGH], exceptions[HIGH - 1], exceptions[HIGH]);
+    assert(count == 4);
     wanted[HIGH] = 2;
     assert(!memcmp(reads, wanted, sizeof reads));
     assert(!memcmp(writes, (word[WORDS]){[HIGH] = 3}, sizeof writes));

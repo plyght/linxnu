@@ -986,7 +986,7 @@ struct pollfd session_pollfd(int fd, short events) {
     if (!allocated(fd)) p.revents = POLLNVAL;
     else if (files[fd].local) {
         p.fd = files[fd].fd;
-        p.events |= events & POLLPRI;
+        if (files[fd].local == TCP_STREAM) p.events |= events & POLLPRI;
     } else if (files[fd].monitor) {
         p.fd = files[fd].monitor - 1;
         p.events &= POLLIN;
